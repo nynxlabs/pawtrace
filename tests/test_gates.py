@@ -214,3 +214,57 @@ def test_gate_config_with_new_ops():
 def test_from_y_scalar_is_one_sample():
     s = Series.from_y(True)
     assert len(s) == 1 and s.y.tolist() == [1.0] and s.xf.tolist() == [0.0]
+
+
+def test_tiny_units_are_not_mistaken_for_zero_or_flat():
+    # Real units can be tiny (a power spectrum in V^2/Hz near 1e-13): zero and flat are judged
+    # against exact zero or the values' own size, never an absolute epsilon.
+    u = 1e-13
+    assert L.ratio(3 * u, u) == pytest.approx(3.0)
+    r = L.ratio(curve([2 * u, 3 * u, 1.0]), curve([u, u, 0.0]))
+    assert r.y[:2].tolist() == pytest.approx([2.0, 3.0]) and math.isnan(r.y[2])
+    assert math.isnan(L.ratio(1.0, 0.0)) and math.isnan(L.ratio(1.0, float("nan")))
+    assert math.isnan(L.ratio(1.0, u, eps=1e-12))  # an absolute floor is still there on request
+    assert math.isnan(L.ratio(curve([1.0]), curve([u]), eps=1e-12).y[0])
+    assert L.ratio_in_band(2 * u, u, [1.5, 2.5]) and not L.ratio_in_band(2 * u, 0.0, [0, 10])
+    assert L.rel_close(1.05 * u, u, 0.1) and not L.rel_close(2 * u, u, 0.1)
+    assert L.rel_close(0.0, 0.0, 0.1) and not L.rel_close(u, 0.0, 0.1)
+    assert L.progress(curve([4 * u, 3 * u, 2 * u]), 4 * u, 2 * u).y.tolist() == pytest.approx([0, 0.5, 1])
+    assert np.isnan(L.progress(curve([u, u]), u, u).y).all()
+    y = np.array([1.0, 3, 2, 5, 4]) * u
+    assert L.pearson(y, 2 * y) == pytest.approx(1.0)
+    assert L.pearson_curves(curve(y), curve(2 * y)) == pytest.approx(1.0)
+    assert math.isnan(L.pearson(np.full(5, u), y))  # a flat series still has no r
+    # roundoff-sized denominators next to their numerator are zero, at any scale
+    assert math.isnan(L.ratio(1.0, 1e-13)) and math.isnan(L.ratio(u, 1e-26))
+    assert math.isnan(L.ratio(curve([u]), curve([1e-26])).y[0]) and L.ratio(0.0, u) == 0.0
+    assert not L.ratio_in_band(1.0, 1e-13, [0, 1e20])
+    # flat is relative to float roundoff, not to a large offset's size
+    off = 1e5 + np.array([1.0, 3, 2, 5, 4]) * 1e-8
+    assert L.pearson(off, off) == pytest.approx(1.0)
+    assert math.isnan(L.pearson(np.array([np.nan, np.nan]), np.array([1.0, 2.0]), min_n=0))
+
+
+def test_tiny_unit_spectrum_gates_end_to_end():
+    f = np.arange(0.0, 201.0)
+    pd = 1e-15 + 9.5e-14 * np.exp(-0.5 * ((f - 26) / 1.5) ** 2)  # a narrow 26 Hz peak, V^2/Hz
+    dbs = 0.07 * pd + 1.5e-14 * np.exp(-0.5 * ((f - 130) / 1.0) ** 2)
+    cfg = {
+        "metrics": {
+            "pd_peak": {"op": "window_stat", "of": "run.pd", "stat": "max", "lo": 24, "hi": 27},
+            "pd_beta": {"op": "window_stat", "of": "run.pd", "stat": "max", "lo": 13, "hi": 30},
+            "pd_bg": {"op": "window_stat", "of": "run.pd", "stat": "median", "lo": 5, "hi": 100},
+            "dbs_beta": {"op": "window_stat", "of": "run.dbs", "stat": "mean", "lo": 22, "hi": 30},
+            "pd_beta_mean": {"op": "window_stat", "of": "run.pd", "stat": "mean", "lo": 22, "hi": 30},
+            "peak_share": {"op": "ratio", "a": "pd_peak", "b": "pd_beta"},
+            "narrow": {"op": "ratio", "a": "pd_peak", "b": "pd_bg"},
+            "suppression": {"op": "ratio", "a": "dbs_beta", "b": "pd_beta_mean"},
+        },
+        "gates": {
+            "peak_in_window": {"check": "at_least", "value": "peak_share", "min": 0.999, "why": "t"},
+            "narrowband": {"check": "at_least", "value": "narrow", "min": 5, "why": "t"},
+            "suppressed": {"check": "at_most", "value": "suppression", "max": 0.5, "why": "t"},
+        },
+    }
+    rep = evaluate(cfg, {"run.pd": Series(x=f, y=pd), "run.dbs": Series(x=f, y=dbs)})
+    assert rep.passed, rep.to_json()

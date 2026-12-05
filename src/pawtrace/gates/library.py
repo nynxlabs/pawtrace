@@ -67,6 +67,21 @@ def _finite(*vals: Any) -> bool:
         return False
 
 
+# Values carry their panel's real units (V^2/Hz can sit near 1e-13), so "zero" and "flat" are
+# never judged against an absolute epsilon: only against exact zero, or relative to the values'
+# own size.
+_REL_ZERO = 1e-12   # a denominator this small next to its numerator is zero (|ratio| > 1e12)
+_REL_FLAT = 1e-14   # a spread this small next to the values is float roundoff (~45 ulps)
+
+
+def _flat(v: np.ndarray) -> bool:
+    """True when ``v`` doesn't vary, relative to its own size (empty or all zeros counts as flat)."""
+    if not v.size:
+        return True
+    sd = float(np.std(v))
+    return not math.isfinite(sd) or sd <= _REL_FLAT * float(np.max(np.abs(v)))
+
+
 def _series(v: Any, opname: str) -> Series:
     if not isinstance(v, Series):
         raise TypeError(f"{opname}: expected a series, got {type(v).__name__}")
@@ -280,7 +295,7 @@ def progress(of: Series, start: float, end: float, direction: str | None = None)
     if not _finite(start, end):
         return nan
     a, b = float(start), float(end)
-    if abs(b - a) <= 1e-9 * max(abs(a), 1.0):
+    if abs(b - a) <= 1e-9 * max(abs(a), abs(b)):  # start ~= end, relative to their size
         return nan
     if direction == "down" and not b < a:
         return nan
@@ -378,7 +393,7 @@ def pearson(a: Any, b: Any, min_n: int = 4, trailing: str = "drop") -> float:
     if not ok[:last].all():
         return NAN
     va, vb = va[:last], vb[:last]
-    if va.size < min_n or np.std(va) <= 1e-12 or np.std(vb) <= 1e-12:
+    if va.size < min_n or _flat(va) or _flat(vb):
         return NAN
     return float(np.corrcoef(va, vb)[0, 1])
 
@@ -395,7 +410,7 @@ def pearson_curves(a: Series, b: Series, lo: float | None = None, hi: float | No
         return NAN
     grid = np.linspace(lo_, hi_, int(n))
     ya, yb = np.interp(grid, sa.xf, sa.y), np.interp(grid, sb.xf, sb.y)
-    if np.std(ya) < 1e-12 or np.std(yb) < 1e-12:
+    if _flat(ya) or _flat(yb):
         return NAN
     return float(np.corrcoef(ya, yb)[0, 1])
 
@@ -486,13 +501,26 @@ def mul(a: Any, b: Any) -> Any:
 
 
 @op("ratio", refs=("a", "b"))
-def ratio(a: Any, b: Any, eps: float = 1e-12) -> Any:
-    """a / b; NaN when |b| < eps or either is missing (elementwise for series / vectors)."""
+def ratio(a: Any, b: Any, eps: float | None = None) -> Any:
+    """a / b; NaN when b is zero or either is missing (elementwise for series / vectors).
+
+    Works at any scale (a PSD in V^2/Hz near 1e-13 is a normal denominator). b also counts as
+    zero when it's roundoff next to a (|b| <= 1e-12 |a|, a ratio past 1e12). ``eps``, in b's own
+    units, is opt-in: set it when a denominator below some floor means "nothing there"
+    (|b| < eps is then NaN too), e.g. a background that a subtraction should leave at zero.
+    """
+    floor = 0.0 if eps is None else float(eps)
+
+    def div(p, q):
+        p, q = np.asarray(p, dtype=float), np.asarray(q, dtype=float)
+        bad = ~np.isfinite(q) | (q == 0) | (np.abs(q) < floor) | (np.abs(q) <= _REL_ZERO * np.abs(p))
+        return np.where(bad, NAN, p / np.where(bad, 1.0, q))
+
     if _elementwise(a, b):
-        return _arith(a, b, lambda p, q: np.where(np.abs(q) < eps, NAN, p / q), "ratio")
-    if not _finite(a, b) or abs(float(b)) < eps:
+        return _arith(a, b, div, "ratio")
+    if not _finite(a, b):
         return NAN
-    return float(a) / float(b)
+    return float(div(float(a), float(b)))
 
 
 @op("abs")
@@ -589,16 +617,18 @@ def in_range(value: float, lo: float, hi: float, closed: str = "both") -> bool:
 
 @check("rel_close", refs=("value", "ref"))
 def rel_close(value: float, ref: float, tol: float) -> bool:
-    """|value - ref| / |ref| <= tol."""
+    """|value - ref| / |ref| <= tol (at any scale; with ref == 0 only value == 0 is close)."""
     if not _finite(value, ref):
         return False
-    return abs(float(value) - float(ref)) / max(abs(float(ref)), 1e-9) <= float(tol)
+    if float(ref) == 0:
+        return float(value) == 0
+    return abs(float(value) - float(ref)) / abs(float(ref)) <= float(tol)
 
 
 @check("ratio_in_band", refs=("value", "ref"))
 def ratio_in_band(value: float, ref: float, band: list[float], ref_positive: bool = False) -> bool:
     """band[0] <= value / ref <= band[1] (optionally requiring ref > 0)."""
-    if not _finite(value, ref) or abs(float(ref)) < 1e-12:
+    if not _finite(value, ref) or float(ref) == 0 or abs(float(ref)) <= _REL_ZERO * abs(float(value)):
         return False
     if ref_positive and float(ref) <= 0:
         return False
