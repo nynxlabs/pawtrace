@@ -142,7 +142,8 @@ gates:
 - **the file wins:** a curves-json file saved by `pawtrace digitize` records who made it and
   whether a person reviewed it (`meta.review.reviewed_by: human`, *mark reviewed* ticked).
   A file whose numbers changed after that save counts as unchecked again.
-- **states:** `text`, `human` (a person made it), `reviewed` (an agent made it, a person
+- **states:** `text`, `human` (a person made it: a `pawtrace digitize` file of theirs, or
+  `by: human` in the YAML, which only a person writes), `reviewed` (an agent made it, a person
   checked it), `pending`, `unknown` (a reference with no `source:`, or a gate whose `why`
   says "by eye" with no `source:`).
 - **`pawtrace review`** lists every pending value with the exact `pawtrace digitize` command

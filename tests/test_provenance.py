@@ -320,3 +320,38 @@ def test_webui_review_queue(root):
     q = dv.review_queue(Project.find(root))
     assert q["pending"] == 2
     assert q["states"][("demo/p2", "fig")]["state"] == "pending"
+
+
+def test_references_in_one_file_share_one_entry_and_a_reviewed_copy_is_named(root, capsys):
+    ref = root / "papers" / "demo" / "ref"
+    (ref / "rates.csv").write_text("label,h,p\nA,1,2\nB,3,4\n")
+
+    def two(c):
+        for name, col in (("rh", "h"), ("rp", "p")):
+            c["references"][name] = {"path": "papers/demo/ref/rates.csv", "format": "table-csv", "series": col,
+                                     "source": {"from": "figure", "figure": "Fig. 6", "method": "by-eye", "by": "agent"}}
+
+    edit_panel(root, two)
+    code, data = jcall(capsys, root, "review")
+    (entry,) = [i for i in data["items"] if i["name"] in ("rh", "rp")]
+    assert entry["also"] == ["rp"] and entry["command"].startswith("pawtrace digitize --review demo/p2 rh")
+    # the person's review of the CSV lands beside it; until the panel points there it stays queued
+    doc = doc_with({"h": {"x": ["A", "B"], "y": [1.0, 3.0]}}, review="human")
+    doc["meta"]["review"]["original"] = {"path": "papers/demo/ref/rates.csv", "format": "table-csv"}
+    write_document(ref / "rates.json", doc)
+    it = next(i for i in pv.panel_items(panel(root)) if i.name == "rh")
+    assert it.state == "pending" and "path: papers/demo/ref/rates.json, format: curves-json" in it.detail
+    edit_panel(root, lambda c: c["references"]["rh"].update(path="papers/demo/ref/rates.json", format="curves-json"))
+    assert next(i for i in pv.panel_items(panel(root)) if i.name == "rh").state == "reviewed"
+
+
+def test_gates_on_missing_references_stay_separate(root):
+    def bad(c):
+        for g in ("g_src", "g_eye"):
+            c["gates"][g]["source"] = {"from": "figure", "method": "by-eye", "by": "agent", "reference": f"nope_{g}"}
+
+    edit_panel(root, bad)
+    grouped = pv.group_gates(pv.panel_items(panel(root)))
+    gates = [i for i in grouped if i.kind == "gate" and i.state == "pending"]
+    assert sorted(i.name for i in gates) == ["g_eye", "g_src"]
+    assert {i.command() for i in gates} == {"pawtrace digitize --review demo/p2 nope_g_src", "pawtrace digitize --review demo/p2 nope_g_eye"}

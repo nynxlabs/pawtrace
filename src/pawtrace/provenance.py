@@ -216,6 +216,7 @@ class Item:
     ai_never: bool = False
     needs_image: bool = False  # neither the panel's figure: nor source.image names the image
     on: tuple[str, str] | None = None  # gate: the (panel, reference) whose review settles it
+    also: list[str] = field(default_factory=list)  # reference: others in the same file, settled by the same review
     problems: list[tuple[str, str]] = field(default_factory=list)  # (level, message)
 
     @property
@@ -256,6 +257,8 @@ class Item:
             "state": self.state, "detail": self.detail, "figure": self.figure or None, "made": self.made,
             "source": self.source, "gates": self.gates, "path": self.path, "ai_never": self.ai_never,
         }
+        if self.also:
+            out["also"] = self.also
         cmd = self.command(by=by, open_cmd=open_cmd)
         if cmd:
             out["command"] = cmd
@@ -319,6 +322,9 @@ def reference_items(panel: Any) -> list[Item]:
                 if it.source is not None:
                     it.problems.append(("warn", f"reference {name}: source says text, but the file is a figure digitization"))
                 it.source = {**(it.source or {}), "from": "figure", "method": "digitize", "by": (rec or {}).get("made_by") or "agent"}
+        elif (copy := _reviewed_copy(proj, ref)) is not None:
+            it.state, it.detail = "pending", (f"a person reviewed it into {copy}: point the reference at it "
+                                              f"(path: {copy}, format: curves-json, no options:)")
         elif it.source is None:
             it.state, it.detail = "unknown", "no source: say whether its numbers came from the text or a figure"
         elif src.get("from") == "text":
@@ -337,6 +343,32 @@ def reference_items(panel: Any) -> list[Item]:
             it.problems.append(("warn", f"reference {name}: no source — add `source: text` or `source: {{from: figure, method: …, by: …}}`"))
         items.append(it)
     return items
+
+
+def _reviewed_copy(proj: Project, ref: dict[str, Any]) -> str | None:
+    """A reviewed curves-json beside a reference in another format (what ``digitize --review`` writes).
+
+    The person's review lands in ``<name>.json`` next to a CSV; until the panel points at it the
+    reference still reads the unchecked numbers, so the queue says where the checked ones are.
+    """
+    if not ref.get("path") or str(ref.get("format") or "curves-json") == "curves-json":
+        return None
+    try:
+        src = proj.path(ref["path"])
+    except Exception:  # noqa: BLE001
+        return None
+    sib = src.with_suffix(".json")
+    if sib == src or not sib.is_file():
+        return None
+    try:
+        doc = json.loads(sib.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    orig = (((doc.get("meta") or {}).get("review") or {}).get("original") or {}) if isinstance(doc, dict) else {}
+    state, _ = _signed_off(file_record(sib))
+    if state == "reviewed" and str(orig.get("path") or "") in (str(ref["path"]), _rel(proj, src)):
+        return _rel(proj, sib)
+    return None
 
 
 def _target(panel: Any, refs: list[Item], target: str) -> tuple[str, str, Item | None, str]:
@@ -491,8 +523,18 @@ def group_gates(items: list[Item]) -> list[Item]:
     """
     refs = {(it.panel, it.name): it for it in items if it.kind == "reference" and it.state == "pending"}
     out: list[Item] = []
-    seen: dict[tuple[str, str | None], Item] = {}
+    seen: dict[tuple[str, Any], Item] = {}
+    files: dict[tuple[str, str], Item] = {}
     for it in items:
+        if it.kind == "reference" and it.state == "pending" and it.path:
+            # One review session covers every reference that reads the same file.
+            first = files.get((it.panel, it.path))
+            if first is not None:
+                first.also.append(it.name)
+                first.gates += [g for g in it.gates if g not in first.gates]
+                refs[(it.panel, it.name)] = first
+                continue
+            files[(it.panel, it.path)] = it
         if it.kind != "gate" or it.state != "pending":
             out.append(it)
             continue
@@ -502,7 +544,7 @@ def group_gates(items: list[Item]) -> list[Item]:
             if label not in ref.gates:
                 ref.gates.append(label)
             continue
-        key = (it.panel, it.path)
+        key = (it.panel, it.on or it.path)
         if key in seen:
             first = seen[key]
             first.gates.append(it.name)
@@ -524,13 +566,21 @@ def format_queue(items: list[Item], *, root: Path, by: str | None = None, open_c
         for it in pending:
             what = "reference" if it.kind == "reference" else ("gate" if len(it.gates) == 1 else "gates")
             lines.append("")
-            lines.append(f"  {it.panel} · {what} {it.name}" + (f" — {it.figure}" if it.figure else "") + f" ({it.made})")
+            name = ", ".join([it.name, *it.also])
+            what = "references" if it.also else what
+            lines.append(f"  {it.panel} · {what} {name}" + (f" — {it.figure}" if it.figure else "") + f" ({it.made})")
             lines.append(f"    {it.detail}")
             if it.kind == "reference" and it.gates:
                 lines.append(f"    gates using it: {', '.join(it.gates)}")
-            if it.kind == "gate":
-                lines.append("    trace the figure values these thresholds were read from; then name the file as the")
-                lines.append("    gates' source.digitization and compare the thresholds with it")
+            if it.also:
+                lines.append(f"    one review covers {', '.join([it.name, *it.also])} (they read the same file)")
+            if it.kind == "gate" and not it.on:
+                if (it.source or {}).get("digitization"):
+                    lines.append("    trace the figure values these thresholds were read from into that file, then compare the")
+                    lines.append("    thresholds with it")
+                else:
+                    lines.append("    trace the figure values these thresholds were read from; then name the file as the")
+                    lines.append("    gates' source.digitization and compare the thresholds with it")
             if it.ai_never:
                 lines.append("    this paper's ai_tools rule is never: a person digitizes it, agents don't open it")
             if it.needs_image:
@@ -562,7 +612,7 @@ def render_markdown(items: list[Item], *, by: str | None = None, open_cmd: str |
     if not pending:
         out.append("Nothing is waiting.")
     for it in pending:
-        title = f"{it.panel} · {it.kind} {it.name}" + (f" — {it.figure}" if it.figure else "")
+        title = f"{it.panel} · {it.kind} {', '.join([it.name, *it.also])}" + (f" — {it.figure}" if it.figure else "")
         out += [f"## {title}", "", f"- made: {it.made}; {it.detail}"]
         if it.kind == "reference" and it.gates:
             out.append(f"- gates using it: {', '.join(it.gates)}")

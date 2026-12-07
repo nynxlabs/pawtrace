@@ -261,7 +261,7 @@ def _provenance(path: Path) -> dict[str, Any]:
     return out
 
 
-def review_queue(project: Project) -> dict[str, Any]:
+def review_queue(project: Project, by: str | None = None) -> dict[str, Any]:
     """The figure values waiting for a person (``pawtrace review --json``), and every item's state."""
     from .. import provenance as pv
 
@@ -273,14 +273,14 @@ def review_queue(project: Project) -> dict[str, Any]:
         "root": str(project.root),
         "pending": sum(it.state == "pending" for it in grouped),
         "unknown": sum(it.state == "unknown" for it in grouped),
-        "items": [it.to_json() for it in grouped if it.state in ("pending", "unknown")],
+        "items": [it.to_json(by=by) for it in grouped if it.state in ("pending", "unknown")],
         "errors": errors,
         "states": states,
     }
 
 
-def figures(project: Project, roots: list[nts.Root], files: Files) -> dict[str, Any]:
-    queue = review_queue(project)
+def figures(project: Project, roots: list[nts.Root], files: Files, by: str | None = None) -> dict[str, Any]:
+    queue = review_queue(project, by=by)
     states = queue.pop("states")
     refs = []
     for pid in project.papers():

@@ -121,7 +121,8 @@ Agents may draft figure digitizations; a person signs each one off before gates 
 | question | default | why |
 | --- | --- | --- |
 | where provenance lives | `source:` on each reference, and on gates whose thresholds were read off a figure | the YAML says where numbers came from; `source:` was already a gate meta key, so it's outside the gates hash and the check arguments |
-| what counts as a person's check | only the tool's own record: `meta.digitization.by: human` or `meta.review.reviewed_by: human` with *mark reviewed* ticked, from `pawtrace digitize` | the YAML records origin; review state comes from the file a person saved over the figure, never from a YAML flag |
+| what counts as a person's check | only the tool's own record: `meta.digitization.by: human` or `meta.review.reviewed_by: human` with *mark reviewed* ticked, from `pawtrace digitize` | the YAML records origin; the review of an agent's value comes from the file a person saved over the figure, never from a YAML flag. `by: human` in the YAML declares a person made the value (a reading typed in by them, another digitizer's export); only a person writes it, and the panel template leaves `source:` blank so nothing defaults to it |
+| a review of a CSV reference | the review lands in `<name>.json` beside it; the queue keeps the item and names that file until the panel points at it | the panel still reads the unchecked numbers until then |
 | edits after the check | `meta.digitization.series_sha256` at every save; a mismatch counts as unchecked | a hand edit after a person's review must not inherit it |
 | agent drafts | `pawtrace digitize --agent` writes `by: agent` / `reviewed_by: agent` | the page can't tell who clicks; the flag keeps drafts honest |
 | text-typed numbers | `source: text`, nothing to review | the brief was figures; the text has its own review in intake |

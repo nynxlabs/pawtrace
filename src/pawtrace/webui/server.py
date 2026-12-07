@@ -446,7 +446,7 @@ class _Handler(GuardedHandler):
                 self.send_json(st.note(q.get("root"), q.get("rel")))
             elif path == "/api/figures":
                 co = q.get("co") or "0"
-                figs = dv.figures(st.project(co), st.roots, st.files)
+                figs = dv.figures(st.project(co), st.roots, st.files, by=st.cfg.by)
                 for r in figs["references"]:
                     r["file"] = st.file_ref(Path(r["abspath"]), co) if r.get("abspath") else None
                 tree = st.tree()
@@ -456,7 +456,7 @@ class _Handler(GuardedHandler):
                     r["file"] = {"space": f"notes:{r['root']}", "path": r["rel"], "tree": tree.path_of(f"notes:{r['root']}", r["rel"])}
                 self.send_json({**figs, "sessions": st.digitize_list()})
             elif path == "/api/review":
-                rq = dv.review_queue(st.project(q.get("co") or "0"))
+                rq = dv.review_queue(st.project(q.get("co") or "0"), by=st.cfg.by)
                 rq.pop("states")
                 self.send_json(rq)
             elif path == "/api/stamp":
