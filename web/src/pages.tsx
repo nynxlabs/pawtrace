@@ -694,9 +694,14 @@ type Provenance = {
   residual?: Record<string, Record<string, number>>;
   readme?: string;
 };
-type Ref = { panel: string; paper?: string; reference?: string; ai_never?: boolean; path?: string; format?: string; series?: string; digitized_from?: string; provenance?: Provenance; file: FileRef; error?: string };
+// review.state: text (typed from paper text, nothing to review), human (made by a person),
+// reviewed (agent-made, checked by a person), pending (figure values no person has checked), unknown (no source recorded)
+type ReviewInfo = { state: string; detail: string; made: string };
+type Ref = { panel: string; paper?: string; reference?: string; ai_never?: boolean; path?: string; format?: string; series?: string; digitized_from?: string; provenance?: Provenance; review?: ReviewInfo | null; file: FileRef; error?: string };
 type Fig = { root: number; rel: string; name: string; ext: string; size: number; url?: string; file: FileRef };
-type FiguresView = { references: Ref[]; figures: Fig[]; readmes: { root: number; rel: string; title: string; file: FileRef }[]; sessions: { id: string; title: string; out: string; saves: number }[] };
+type QueueItem = { paper: string; panel: string; kind: "reference" | "gate"; name: string; state: string; detail: string; figure: string | null; made: string; gates: string[]; ai_never: boolean; command?: string };
+type ReviewQueue = { root: string; pending: number; unknown: number; items: QueueItem[]; errors: { panel: string; error: string }[] };
+type FiguresView = { references: Ref[]; figures: Fig[]; readmes: { root: number; rel: string; title: string; file: FileRef }[]; sessions: { id: string; title: string; out: string; saves: number }[]; review?: ReviewQueue };
 
 function Provenance({ r }: { r: Ref }) {
   const p = r.provenance;
@@ -714,7 +719,23 @@ function Provenance({ r }: { r: Ref }) {
       ) : (
         <div className="pt-muted">no digitization record{r.digitized_from ? ` — ${r.digitized_from}` : ""}</div>
       )}
-      {p.reviewed_by ? (
+      {r.review ? (
+        <>
+          {r.review.state === "pending" && <span className="pt-chip pt-warn">needs a person's review</span>}
+          {r.review.state === "unknown" && <span className="pt-chip pt-warn">no source</span>}
+          {r.review.state === "text" && <span className="pt-chip">from the text</span>}
+          {r.review.state === "human" && <span className="pt-chip pt-ok">made by a person</span>}
+          {r.review.state === "reviewed" &&
+            (p.reviewed_by ? (
+              <span className={`pt-chip ${p.review_complete === false ? "pt-warn" : "pt-ok"}`}>
+                {p.review_complete === false ? "review in progress" : "reviewed"} by {p.reviewed_by}
+                {p.review_date ? ` · ${String(p.review_date).slice(0, 10)}` : ""}
+              </span>
+            ) : (
+              <span className="pt-chip pt-ok">reviewed</span>
+            ))}
+        </>
+      ) : p.reviewed_by ? (
         <span className={`pt-chip ${p.review_complete === false ? "pt-warn" : "pt-ok"}`}>
           {p.review_complete === false ? "review in progress" : "reviewed"} by {p.reviewed_by}
           {p.review_date ? ` · ${String(p.review_date).slice(0, 10)}` : ""}
@@ -722,6 +743,7 @@ function Provenance({ r }: { r: Ref }) {
       ) : (
         <span className="pt-chip pt-warn">not reviewed</span>
       )}
+      {r.review?.detail && <div className="pt-muted pt-small">{r.review.detail}</div>}
       {p.residual &&
         Object.entries(p.residual).map(([s, o]) => (
           <div key={s} className="pt-muted pt-mono pt-small">
@@ -729,6 +751,53 @@ function Provenance({ r }: { r: Ref }) {
           </div>
         ))}
     </div>
+  );
+}
+
+function CopyCommand({ command }: { command: string }) {
+  return (
+    <>
+      <pre className="pt-mono">{command}</pre>
+      <button className="pt-button" onClick={() => navigator.clipboard?.writeText(command).catch(() => undefined)}>
+        Copy
+      </button>
+    </>
+  );
+}
+
+function ReviewWaiting({ review }: { review: ReviewQueue }) {
+  const pending = review.items.filter((it) => it.state === "pending");
+  return (
+    <>
+      <h2>Waiting for your review ({review.pending})</h2>
+      {pending.length ? (
+        <>
+          <p className="pt-muted">Run the commands from {review.root}.</p>
+          <div className="pt-list">
+            {pending.map((it, i) => (
+              <div key={`${it.paper}/${it.panel}/${it.kind}/${it.name}/${i}`}>
+                <div className="pt-mono">
+                  {it.panel} · {it.kind} {it.name}
+                  {it.figure ? ` — ${it.figure}` : ""}
+                  {it.made ? ` (${it.made})` : ""}
+                </div>
+                <div className="pt-muted">{it.detail}</div>
+                {it.gates.length > 0 && <div className="pt-muted">gates using it: {it.gates.join(", ")}</div>}
+                {it.ai_never && <div className="pt-muted">this paper's ai_tools rule is never: a person digitizes it</div>}
+                {it.command && <CopyCommand command={it.command} />}
+              </div>
+            ))}
+          </div>
+        </>
+      ) : (
+        <p className="pt-muted">Nothing is waiting for review.</p>
+      )}
+      {review.unknown > 0 && (
+        <p className="pt-muted">
+          {review.unknown} value(s) don't say where they came from (`pawtrace lint` lists them).
+        </p>
+      )}
+    </>
   );
 }
 
@@ -769,6 +838,7 @@ function Figures({ onOpen, prefill }: { onOpen: OpenFile; prefill: URLSearchPara
           <DigitizeForm f={f} co={co} m={m} onOpen={onOpen} prefill={prefill} />
           {!prefill && (
             <>
+              {f.review && <ReviewWaiting review={f.review} />}
               <h2>References</h2>
               {f.references.length ? (
                 <div className="pt-scroll">
