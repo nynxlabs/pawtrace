@@ -105,6 +105,14 @@ def _linking_repo(p: Path, root: Path) -> bool:
     top = _repo_top(p) if p.is_dir() else None
     if top is None or top == root:
         return False
+    # the folder must be part of that checkout: a repo that ignores it (a home folder kept in git
+    # with ``/*`` ignored, say) doesn't vouch for it, whatever links sit at its top
+    try:
+        r = subprocess.run(["git", "-C", str(top), "check-ignore", "-q", "--", str(p)], capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if r.returncode != 1:  # 0 = ignored; anything else = git couldn't say
+        return False
     try:
         return any(e.is_symlink() and e.resolve() == root for e in top.iterdir())
     except OSError:

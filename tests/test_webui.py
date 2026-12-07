@@ -1060,3 +1060,23 @@ def test_tree_map_reaches_a_checkout_that_links_to_the_project(tmp_path):
     inside.mkdir()
     (inside / "pawtrace.yaml").write_text((proj / "pawtrace.yaml").read_text())
     assert [(n, p.parent.name) for n, p in tree_entries(Project.find(inside))] == [("src", "code")]
+
+
+def test_tree_map_ignores_a_linking_repo_that_ignores_the_folder(tmp_path):
+    # a home folder kept in git with /* ignored and a link to the project at its top doesn't vouch
+    # for anything under it
+    import subprocess
+
+    from pawtrace.project import Project
+    from pawtrace.webui.server import tree_entries
+
+    home = tmp_path / "home"
+    proj = tmp_path / "notes" / "pawtrace"
+    proj.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=proj, check=True)
+    (home / ".ssh").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=home, check=True)
+    (home / ".gitignore").write_text("/*\n")
+    (home / "proj-link").symlink_to(proj)
+    (proj / "pawtrace.yaml").write_text("pawtrace: 1\nname: t\nprofile: minimal\ntree:\n  secrets: ../../home/.ssh\n")
+    assert tree_entries(Project.find(proj)) == []
