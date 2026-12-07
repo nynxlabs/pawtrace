@@ -1052,3 +1052,11 @@ def test_tree_map_reaches_a_checkout_that_links_to_the_project(tmp_path):
     )
     assert [n for n, _ in tree_entries(Project.find(proj))] == ["src"]
     assert [n for n, _ in tree_entries(Project.find(tmp_path / "code" / ".pawtrace"))] == ["src"]
+
+    # a list: the first folder that's there and in bounds (the same config in a checkout's own copy)
+    (proj / "pawtrace.yaml").write_text("pawtrace: 1\nname: t\nprofile: minimal\ntree:\n  src: [../../../other/src, ../repo/src, ../src]\n")
+    assert [(n, p.parent.name) for n, p in tree_entries(Project.find(proj))] == [("src", "code")]
+    inside = tmp_path / "code" / "wt"
+    inside.mkdir()
+    (inside / "pawtrace.yaml").write_text((proj / "pawtrace.yaml").read_text())
+    assert [(n, p.parent.name) for n, p in tree_entries(Project.find(inside))] == [("src", "code")]

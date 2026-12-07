@@ -69,7 +69,7 @@ def slugify_entry(name: str) -> str:
 
 
 def tree_entries(proj: Project) -> list[tuple[str, Path]]:
-    """The project's ``tree:`` map as (name, folder), skipping folders that are missing or that
+    """The project's ``tree:`` map as (name, folder; a list of folders = the first usable one), skipping folders that are missing or that
     leave the repo the project sits in (its own repo, or the one around it when it has its own),
     or the code checkout that links to it (see ``_linking_repo``)."""
     raw = proj.cfg.get("tree")
@@ -82,11 +82,18 @@ def tree_entries(proj: Project) -> list[tuple[str, Path]]:
     bound = bound or root
     out = []
     for name, rel in raw.items():
-        if not isinstance(rel, str) or not str(name).strip():
+        # a folder, or a list of them: the first that's there and in bounds (one config for a project
+        # that sits in its checkout in some worktrees and is linked in from elsewhere in another)
+        rels = [rel] if isinstance(rel, str) else rel if isinstance(rel, list) else []
+        if not str(name).strip():
             continue
-        p = (root / os.path.expanduser(rel)).resolve()
-        if (p == bound or bound in p.parents or _linking_repo(p, root)) and p.is_dir():
-            out.append((str(name), p))
+        for r in rels:
+            if not isinstance(r, str):
+                continue
+            p = (root / os.path.expanduser(r)).resolve()
+            if (p == bound or bound in p.parents or _linking_repo(p, root)) and p.is_dir():
+                out.append((str(name), p))
+                break
     return out
 
 
