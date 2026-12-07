@@ -22,7 +22,7 @@ from .data import PanelData
 from .gates import CHECKS, OPS, GateConfigError
 from .panel import Panel, PanelError
 from .project import CONFIG_NAME, Project, ProjectError
-from .runs import WIRING_VERDICT, RunStore, git_state, last_report
+from .runs import WIRING_VERDICT, RunStore, git_state, last_report, latest_verdict
 from .spec import Paper
 
 STAGES = ("intake", "foundations", "gaps", "build", "run", "check", "audit")
@@ -328,7 +328,7 @@ def cmd_panels(args: argparse.Namespace) -> int:
     store = RunStore(proj.runs_dir)
     rows = []
     for pid in proj.panel_ids():
-        rec = store.latest(pid)
+        rec = latest_verdict(store, proj, pid)
         rep = last_report(rec) if rec else None
         try:
             title = Panel.load(proj, pid).title
@@ -571,10 +571,11 @@ def cmd_seed_stats(args: argparse.Namespace) -> int:
             pr = prereg.load(proj, pid)
             if pr is None:
                 raise CliError(f"--final needs a preregistration for {pid} — `pawtrace prereg freeze {pid} --seeds A-B`")
-            recs = prereg.final_records(pr, recs)
+            recs = prereg.final_records(pr, recs, wiring=pv.wiring_configs(panel))
             note = f"final runs only: reserved seeds {prereg.format_seeds(pr['seeds']['reserved'])}, after {pr['frozen_at']}"
         st = ss.panel_stats(pid, recs, gates_hash=None if args.any_gates else panel.check_hash(),
                             config=args.config, include_stale=args.any_gates, confidence=args.confidence,
+                            wiring=pv.wiring_configs(panel),
                             target_halfwidth=args.target_halfwidth)
         if note:
             st["hints"].insert(0, note)

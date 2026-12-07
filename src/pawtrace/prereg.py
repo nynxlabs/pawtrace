@@ -42,7 +42,7 @@ from .gates import gates_hash, validate
 from .panel import Panel
 from .project import Project
 from .provenance import freeze_blockers
-from .runs import RunStore, config_hash, git_state, now
+from .runs import RunStore, config_hash, git_state, is_wiring, now
 from .spec import Paper
 
 HEADER = (
@@ -235,7 +235,7 @@ def _latest_check(rec: dict[str, Any]) -> dict[str, Any] | None:
     return checks[-1] if checks else None
 
 
-def final_records(pr: dict[str, Any], records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def final_records(pr: dict[str, Any], records: list[dict[str, Any]], wiring: Any = ()) -> list[dict[str, Any]]:
     """Records that count as final runs: run (not imported) on a reserved seed after the freeze,
     with the frozen config."""
     reserved = set(parse_seeds(pr["seeds"]["reserved"]))
@@ -243,7 +243,7 @@ def final_records(pr: dict[str, Any], records: list[dict[str, Any]]) -> list[dic
     out = []
     for r in records:
         t = _ts(r.get("created_at"))
-        if r.get("source") != "run" or r.get("wiring_only") or r.get("seed") is None or int(r["seed"]) not in reserved:
+        if r.get("source") != "run" or is_wiring(r, wiring) or r.get("seed") is None or int(r["seed"]) not in reserved:
             continue
         if t0 is None or t is None or t < t0:
             continue

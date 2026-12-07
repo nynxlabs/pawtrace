@@ -11,7 +11,8 @@ say what produced it::
 ``wiring_only`` marks a run of a config listed in the panel's ``run.wiring_only``: it checks the
 plumbing, and its gate verdict means nothing (status, seed-stats and final runs skip it).
 
-Run ids are ``<commit12>-<confighash8>-s<seed>`` (``+d<diff8>`` when the tree was
+Run ids are ``<commit12>-<confighash8>-s<seed>`` (``w`` after the seed for a wiring check, so
+it never shares a record with a real run of the same config; ``+d<diff8>`` when the tree was
 dirty), so the same code + config + seed maps to the same record. Imported
 artifacts are keyed by the artifact's content hash instead (``imp-<sha12>``).
 Records are evidence, not backups: re-checking appends to ``checks`` rather than
@@ -34,9 +35,32 @@ from .project import git_top
 WIRING_VERDICT = "not meaningful: a wiring check (run.wiring_only)"
 
 
-def meaningful(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def is_wiring(rec: dict[str, Any], wiring: Any = ()) -> bool:
+    """A wiring check: flagged when it ran, or run with a config the panel now lists in run.wiring_only."""
+    return bool(rec.get("wiring_only")) or (rec.get("source") == "run" and rec.get("config_name") in set(wiring or ()))
+
+
+def meaningful(records: list[dict[str, Any]], wiring: Any = ()) -> list[dict[str, Any]]:
     """Records whose verdicts count: not wiring checks."""
-    return [r for r in records if not r.get("wiring_only")]
+    return [r for r in records if not is_wiring(r, wiring)]
+
+
+def wiring_names(project: Any, panel_id: str) -> list[str]:
+    """``run.wiring_only`` of a panel, read straight from its YAML ([] when it can't be read)."""
+    import yaml  # noqa: PLC0415
+
+    try:
+        cfg = yaml.safe_load(project.panel_path(panel_id).read_text()) or {}
+        raw = (cfg.get("run") or {}).get("wiring_only") or []
+    except Exception:  # noqa: BLE001 - a broken panel shows elsewhere
+        return []
+    return [str(x) for x in (raw if isinstance(raw, list) else [raw])]
+
+
+def latest_verdict(store: "RunStore", project: Any, panel_id: str) -> dict[str, Any] | None:
+    """The newest record whose verdict counts (wiring checks skipped)."""
+    recs = meaningful(store.list(panel_id), wiring_names(project, panel_id))
+    return recs[-1] if recs else None
 
 
 def config_hash(config: Any) -> str:
@@ -62,9 +86,9 @@ def git_state(cwd: Path) -> dict[str, Any]:
     return out
 
 
-def run_id(git: dict[str, Any], cfg_hash: str, seed: int) -> str:
+def run_id(git: dict[str, Any], cfg_hash: str, seed: int, *, wiring: bool = False) -> str:
     commit = (git.get("commit") or "nogit")[:12]
-    rid = f"{commit}-{cfg_hash}-s{seed}"
+    rid = f"{commit}-{cfg_hash}-s{seed}" + ("w" if wiring else "")
     if git.get("dirty"):
         rid += f"+d{(git.get('diff_sha256') or '')[:8]}"
     return rid
@@ -128,7 +152,7 @@ class RunStore:
     ) -> dict[str, Any]:
         ch = config_hash(config)
         rec = {
-            "id": run_id(git, ch, seed),
+            "id": run_id(git, ch, seed, wiring=wiring_only),
             "panel": panel_id,
             "source": "run",
             "seed": seed,

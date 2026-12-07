@@ -1,13 +1,15 @@
 """Where a panel's paper values came from, and which figure values still need a person's eyes.
 
-Numbers read off a figure are easy to get slightly wrong, and a gate built on a wrong number
-passes or fails for the wrong reason. So every value a gate compares against says where it
-came from, and a value an agent read off a figure counts only after a person has checked it
-over the figure.
+Numbers read off a plot (a position on its axes: curves, scatter, bars, box plots, histograms,
+heatmaps), whether traced with a tool or read by eye, are easy to get slightly wrong, and a gate
+built on a wrong number passes or fails for the wrong reason. So every value a gate compares
+against says where it came from, and a value an agent read off a plot counts only after a person
+has checked it over the figure. Numbers printed in the paper (text, tables, captions, a label
+printed inside a figure) need no review: ``from: text | table | caption``.
 
 ``source:`` on a reference (or on a gate, for thresholds read off a figure)::
 
-    source: text                                   # typed from the paper's text or tables
+    source: text                                   # printed in the text (also: table, caption)
     source: {from: text, where: "§3.1, table 2"}
     source: {from: figure, figure: "Fig. 2C", method: by-eye, by: agent}
     source: {from: figure, figure: "Fig. 11E", method: digitize, by: human}
@@ -41,7 +43,8 @@ from .gates import CHECKS, OPS
 from .project import Project
 from .spec import Paper
 
-FROM = ("text", "figure")
+PRINTED = ("text", "table", "caption")  # numbers printed in the paper: nothing to read off a plot
+FROM = (*PRINTED, "figure")  # figure: a position on a plot's axes
 METHODS = ("digitize", "by-eye")
 BY = ("human", "agent")
 SOURCE_KEYS = {"from", "where", "figure", "method", "by", "image", "digitization", "reference", "note"}
@@ -65,9 +68,9 @@ def parse_source(raw: Any) -> dict[str, Any] | None:
     if raw is None:
         return None
     if isinstance(raw, str):
-        if raw == "text":
-            return {"from": "text"}
-        raise SourceError(f"source {raw!r}: write `text`, or a mapping with from: figure, method and by")
+        if raw in PRINTED:
+            return {"from": raw}
+        raise SourceError(f"source {raw!r}: write `text`, `table` or `caption`, or a mapping with from: figure, method and by")
     if not isinstance(raw, dict):
         raise SourceError("source must be `text` or a mapping")
     extra = set(raw) - SOURCE_KEYS
@@ -280,6 +283,12 @@ def _rel(project: Project, path: Path) -> str:
         return str(path)
 
 
+def _printed(src: dict[str, Any]) -> str:
+    where = src.get("where")
+    kind = {"text": "the text", "table": "a table", "caption": "a caption"}[src["from"]]
+    return f"printed in {kind}" + (f": {where}" if where else "")
+
+
 def _paper_never(proj: Project, paper: str) -> bool:
     spec = Paper(paper, proj.paper_dir(paper)).spec
     return bool(spec) and rts.ai_tools(spec) == "never"
@@ -318,7 +327,7 @@ def reference_items(panel: Any) -> list[Item]:
             it.problems.append(("warn", f"reference {name}: source says by {src.get('by')}, but the file was digitized by {rec['made_by']} (the file wins)"))
         if file_state is not None:
             it.state, it.detail = file_state, file_detail
-            if it.source is None or it.source.get("from") == "text":
+            if it.source is None or it.source.get("from") in PRINTED:
                 if it.source is not None:
                     it.problems.append(("warn", f"reference {name}: source says text, but the file is a figure digitization"))
                 it.source = {**(it.source or {}), "from": "figure", "method": "digitize", "by": (rec or {}).get("made_by") or "agent"}
@@ -327,8 +336,8 @@ def reference_items(panel: Any) -> list[Item]:
                                               f"(path: {copy}, format: curves-json, no options:)")
         elif it.source is None:
             it.state, it.detail = "unknown", "no source: say whether its numbers came from the text or a figure"
-        elif src.get("from") == "text":
-            it.state, it.detail = "text", str(src.get("where") or "typed from the paper's text")
+        elif src.get("from") in PRINTED:
+            it.state, it.detail = "text", _printed(src)
         elif src.get("by") == "human":
             it.state, it.detail = "human", f"{src.get('method')} by a person"
         else:
@@ -340,7 +349,7 @@ def reference_items(panel: Any) -> list[Item]:
             using = f"; gates using it: {', '.join(users)}" if users else ""
             it.problems.append(("warn", f"reference {name} ({_what(it)}): {it.detail}{using} — `pawtrace review`"))
         elif it.state == "unknown":
-            it.problems.append(("warn", f"reference {name}: no source — add `source: text` or `source: {{from: figure, method: …, by: …}}`"))
+            it.problems.append(("warn", f"reference {name}: no source — add `source: text` (or table / caption: printed numbers) or `source: {{from: figure, method: …, by: …}}` (read off a plot)"))
         items.append(it)
     return items
 
@@ -415,8 +424,8 @@ def panel_items(panel: Any) -> list[Item]:
             items.append(it)
             continue
         src = it.source or {}
-        if src.get("from") == "text":
-            it.state, it.detail = "text", str(src.get("where") or "from the paper's text")
+        if src.get("from") in PRINTED:
+            it.state, it.detail = "text", _printed(src)
             items.append(it)
             continue
         _resolve_figure_value(panel, items, it, f"gate {gid}", "its thresholds", never, has_figure)
@@ -431,8 +440,8 @@ def panel_items(panel: Any) -> list[Item]:
             it.problems.append(("error", f"config value {key}: {exc}"))
             items.append(it)
             continue
-        if (it.source or {}).get("from") == "text":
-            it.state, it.detail = "text", str(it.source.get("where") or "from the paper's text")
+        if (it.source or {}).get("from") in PRINTED:
+            it.state, it.detail = "text", _printed(it.source)
         else:
             _resolve_figure_value(panel, items, it, f"config value {key}", "it", never, has_figure)
         items.append(it)
@@ -541,6 +550,8 @@ def wiring_configs(panel: Any) -> list[str]:
 
 
 def _has_key(config: dict[str, Any], dotted: str) -> bool:
+    if dotted in config:  # a flat key, e.g. from `--set a.b=…`
+        return True
     cur: Any = config
     for part in dotted.split("."):
         if not isinstance(cur, dict) or part not in cur:

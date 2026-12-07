@@ -439,3 +439,48 @@ def test_seed_stats_and_final_runs_skip_wiring_checks():
     rec = {"id": "w", "source": "run", "seed": 1, "created_at": "2026-02-01T00:00:00Z", "wiring_only": True}
     assert prereg.final_records(pr, [rec]) == []
     assert prereg.final_records(pr, [{**rec, "wiring_only": False}]) != []
+
+
+def test_printed_numbers_need_no_review(root, capsys):
+    assert pv.parse_source("table") == {"from": "table"} and pv.parse_source("caption") == {"from": "caption"}
+    write_document(root / "papers" / "demo" / "ref" / "fig.json", doc_with(FIG["series"], review="human"))
+
+    def printed(c):
+        c["references"]["bare"]["source"] = {"from": "table", "where": "table 2"}
+        c["gates"]["g_eye"]["source"] = {"from": "caption", "where": "Fig. 4 caption: 3.0"}
+        c["gates"]["g_src"]["source"] = "text"
+
+    edit_panel(root, printed)
+    items = {it.name: it for it in pv.panel_items(panel(root))}
+    assert items["bare"].state == "text" and items["bare"].detail == "printed in a table: table 2"
+    assert items["g_eye"].state == "text" and items["g_eye"].detail.startswith("printed in a caption")
+    assert pv.run_blockers(panel(root)) == []
+
+
+def test_old_smoke_records_are_wiring_checks_by_config_name(root, capsys):
+    """Records made before the flag existed (or before a config joined run.wiring_only) still drop out."""
+    from pawtrace.runs import RunStore, is_wiring, latest_verdict
+
+    settle_all(root)
+    edit_panel(root, lambda c: c["run"].update(configs={**c["run"]["configs"], "smoke": {"a": 0.1}}))
+    assert jcall(capsys, root, "run", "p2", "--config", "smoke", "--seed", "1")[0] in (0, 1)  # a real run then
+    edit_panel(root, lambda c: c["run"].update(wiring_only=["smoke"]))
+    proj = Project.find(root)
+    (rec,) = RunStore(proj.runs_dir).list("demo/p2")
+    assert "wiring_only" not in rec and is_wiring(rec, ["smoke"])
+    assert latest_verdict(RunStore(proj.runs_dir), proj, "demo/p2") is None
+    code, data = jcall(capsys, root, "panels")
+    assert next(p for p in data["panels"] if p["panel"] == "demo/p2")["latest"] is None
+
+
+def test_wiring_runs_get_their_own_id(root, capsys):
+    settle_all(root)
+    edit_panel(root, lambda c: c["run"].update(wiring_only=["smoke"], configs={**c["run"]["configs"], "smoke": {"a": 2.0}}))
+    a = jcall(capsys, root, "run", "p2", "--config", "adopted", "--seed", "0")[1]["runs"][0]["run"]
+    w = jcall(capsys, root, "run", "p2", "--config", "smoke", "--seed", "0")[1]["runs"][0]["run"]
+    assert w == a + "w"  # same config and seed, separate records
+
+
+def test_flat_set_keys_count_for_config_sources(root):
+    edit_panel(root, lambda c: c["run"].update(sources={"opt.lr": {"from": "figure", "method": "by-eye", "by": "agent"}}))
+    assert any(b.startswith("config value opt.lr") for b in pv.run_blockers(panel(root), {"opt.lr": 0.1}))

@@ -15,7 +15,7 @@ from typing import Any
 from . import rights as rts
 from .panel import Panel
 from .project import Project
-from .runs import RunStore, last_report
+from .runs import RunStore, last_report, latest_verdict
 from .spec import Paper
 
 STAGES = ("intake", "foundations", "gaps", "build", "run", "check", "audit")
@@ -103,7 +103,7 @@ def paper_stages(project: Project, paper_id: str, store: RunStore | None = None)
             with_entry += 1
         elif cfg.get("import"):
             imported += 1
-        rec = store.latest(pid)
+        rec = latest_verdict(store, project, pid)
         if rec:
             runs += 1
             rep = last_report(rec)

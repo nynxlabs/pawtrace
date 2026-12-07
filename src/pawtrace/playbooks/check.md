@@ -22,8 +22,10 @@ digitization **before results exist**, and verdicts on recorded runs.
    `bin_near_duplicates: true` for hand-digitized curves with double passes). Mark
    `status: needs_redo` if the digitization is known to be off — lint and overlays
    flag it.
-4. **Say where every reference's numbers came from** with `source:` — `source: text` for
-   numbers typed from the text or a table (no figure review needed), or
+4. **Say where every reference's numbers came from** with `source:` — `source: text`,
+   `table` or `caption` for numbers printed in the paper (including a value printed as a label
+   inside a figure; no review needed), or, for values read off a plot's axes (curves, scatter,
+   bars, box plots, histograms, heatmaps; traced or by eye),
    `source: {from: figure, figure: "Fig. 3B", method: digitize | by-eye, by: human | agent}`.
    A curves-json file saved by `pawtrace digitize` records this itself.
 5. **Agents may draft a figure digitization; a person signs it off.** An agent's draft

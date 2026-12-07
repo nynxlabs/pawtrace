@@ -125,7 +125,8 @@ Agents may draft figure digitizations; a person signs each one off before gates 
 | a review of a CSV reference | the review lands in `<name>.json` beside it; the queue keeps the item and names that file until the panel points at it | the panel still reads the unchecked numbers until then |
 | edits after the check | `meta.digitization.series_sha256` at every save; a mismatch counts as unchecked | a hand edit after a person's review must not inherit it |
 | agent drafts | `pawtrace digitize --agent` writes `by: agent` / `reviewed_by: agent` | the page can't tell who clicks; the flag keeps drafts honest |
-| text-typed numbers | `source: text`, nothing to review | the brief was figures; the text has its own review in intake |
+| what needs review | values read off a plot's axes (curves, scatter, bars, box plots, histograms, heatmaps), traced or by eye | a reading off axes is where the errors come from; numbers printed in the text, tables or captions are checked against the paper at intake |
+| printed numbers | `source: text | table | caption` (a label printed inside a figure counts as printed), nothing to review | intake already checks them against the paper |
 | by-eye gate thresholds | `source: {from: figure, method: by-eye, by: agent}`, settled by `reference:` (that reference's review) or `digitization:` (a person's trace of the figure) | thresholds stay unchanged; the trace is there to compare them against |
 | unmarked references, "by eye" in a gate's why | `unknown`: lint warns, freeze refuses | can't tell a typed number from a figure reading |
 | runs | `pawtrace run` refuses (exit 2) unless the config is in `run.wiring_only`; wiring records say `verdict: not meaningful` and drop out of status, seed-stats and final runs | a run whose gates lean on an unchecked reading produces a verdict nobody should cite; a wiring check still has to work. The list lives in the panel YAML, not a CLI flag, so it shows in review and in git |

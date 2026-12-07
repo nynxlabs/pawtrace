@@ -17,7 +17,7 @@ from .. import rights as rts
 from ..panel import Panel
 from ..project import CONFIG_NAME, Project
 from ..questions import status_of
-from ..runs import RunStore, last_report
+from ..runs import RunStore, last_report, latest_verdict
 from ..spec import CANDIDATE, ITEM_STATUS, Paper
 from ..views import latest_png, load_paper, paper_figure
 from . import notes as nts
@@ -139,7 +139,7 @@ def home(project: Project) -> dict[str, Any]:
         n_pass = n_fail = n_unchecked = 0
         pids = project.panel_ids(pid)
         for panel_id in pids:
-            rec = store.latest(panel_id)
+            rec = latest_verdict(store, project, panel_id)
             rep = last_report(rec) if rec else None
             if rep is None:
                 n_unchecked += 1

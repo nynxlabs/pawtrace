@@ -26,6 +26,8 @@ from collections import defaultdict
 from statistics import NormalDist
 from typing import Any, Iterable
 
+from .runs import is_wiring
+
 IMPORTED = "(imported)"
 
 
@@ -110,8 +112,10 @@ def panel_stats(
     include_stale: bool = False,
     confidence: float = 0.95,
     target_halfwidth: float | None = None,
+    wiring: Any = (),
 ) -> dict[str, Any]:
-    """Seed statistics for one panel from its run records.
+    """Seed statistics for one panel from its run records (wiring checks left out: ``wiring`` is
+    the panel's ``run.wiring_only``).
 
     ``gates_hash`` is the panel's current one; ``None`` accepts any check (no staleness test).
     """
@@ -120,7 +124,7 @@ def panel_stats(
     stale: list[str] = []
     wiring: list[str] = []
     for rec in records:
-        if rec.get("wiring_only"):  # a wiring check: its verdict means nothing
+        if is_wiring(rec, wiring):  # a wiring check: its verdict means nothing
             wiring.append(rec["id"])
             continue
         name = rec.get("config_name") or (IMPORTED if rec.get("source") == "import" else "(none)")

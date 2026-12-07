@@ -113,7 +113,8 @@ uv run pawtrace digitize --review smith2024/fig3 paper        # check and fix a 
 
 ## Figure values need a person's eyes
 
-Numbers read off a figure are easy to get slightly wrong, and a gate built on a wrong number
+Numbers read off a plot (a position on its axes: curves, scatter, bars, box plots, histograms,
+heatmaps), traced with a tool or read by eye, are easy to get slightly wrong, and a gate built on a wrong number
 passes or fails for the wrong reason. So every value a gate compares against says where it
 came from, and a figure value an agent made counts only after a person has checked it over
 the figure. Agents may draft digitizations; a person signs them off.
@@ -134,7 +135,9 @@ gates:
 ```
 
 - **`source:`** on a reference, or on a gate whose thresholds were read off a figure: `text`,
-  or `{from: figure, figure, method: digitize | by-eye, by: human | agent}`. Gates may add
+  `table` or `caption` for numbers printed in the paper (a label printed inside a figure counts
+  too; nothing to review), or `{from: figure, figure, method: digitize | by-eye, by: human |
+  agent}` for values read off a plot's axes. Gates may add
   `reference: <name>` (or `paper/panel:name`) when the reading comes from a reference's
   figure values — that reference's review settles the gate too — or `digitization: <file>`
   for the curves-json file a person traces the figure into (default
