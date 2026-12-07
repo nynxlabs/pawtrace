@@ -234,7 +234,7 @@ class Item:
         """The ``pawtrace digitize`` command that puts this value in front of a person."""
         if self.state != "pending":
             return None
-        if self.kind == "gate" and self.on:
+        if self.kind in ("gate", "config") and self.on:
             argv = ["pawtrace", "digitize", "--review", *self.on]
         elif self.kind == "reference":
             argv = ["pawtrace", "digitize", "--review", self.panel, self.name]
@@ -419,48 +419,70 @@ def panel_items(panel: Any) -> list[Item]:
             it.state, it.detail = "text", str(src.get("where") or "from the paper's text")
             items.append(it)
             continue
-        if never and src.get("by") == "agent":
-            it.problems.append(("error", f"gate {gid}: an agent read its thresholds off a figure of a paper whose ai_tools rule is never"))
-        if src.get("reference") and src.get("digitization"):
-            it.problems.append(("error", f"gate {gid}: source.reference and source.digitization both set — pick one"))
-        if src.get("by") == "human":
-            it.state, it.detail = "human", f"{src.get('method')} by a person"
-        elif src.get("reference"):
-            # The thresholds were read off the same figure values a reference holds: the
-            # reference's review settles the gate too.
-            tpanel, tname, target, err = _target(panel, items, str(src["reference"]))
-            it.on = (tpanel, tname)
-            if target is None:
-                it.problems.append(("error", f"gate {gid}: source.reference {src['reference']!r}: {err}"))
-                it.state, it.detail = "pending", f"source.reference: {err}"
-            elif target.state in ("human", "reviewed"):
-                it.state, it.detail = "reviewed", f"read off the figure values of {_name(target, panel.id)}, {target.detail}"
-            elif target.state == "text":
-                it.state, it.detail = "text", f"{_name(target, panel.id)} is from the text"
-            else:
-                it.state, it.detail = "pending", f"{src.get('method')} by an agent; settled by the review of {_name(target, panel.id)}"
-                it.path = target.path
+        _resolve_figure_value(panel, items, it, f"gate {gid}", "its thresholds", never, has_figure)
+        items.append(it)
+
+    # Config values read off a figure: run.sources: {key: source}.
+    for key, raw in ((panel.cfg.get("run") or {}).get("sources") or {}).items():
+        it = Item(panel.paper, panel.id, "config", str(key), "unknown", ai_never=never)
+        try:
+            it.source = parse_source(raw)
+        except SourceError as exc:
+            it.problems.append(("error", f"config value {key}: {exc}"))
+            items.append(it)
+            continue
+        if (it.source or {}).get("from") == "text":
+            it.state, it.detail = "text", str(it.source.get("where") or "from the paper's text")
         else:
-            if not has_figure:
-                it.image = src.get("image")
-                it.needs_image = not it.image
-            dig = src.get("digitization")
-            default = f"{_rel(proj, proj.paper_dir(panel.paper))}/digitization/{_slug(src.get('figure') or panel.id.split('/', 1)[1])}.json"
-            it.path = dig or default
-            rec = file_record(proj.path(dig)) if dig else None
-            file_state, file_detail = _signed_off(rec)
-            if file_state in ("human", "reviewed"):
-                it.state, it.detail = "reviewed", f"checked against {dig}, {file_detail}"
-            elif dig and file_state == "pending":
-                it.state, it.detail = "pending", f"{dig}: {file_detail}"
-            elif dig and not proj.path(dig).exists():
-                it.state, it.detail = "pending", f"{src.get('method')} by an agent; {dig} isn't digitized yet"
-            else:
-                it.state, it.detail = "pending", f"{src.get('method')} by an agent, no human check"
-        if it.state == "pending":
-            it.problems.append(("warn", f"gate {gid} ({_what(it)}): {it.detail} — `pawtrace review`"))
+            _resolve_figure_value(panel, items, it, f"config value {key}", "it", never, has_figure)
         items.append(it)
     return items
+
+
+def _resolve_figure_value(panel: Any, items: list[Item], it: Item, label: str, what: str, never: bool,
+                          has_figure: bool) -> None:
+    """State of a gate threshold or config value read off a figure (``source.from: figure``)."""
+    proj: Project = panel.project
+    src = it.source or {}
+    if never and src.get("by") == "agent":
+        it.problems.append(("error", f"{label}: an agent read {what} off a figure of a paper whose ai_tools rule is never"))
+    if src.get("reference") and src.get("digitization"):
+        it.problems.append(("error", f"{label}: source.reference and source.digitization both set — pick one"))
+    if src.get("by") == "human":
+        it.state, it.detail = "human", f"{src.get('method')} by a person"
+    elif src.get("reference"):
+        # Read off the same figure values a reference holds: the reference's review settles it too.
+        tpanel, tname, target, err = _target(panel, items, str(src["reference"]))
+        it.on = (tpanel, tname)
+        if target is None:
+            it.problems.append(("error", f"{label}: source.reference {src['reference']!r}: {err}"))
+            it.state, it.detail = "pending", f"source.reference: {err}"
+        elif target.state in ("human", "reviewed"):
+            it.state, it.detail = "reviewed", f"read off the figure values of {_name(target, panel.id)}, {target.detail}"
+        elif target.state == "text":
+            it.state, it.detail = "text", f"{_name(target, panel.id)} is from the text"
+        else:
+            it.state, it.detail = "pending", f"{src.get('method')} by an agent; settled by the review of {_name(target, panel.id)}"
+            it.path = target.path
+    else:
+        if not has_figure:
+            it.image = src.get("image")
+            it.needs_image = not it.image
+        dig = src.get("digitization")
+        default = f"{_rel(proj, proj.paper_dir(panel.paper))}/digitization/{_slug(src.get('figure') or panel.id.split('/', 1)[1])}.json"
+        it.path = dig or default
+        rec = file_record(proj.path(dig)) if dig else None
+        file_state, file_detail = _signed_off(rec)
+        if file_state in ("human", "reviewed"):
+            it.state, it.detail = "reviewed", f"checked against {dig}, {file_detail}"
+        elif dig and file_state == "pending":
+            it.state, it.detail = "pending", f"{dig}: {file_detail}"
+        elif dig and not proj.path(dig).exists():
+            it.state, it.detail = "pending", f"{src.get('method')} by an agent; {dig} isn't digitized yet"
+        else:
+            it.state, it.detail = "pending", f"{src.get('method')} by an agent, no human check"
+    if it.state == "pending":
+        it.problems.append(("warn", f"{label} ({_what(it)}): {it.detail} — `pawtrace review`"))
 
 
 def _name(it: Item, here: str) -> str:
@@ -475,25 +497,65 @@ def lint_panel(panel: Any) -> list[dict[str, str]]:
     return [{"level": lvl, "panel": panel.id, "message": msg} for it in panel_items(panel) for lvl, msg in it.problems]
 
 
-def freeze_blockers(panel: Any) -> list[str]:
-    """Why a panel's gates can't be frozen yet: gates that rest on figure values no person has checked."""
+def _blockers(panel: Any, *, config: dict[str, Any] | None, all_references: bool) -> list[str]:
     items = panel_items(panel)
     refs = {it.name: it for it in items if it.kind == "reference"}
     deps = gate_inputs(panel.gate_cfg())
     out: list[str] = []
+
+    def add(msg: str) -> None:
+        if msg not in out:
+            out.append(msg)
+
     for it in items:
         if it.kind == "gate" and it.state not in OK_STATES:
-            out.append(f"gate {it.name}: {it.detail}")
+            add(f"gate {it.name}: {it.detail}")
+        elif it.kind == "config" and it.state not in OK_STATES and (config is None or _has_key(config, it.name)):
+            add(f"config value {it.name}: {it.detail}")
     for gid, d in deps.items():
         for name in sorted(x[4:] for x in d if x.startswith("ref.")):
             r = refs.get(name)
             if r is not None and r.state not in OK_STATES:
-                out.append(f"gate {gid} reads ref.{name}: {r.detail}")
+                add(f"gate {gid} reads ref.{name}: {r.detail}")
+    if all_references:
+        for r in refs.values():
+            if r.state not in OK_STATES:
+                add(f"ref.{r.name}: {r.detail}")
     for it in items:
         for lvl, msg in it.problems:
             if lvl == "error":
-                out.append(msg)
+                add(msg)
     return out
+
+
+def freeze_blockers(panel: Any) -> list[str]:
+    """Why a panel's gates can't be frozen yet: gates (or config values) that rest on figure
+    values no person has checked, or on references with no source."""
+    return _blockers(panel, config=None, all_references=False)
+
+
+def wiring_configs(panel: Any) -> list[str]:
+    """Config names the panel declares as wiring checks (``run.wiring_only``): their verdicts mean nothing."""
+    raw = (panel.cfg.get("run") or {}).get("wiring_only") or []
+    return [str(x) for x in (raw if isinstance(raw, list) else [raw])]
+
+
+def _has_key(config: dict[str, Any], dotted: str) -> bool:
+    cur: Any = config
+    for part in dotted.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return False
+        cur = cur[part]
+    return True
+
+
+def run_blockers(panel: Any, config: dict[str, Any] | None = None) -> list[str]:
+    """Why ``pawtrace run`` refuses this panel: a gate, reference or config value rests on a figure
+    value no person has checked, or a reference doesn't say where its numbers came from.
+
+    Text-sourced values pass. A config value in ``run.sources`` counts only when ``config`` has it.
+    """
+    return _blockers(panel, config=config, all_references=True)
 
 
 # -- the queue ---------------------------------------------------------------------
@@ -523,7 +585,7 @@ def group_gates(items: list[Item]) -> list[Item]:
     """
     refs = {(it.panel, it.name): it for it in items if it.kind == "reference" and it.state == "pending"}
     out: list[Item] = []
-    seen: dict[tuple[str, Any], Item] = {}
+    seen: dict[tuple[str, str, Any], Item] = {}
     files: dict[tuple[str, str], Item] = {}
     for it in items:
         if it.kind == "reference" and it.state == "pending" and it.path:
@@ -535,16 +597,17 @@ def group_gates(items: list[Item]) -> list[Item]:
                 refs[(it.panel, it.name)] = first
                 continue
             files[(it.panel, it.path)] = it
-        if it.kind != "gate" or it.state != "pending":
+        if it.kind not in ("gate", "config") or it.state != "pending":
             out.append(it)
             continue
         ref = refs.get(it.on) if it.on else None
         if ref is not None:
-            label = it.name if it.panel == ref.panel else f"{it.panel}:{it.name}"
+            label = it.name if it.kind == "gate" else f"config {it.name}"
+            label = label if it.panel == ref.panel else f"{it.panel}:{label}"
             if label not in ref.gates:
                 ref.gates.append(label)
             continue
-        key = (it.panel, it.on or it.path)
+        key = (it.panel, it.kind, it.on or it.path)
         if key in seen:
             first = seen[key]
             first.gates.append(it.name)
@@ -564,7 +627,7 @@ def format_queue(items: list[Item], *, root: Path, by: str | None = None, open_c
     if pending:
         lines.append(f"{len(pending)} figure value(s) waiting for a person's review (run the commands from {root}):")
         for it in pending:
-            what = "reference" if it.kind == "reference" else ("gate" if len(it.gates) == 1 else "gates")
+            what = {"reference": "reference", "config": "config value"}.get(it.kind) or ("gate" if len(it.gates) == 1 else "gates")
             lines.append("")
             name = ", ".join([it.name, *it.also])
             what = "references" if it.also else what
@@ -574,7 +637,7 @@ def format_queue(items: list[Item], *, root: Path, by: str | None = None, open_c
                 lines.append(f"    gates using it: {', '.join(it.gates)}")
             if it.also:
                 lines.append(f"    one review covers {', '.join([it.name, *it.also])} (they read the same file)")
-            if it.kind == "gate" and not it.on:
+            if it.kind in ("gate", "config") and not it.on:
                 if (it.source or {}).get("digitization"):
                     lines.append("    trace the figure values these thresholds were read from into that file, then compare the")
                     lines.append("    thresholds with it")

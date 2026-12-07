@@ -355,3 +355,87 @@ def test_gates_on_missing_references_stay_separate(root):
     gates = [i for i in grouped if i.kind == "gate" and i.state == "pending"]
     assert sorted(i.name for i in gates) == ["g_eye", "g_src"]
     assert {i.command() for i in gates} == {"pawtrace digitize --review demo/p2 nope_g_src", "pawtrace digitize --review demo/p2 nope_g_eye"}
+
+
+# -- pawtrace run -------------------------------------------------------------------
+
+
+def settle_all(root: Path) -> None:
+    write_document(root / "papers" / "demo" / "ref" / "fig.json", doc_with(FIG["series"], review="human"))
+
+    def settle(c):
+        c["references"]["bare"]["source"] = "text"
+        c["gates"]["g_eye"]["source"] = "text"
+        c["gates"]["g_src"]["source"]["by"] = "human"
+
+    edit_panel(root, settle)
+
+
+def test_run_refuses_while_figure_values_wait_for_review(root, capsys):
+    code, out, err = call(capsys, "run", "p2", "--project", str(root))
+    assert code == 2 and out == ""
+    assert "demo/p2: this run would rest on figure values no person has checked" in err
+    for line in ("gate g_src: by-eye by an agent, no human check", "gate g_fig reads ref.fig:", "ref.bare: no source"):
+        assert line in err
+    assert "`pawtrace review demo`" in err and "run.wiring_only" in err
+    assert not (root / "runs" / "demo" / "p2").exists()  # nothing ran, nothing recorded
+
+
+def test_run_goes_ahead_once_a_person_checked_everything(root, capsys):
+    settle_all(root)
+    code, data = jcall(capsys, root, "run", "p2", "--seed", "0")
+    assert code in (0, 1) and data["runs"][0]["report"]["gates"]  # a real verdict, either way
+    assert "wiring_only" not in data["runs"][0]
+
+
+def test_a_wiring_check_runs_and_records_its_verdict_as_not_meaningful(root, capsys):
+    edit_panel(root, lambda c: c["run"].update(wiring_only=["smoke"], configs={**c["run"]["configs"], "smoke": {"a": 0.1}}))
+    code, data = jcall(capsys, root, "run", "p2", "--config", "smoke", "--seed", "3")
+    assert code == 0
+    (row,) = data["runs"]
+    assert row["wiring_only"] is True and row["verdict"].startswith("not meaningful")
+    rec = json.loads(next((root / "runs" / "demo" / "p2").glob("*.json")).read_text())
+    assert rec["wiring_only"] is True and rec["verdict"].startswith("not meaningful")
+    # the other configs are still refused, and status doesn't show the wiring run as a verdict
+    assert call(capsys, "run", "p2", "--config", "adopted", "--project", str(root))[0] == 2
+    code, st = jcall(capsys, root, "status")
+    p2 = next(p for p in st["panels"] if p["panel"] == "demo/p2")
+    assert p2["latest_run"] is None and p2["runs"] == 1
+
+
+def test_config_values_read_off_a_figure(root, capsys):
+    settle_all(root)
+    edit_panel(root, lambda c: c["run"].update(
+        sources={"a": {"from": "figure", "figure": "Fig. 5", "method": "by-eye", "by": "agent"}},
+        configs={"paper_only": {"b": 1.0}, "adopted": {"a": 2.0}}))
+    p = panel(root)
+    assert pv.run_blockers(p, {"b": 1.0}) == []  # this config doesn't use the value
+    assert pv.run_blockers(p, {"a": 2.0}) == ["config value a: by-eye by an agent, no human check"]
+    code, _, err = call(capsys, "run", "p2", "--config", "adopted", "--project", str(root))
+    assert code == 2 and "config value a" in err
+    assert any(b.startswith("config value a") for b in pv.freeze_blockers(p))
+    code, data = jcall(capsys, root, "review")
+    (item,) = [i for i in data["items"] if i["kind"] == "config"]
+    assert item["command"] == "pawtrace digitize <figure-image> --panel demo/p2 --out papers/demo/digitization/fig5.json"
+    edit_panel(root, lambda c: c["run"]["sources"].update(a="text"))
+    assert pv.run_blockers(panel(root), {"a": 2.0}) == []
+
+
+def test_lint_checks_wiring_only_and_sources_names(root, capsys):
+    edit_panel(root, lambda c: c["run"].update(wiring_only=["smok"], sources={"zz": "text"}))
+    code, data = jcall(capsys, root, "lint", "demo")
+    msgs = {(p["level"], p["message"]) for p in data["problems"] if p.get("panel") == "demo/p2"}
+    assert code == 1
+    assert ("error", "run.wiring_only names 'smok', which isn't under run.configs") in msgs
+    assert ("warn", "run.sources.zz: no config under run.configs has it") in msgs
+
+
+def test_seed_stats_and_final_runs_skip_wiring_checks():
+    from pawtrace import prereg, seedstats
+
+    st = seedstats.panel_stats("demo/p2", [{"id": "w1", "wiring_only": True, "config_name": "smoke"}], gates_hash=None)
+    assert st["hints"][0].startswith("1 wiring-check record(s) left out")
+    pr = {"seeds": {"reserved": "1"}, "frozen_at": "2026-01-01T00:00:00Z"}
+    rec = {"id": "w", "source": "run", "seed": 1, "created_at": "2026-02-01T00:00:00Z", "wiring_only": True}
+    assert prereg.final_records(pr, [rec]) == []
+    assert prereg.final_records(pr, [{**rec, "wiring_only": False}]) != []

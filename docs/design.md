@@ -128,6 +128,8 @@ Agents may draft figure digitizations; a person signs each one off before gates 
 | text-typed numbers | `source: text`, nothing to review | the brief was figures; the text has its own review in intake |
 | by-eye gate thresholds | `source: {from: figure, method: by-eye, by: agent}`, settled by `reference:` (that reference's review) or `digitization:` (a person's trace of the figure) | thresholds stay unchanged; the trace is there to compare them against |
 | unmarked references, "by eye" in a gate's why | `unknown`: lint warns, freeze refuses | can't tell a typed number from a figure reading |
+| runs | `pawtrace run` refuses (exit 2) unless the config is in `run.wiring_only`; wiring records say `verdict: not meaningful` and drop out of status, seed-stats and final runs | a run whose gates lean on an unchecked reading produces a verdict nobody should cite; a wiring check still has to work. The list lives in the panel YAML, not a CLI flag, so it shows in review and in git |
+| config values | `run.sources: {key: source}`, checked only for configs that have the key | a parameter read off a figure is as unchecked as a threshold |
 | enforcement | lint warns; `prereg freeze` refuses (no override); `ai_tools: never` + an agent-made value is a lint error, and `digitize --agent` refuses those papers | a warning while working, a hard stop at the point results get judged |
 
 ## Not built yet

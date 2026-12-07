@@ -32,6 +32,7 @@ digitization **before results exist**, and verdicts on recorded runs.
    <panel> <reference>` and ticks *mark reviewed*. `pawtrace review` lists everything
    waiting, with that command; lint warns on each, and `prereg freeze` refuses to freeze
    gates that rest on one. Numbers edited after the person's save count as unchecked again.
+   `pawtrace run` refuses too, except configs listed under `run.wiring_only`.
    Agents never tick *mark reviewed* themselves, and never write `by: human` (that says a
    person made the numbers). Reviewing a CSV reference writes `<name>.json` beside it: point
    the reference at that file (`path:`, `format: curves-json`, no `options:`), or it stays in

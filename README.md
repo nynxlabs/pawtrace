@@ -152,6 +152,12 @@ gates:
   note. `--by NAME` and `--open-cmd CMD` are copied into the commands, `--all` lists the
   settled values too, `--write` writes `REVIEW.md` (`paths.review`), and `--json` is the
   same list for scripts. The web UI's Figures page shows the same queue (`/api/review`).
+- **runs wait too:** `pawtrace run` refuses (exit 2, naming each value and pointing at
+  `pawtrace review`) while the panel's gates, references, or config values rest on a pending
+  or unknown value. Config values read off a figure go in `run.sources: {key: source}` and
+  count only for configs that have the key. A wiring check still runs: configs listed in
+  `run.wiring_only` record `wiring_only: true` and `verdict: not meaningful`, and status,
+  seed-stats and final runs leave them out.
 - **lint** warns on every pending or unknown value (and names the gates that read it);
   agent-made values on a paper whose `ai_tools` rule is `never` are errors.
   **`prereg freeze`** refuses while any gate rests on a pending or unknown value; `--force`

@@ -7,6 +7,13 @@
 - `pawtrace run <panel> [--config adopted|paper_only] [--seed N ...] [--set k=v]` — calls
   the panel function, writes `runs/<paper>/<panel>/<commit12>-<cfghash8>-s<seed>.json`
   (`+d<diff8>` when the tree is dirty), then checks gates.
+- **Runs wait for checked figure values.** `pawtrace run` refuses (exit 2, naming each
+  value) while the panel's gates, references or config values rest on a figure value no
+  person has checked, or a reference has no `source:`. `pawtrace review` lists them with the
+  command that opens each over its figure; text-sourced values pass. A wiring check (does the
+  plumbing work at all?) can still run: list its config under `run.wiring_only: [smoke]`. Its
+  record says `wiring_only: true` and `verdict: not meaningful`, and status, seed-stats and
+  final runs leave it out. Don't put a real config there to get around the check.
 - `pawtrace import <panel> <artifact.json ...>` — record artifacts produced elsewhere
   (e.g. by an existing training script) through the panel's `import:` mapping; keyed by
   the file's content hash.

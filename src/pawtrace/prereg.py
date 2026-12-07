@@ -243,7 +243,7 @@ def final_records(pr: dict[str, Any], records: list[dict[str, Any]]) -> list[dic
     out = []
     for r in records:
         t = _ts(r.get("created_at"))
-        if r.get("source") != "run" or r.get("seed") is None or int(r["seed"]) not in reserved:
+        if r.get("source") != "run" or r.get("wiring_only") or r.get("seed") is None or int(r["seed"]) not in reserved:
             continue
         if t0 is None or t is None or t < t0:
             continue

@@ -5,7 +5,11 @@ say what produced it::
 
     {"id", "panel", "source": "run" | "import", "seed", "config_name", "config",
      "config_hash", "git": {"commit", "dirty", "diff_sha256"}, "created_at",
-     "imported_from"?, "extraction"?, "data": PanelData JSON, "checks": [{"at", "gates_hash", "report"}]}
+     "imported_from"?, "extraction"?, "wiring_only"?, "verdict"?, "data": PanelData JSON,
+     "checks": [{"at", "gates_hash", "report"}]}
+
+``wiring_only`` marks a run of a config listed in the panel's ``run.wiring_only``: it checks the
+plumbing, and its gate verdict means nothing (status, seed-stats and final runs skip it).
 
 Run ids are ``<commit12>-<confighash8>-s<seed>`` (``+d<diff8>`` when the tree was
 dirty), so the same code + config + seed maps to the same record. Imported
@@ -25,6 +29,14 @@ from typing import Any
 from .data import PanelData
 from .gates import GateReport
 from .project import git_top
+
+
+WIRING_VERDICT = "not meaningful: a wiring check (run.wiring_only)"
+
+
+def meaningful(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Records whose verdicts count: not wiring checks."""
+    return [r for r in records if not r.get("wiring_only")]
 
 
 def config_hash(config: Any) -> str:
@@ -112,6 +124,7 @@ class RunStore:
         git: dict[str, Any],
         elapsed_s: float | None = None,
         extraction: str | None = None,
+        wiring_only: bool = False,
     ) -> dict[str, Any]:
         ch = config_hash(config)
         rec = {
@@ -130,6 +143,9 @@ class RunStore:
         }
         if extraction:   # the paper extraction (source/manifest.json) in place when this ran
             rec["extraction"] = extraction
+        if wiring_only:  # run.wiring_only: a wiring check; its gate verdict means nothing
+            rec["wiring_only"] = True
+            rec["verdict"] = WIRING_VERDICT
         prev = self.path(panel_id, rec["id"])
         if prev.exists():  # same commit + config + seed: keep the check history, count the rerun
             old = json.loads(prev.read_text())

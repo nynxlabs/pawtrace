@@ -10,7 +10,9 @@ Panel YAML keys (see ``docs/panel-format.md``)::
     panel / title / claim / spec_items
     outputs:     {name: {kind, x, y}}                 # what the function returns
     run:         {entry: "pkg.mod:fn" | "path.py:fn", pythonpath: [...],
-                  configs: {paper_only: {...}, adopted: {...}}, default_config, seeds}
+                  configs: {paper_only: {...}, adopted: {...}}, default_config, seeds,
+                  wiring_only: [config names whose verdicts mean nothing],
+                  sources: {config key: source}}      # config values read off a figure
     import:      {format: json-fields, series: {name: {y: field, x?: field}}, seed, config, commit}
     references:  {name: {path, format, series, bin_near_duplicates, transform, status, figure?, source}}
                  # source: text | {from: figure, figure, method: digitize|by-eye, by: human|agent}
@@ -230,6 +232,14 @@ class Panel:
         run = self.cfg.get("run") or {}
         if run and "paper_only" not in (run.get("configs") or {}):
             add("warn", "no paper_only config — keep a text-only config runnable next to the adopted one")
+        cfgs = run.get("configs") or {}
+        wo = run.get("wiring_only") or []
+        for name in (wo if isinstance(wo, list) else [wo]):
+            if str(name) not in cfgs:
+                add("error", f"run.wiring_only names {name!r}, which isn't under run.configs")
+        for key in (run.get("sources") or {}):
+            if not any(isinstance(c, dict) and _field(c, str(key)) is not None for c in cfgs.values()):
+                add("warn", f"run.sources.{key}: no config under run.configs has it")
         if not run and not self.cfg.get("import"):
             add("error", "neither run.entry (panel contract) nor import mapping")
         out += lint_panel(self)

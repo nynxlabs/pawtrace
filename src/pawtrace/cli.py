@@ -16,12 +16,13 @@ import yaml
 
 from . import __version__
 from . import modules as mod
+from . import provenance as pv
 from . import rights as rts
 from .data import PanelData
 from .gates import CHECKS, OPS, GateConfigError
 from .panel import Panel, PanelError
 from .project import CONFIG_NAME, Project, ProjectError
-from .runs import RunStore, git_state, last_report
+from .runs import WIRING_VERDICT, RunStore, git_state, last_report
 from .spec import Paper
 
 STAGES = ("intake", "foundations", "gaps", "build", "run", "check", "audit")
@@ -349,18 +350,41 @@ def cmd_run(args: argparse.Namespace) -> int:
     git = git_state(proj.root)
     man = _extract().load_manifest(proj.paper_dir(panel.paper))
     extraction = man.get("extraction") if man else None
+    name = args.config or panel.default_config_name()
+    overrides = _parse_sets(args.set)
+    if name is not None and name not in panel.configs():
+        raise PanelError(f"{panel.id}: no config {name!r} (have: {', '.join(panel.configs()) or 'none'})")
+    wiring = name is not None and name in pv.wiring_configs(panel)
+    if not wiring:
+        config = dict(panel.configs().get(name, {}) if name else {})
+        config.update(overrides)
+        blockers = pv.run_blockers(panel, config)
+        if blockers:
+            raise CliError(
+                f"{panel.id}: this run would rest on figure values no person has checked, or values with no source:\n  "
+                + "\n  ".join(blockers)
+                + f"\n`pawtrace review {panel.paper}` lists them with the command that opens each over its figure. "
+                "A wiring check can still run: list its config under run.wiring_only (its verdict is recorded as not meaningful)."
+            )
     out = []
     worst = 0
     for seed in seeds:
         t0 = time.time()
-        data, config = panel.run(args.config, seed, _parse_sets(args.set))
-        rec = store.record_run(panel.id, data, seed=seed, config_name=args.config or panel.default_config_name(), config=config, git=git,
-                               elapsed_s=time.time() - t0, extraction=extraction)
+        data, config = panel.run(args.config, seed, overrides)
+        rec = store.record_run(panel.id, data, seed=seed, config_name=name, config=config, git=git,
+                               elapsed_s=time.time() - t0, extraction=extraction, wiring_only=wiring)
         rep = panel.check(data)
         store.add_check(rec, rep)
-        out.append({"run": rec["id"], "seed": seed, "report": rep.to_json()})
-        worst = max(worst, 0 if rep.passed else 1)
-    _emit(args, {"panel": panel.id, "runs": out}, "\n".join(_fmt_report(panel.id, o["run"], o["report"]) for o in out))
+        row = {"run": rec["id"], "seed": seed, "report": rep.to_json()}
+        if wiring:
+            row["wiring_only"] = True
+            row["verdict"] = WIRING_VERDICT
+        out.append(row)
+        worst = max(worst, 0 if (rep.passed or wiring) else 1)
+    text = "\n".join(_fmt_report(panel.id, o["run"], o["report"]) for o in out)
+    if wiring:
+        text += f"\nconfig {name} is a wiring check (run.wiring_only): the verdict is not meaningful"
+    _emit(args, {"panel": panel.id, "runs": out}, text)
     return worst
 
 
@@ -745,7 +769,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("panels", parents=[common], help="list panels with their latest verdict")
     s.set_defaults(fn=cmd_panels)
 
-    s = sub.add_parser("run", parents=[common], help="call the panel contract, record the run, check gates")
+    s = sub.add_parser("run", parents=[common], help="call the panel contract, record the run, check gates (refused while figure values wait for review, except run.wiring_only configs)")
     s.add_argument("panel")
     s.add_argument("--config", help="named config under run.configs (default: run.default_config / adopted)")
     s.add_argument("--seed", type=int, action="append", help="repeatable (default: run.seeds)")
