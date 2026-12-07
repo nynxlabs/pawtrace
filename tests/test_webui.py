@@ -1026,3 +1026,29 @@ def test_tree_map_bound_ignores_a_repo_that_ignores_the_project(tmp_path):
         (d / "pawtrace.yaml").write_text("pawtrace: 1\nname: t\nprofile: minimal\ntree:\n  code: code\n  near: ../../near\n")
     assert [n for n, _ in tree_entries(Project.find(outer / "cache/proj"))] == ["code"]
     assert [n for n, _ in tree_entries(Project.find(outer / "sub/proj"))] == ["code", "near"]
+
+
+def test_tree_map_reaches_a_checkout_that_links_to_the_project(tmp_path):
+    # a project kept in its own repo elsewhere (a notes folder), linked into the code checkout as
+    # .pawtrace: the checkout's folders may be in the tree; an unlinked repo's stay out
+    import subprocess
+
+    from pawtrace.project import Project
+    from pawtrace.webui.server import tree_entries
+
+    notes = tmp_path / "notes"
+    proj = notes / "proj" / "pawtrace"
+    proj.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=notes, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=proj, check=True)
+    for name in ("code", "other"):
+        repo = tmp_path / name
+        (repo / "src").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    (tmp_path / "code" / ".pawtrace").symlink_to(proj)
+    (notes / "proj" / "repo").symlink_to(tmp_path / "code")
+    (proj / "pawtrace.yaml").write_text(
+        "pawtrace: 1\nname: t\nprofile: minimal\ntree:\n  src: ../repo/src\n  other: ../../../other/src\n  home: ../../..\n"
+    )
+    assert [n for n, _ in tree_entries(Project.find(proj))] == ["src"]
+    assert [n for n, _ in tree_entries(Project.find(tmp_path / "code" / ".pawtrace"))] == ["src"]

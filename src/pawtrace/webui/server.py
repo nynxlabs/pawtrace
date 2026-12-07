@@ -70,7 +70,8 @@ def slugify_entry(name: str) -> str:
 
 def tree_entries(proj: Project) -> list[tuple[str, Path]]:
     """The project's ``tree:`` map as (name, folder), skipping folders that are missing or that
-    leave the repo the project sits in (its own repo, or the one around it when it has its own)."""
+    leave the repo the project sits in (its own repo, or the one around it when it has its own),
+    or the code checkout that links to it (see ``_linking_repo``)."""
     raw = proj.cfg.get("tree")
     if not isinstance(raw, dict):
         return []
@@ -84,9 +85,23 @@ def tree_entries(proj: Project) -> list[tuple[str, Path]]:
         if not isinstance(rel, str) or not str(name).strip():
             continue
         p = (root / os.path.expanduser(rel)).resolve()
-        if (p == bound or bound in p.parents) and p.is_dir():
+        if (p == bound or bound in p.parents or _linking_repo(p, root)) and p.is_dir():
             out.append((str(name), p))
     return out
+
+
+def _linking_repo(p: Path, root: Path) -> bool:
+    """Whether ``p`` lies in a git work tree whose top folder holds a symlink to the project root:
+    a code checkout that keeps its project elsewhere (a notes folder, say) and links it in as
+    ``.pawtrace``. Seen from the project, that checkout is outside every repo the project sits in,
+    but the link shows the two belong together, so its folders may be in the tree."""
+    top = _repo_top(p) if p.is_dir() else None
+    if top is None or top == root:
+        return False
+    try:
+        return any(e.is_symlink() and e.resolve() == root for e in top.iterdir())
+    except OSError:
+        return False
 
 
 @functools.lru_cache(maxsize=64)
