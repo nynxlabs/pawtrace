@@ -103,6 +103,7 @@ class Session:
     previous: dict[str, Any] | None = None  # the curves-json doc a review overwrites in place
     focus: str | None = None  # the series the panel reference points at
     root: Path | None = None  # project root (for paths printed back)
+    agent: bool = False  # an agent's draft: by agent, and a review never signs off
     token: str = field(default_factory=new_token)
     saves: list[dict[str, Any]] = field(default_factory=list)
 
@@ -156,11 +157,13 @@ class Session:
         size = body.get("image_size")
         if isinstance(size, list) and len(size) == 2:
             image["width"], image["height"] = int(size[0]), int(size[1])
+        who = "agent" if self.agent else "human"
         doc = build_document(state, image=image, by=self.by, assist=body.get("assist"), tool_version=__version__,
-                             original=self.original if self.mode == "review" else None)
+                             original=self.original if self.mode == "review" else None, made_by=who)
         if self.mode == "review":
             res = residual(self.original, doc)
-            doc = apply_review(doc, original=self.original_info, residual=res, by=self.by, previous=self.previous)
+            doc = apply_review(doc, original=self.original_info, residual=res, by=self.by, previous=self.previous,
+                               reviewer=who)
             if not body.get("reviewed"):
                 doc["meta"]["review"]["reviewed_by"] = None
                 doc["meta"]["review"]["complete"] = False

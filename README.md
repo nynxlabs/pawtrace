@@ -21,6 +21,7 @@ panel-claims and author-questions modules). Scope and design notes: `docs/design
 | gates | `metrics:` + `gates:` in the panel YAML | a shared library of ops and checks; each panel's gates are config with explicit tolerances and a `why` |
 | digitization formats | `references:` in the panel YAML | `curves-json`, `wpd-json`, `wpd-csv`, `engauge-csv`, `table-csv` and `json-table` (bars/tables) |
 | digitizer | `pawtrace digitize` | trace a figure by hand in a local web page, or check and fix an existing digitization (`--review`); saves curves-json with provenance |
+| review queue | `pawtrace review`, `source:` on references and gates | every figure value an agent made waits for a person's check; lint warns, `prereg freeze` refuses until then |
 | overlays | `pawtrace overlay` | the run and the digitized paper on the same axes, versioned PNGs |
 | status | `pawtrace status --write` | a generated status page — never hand-edited |
 | playbooks | `pawtrace playbook <stage>` | step-by-step instructions per stage that a person or an agent can follow alone |
@@ -87,7 +88,11 @@ uv run pawtrace digitize --review smith2024/fig3 paper        # check and fix a 
   `rights.rules.ai_tools` is `never`, the command prints a note.
 - **provenance** in `meta.digitization`: `tool: pawtrace digitize`, `method: manual`,
   `by: human` (plus `--by NAME`), date, the calibration, the image's file name and
-  sha256, and the snap settings. Each series keeps its clicked pixels in `meta.px`.
+  sha256, the snap settings, and `series_sha256` (a hash of the numbers as saved, so a
+  later hand edit shows). Each series keeps its clicked pixels in `meta.px`. An agent
+  drafting a digitization passes `--agent`: the file then says `by: agent`, a review saved
+  that way says `reviewed_by: agent`, and neither counts as a person's check (refused for
+  papers whose `ai_tools` rule is `never`).
 - **review:** `--review <panel> <reference>` reads the reference file (any format), places
   its points on the figure once the axes are calibrated, and shows the original points
   under the edited ones. Points you don't move keep their exact values. The page shows the
@@ -105,6 +110,51 @@ uv run pawtrace digitize --review smith2024/fig3 paper        # check and fix a 
   machine's loopback and opens it there. The URL is printed only to a terminal: under
   systemd or a pipe we print the port without the token (`--url-file PATH` writes the full
   URL to a 0600 file), and `--open-cmd` also gets it in `$PAWTRACE_URL`.
+
+## Figure values need a person's eyes
+
+Numbers read off a figure are easy to get slightly wrong, and a gate built on a wrong number
+passes or fails for the wrong reason. So every value a gate compares against says where it
+came from, and a figure value an agent made counts only after a person has checked it over
+the figure. Agents may draft digitizations; a person signs them off.
+
+```yaml
+references:
+  rates:   {path: …/rates.json, format: json-table, series: v, source: text}   # typed from the text: nothing to review
+  curve:   {path: …/fig3.json, format: curves-json, series: paper,
+            source: {from: figure, figure: "Fig. 3", method: by-eye, by: agent}}
+gates:
+  near_fig4b:                       # a threshold read off a figure, not a reference
+    check: in_range
+    value: peak_ratio
+    lo: 0.5
+    hi: 1.5
+    why: "Fig. 4B: about 0.9 by eye …"
+    source: {from: figure, figure: "Fig. 4B", method: by-eye, by: agent}
+```
+
+- **`source:`** on a reference, or on a gate whose thresholds were read off a figure: `text`,
+  or `{from: figure, figure, method: digitize | by-eye, by: human | agent}`. Gates may add
+  `reference: <name>` (or `paper/panel:name`) when the reading comes from a reference's
+  figure values — that reference's review settles the gate too — or `digitization: <file>`
+  for the curves-json file a person traces the figure into (default
+  `papers/<paper>/digitization/<figure>.json`). `source:` isn't part of the gates hash.
+- **the file wins:** a curves-json file saved by `pawtrace digitize` records who made it and
+  whether a person reviewed it (`meta.review.reviewed_by: human`, *mark reviewed* ticked).
+  A file whose numbers changed after that save counts as unchecked again.
+- **states:** `text`, `human` (a person made it), `reviewed` (an agent made it, a person
+  checked it), `pending`, `unknown` (a reference with no `source:`, or a gate whose `why`
+  says "by eye" with no `source:`).
+- **`pawtrace review`** lists every pending value with the exact `pawtrace digitize` command
+  that opens it over its figure (`--review <panel> <reference>` for a reference; a new
+  digitization for a gate's thresholds), the gates that read it, and the `ai_tools: never`
+  note. `--by NAME` and `--open-cmd CMD` are copied into the commands, `--all` lists the
+  settled values too, `--write` writes `REVIEW.md` (`paths.review`), and `--json` is the
+  same list for scripts. The web UI's Figures page shows the same queue (`/api/review`).
+- **lint** warns on every pending or unknown value (and names the gates that read it);
+  agent-made values on a paper whose `ai_tools` rule is `never` are errors.
+  **`prereg freeze`** refuses while any gate rests on a pending or unknown value; `--force`
+  doesn't override it.
 
 ## The local API
 
@@ -166,7 +216,8 @@ uv run pawtrace questions --write                                 # QUESTIONS.md
   it): the gate config and its `gates_hash`, the run config, the adopted deviations, and a
   set of fresh seeds reserved for the final runs. It refuses seeds already used in run
   records or in a ledger entry's `tested_on`. Freezing again needs `--reason`, and the old
-  freeze stays in `history`. `prereg check` errors when the gates, config or deviations
+  freeze stays in `history`. `prereg freeze` refuses while a gate rests on a figure value no
+  person has checked (see Figure values need a person's eyes). `prereg check` errors when the gates, config or deviations
   changed after the freeze, a reserved seed was used before it, or a final run was checked
   with other gates; it warns on runs outside the reserved seeds and on reserved seeds run
   twice.

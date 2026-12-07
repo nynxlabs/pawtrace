@@ -12,7 +12,9 @@ Panel YAML keys (see ``docs/panel-format.md``)::
     run:         {entry: "pkg.mod:fn" | "path.py:fn", pythonpath: [...],
                   configs: {paper_only: {...}, adopted: {...}}, default_config, seeds}
     import:      {format: json-fields, series: {name: {y: field, x?: field}}, seed, config, commit}
-    references:  {name: {path, format, series, bin_near_duplicates, transform, status, figure?}}
+    references:  {name: {path, format, series, bin_near_duplicates, transform, status, figure?, source}}
+                 # source: text | {from: figure, figure, method: digitize|by-eye, by: human|agent}
+                 # (pawtrace.provenance; gates take the same source: for thresholds read off a figure)
     figure:      {image, page?, crop?, dpi?}               # for `pawtrace digitize`
     metrics / gates                                   # gates as config (pawtrace.gates)
     overlay:     {series, references, xlabel, ylabel, xlim, ylim}
@@ -34,6 +36,7 @@ from . import formats
 from .data import PanelData, Series, coerce_panel_data, sort_and_bin
 from .gates import GateReport, evaluate, gates_hash, validate
 from .project import Project
+from .provenance import lint_panel
 
 
 class PanelError(RuntimeError):
@@ -229,6 +232,7 @@ class Panel:
             add("warn", "no paper_only config — keep a text-only config runnable next to the adopted one")
         if not run and not self.cfg.get("import"):
             add("error", "neither run.entry (panel contract) nor import mapping")
+        out += lint_panel(self)
         return out
 
 

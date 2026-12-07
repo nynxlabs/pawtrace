@@ -476,6 +476,34 @@ def cmd_digitize(args: argparse.Namespace) -> int:
         raise CliError(str(exc)) from None
 
 
+def cmd_review(args: argparse.Namespace) -> int:
+    from . import provenance as pv
+
+    proj = _project(args)
+    if args.paper and args.paper not in proj.papers():
+        raise CliError(f"no paper {args.paper!r} under {proj.papers_dir}")
+    items, errors = pv.collect(proj, [args.paper] if args.paper else None)
+    items = pv.group_gates(items)
+    kw = {"by": args.by, "open_cmd": args.open_cmd}
+    shown = items if args.all else [it for it in items if it.state in ("pending", "unknown")]
+    data = {
+        "root": str(proj.root),
+        "pending": sum(it.state == "pending" for it in items),
+        "unknown": sum(it.state == "unknown" for it in items),
+        "items": [it.to_json(**kw) for it in shown],
+        "errors": errors,
+    }
+    text = pv.format_queue(items, root=proj.root, show_all=args.all, **kw)
+    text += "".join(f"\nerror {e['panel']}: {e['error']}" for e in errors)
+    if args.write:
+        out = proj.path((proj.cfg.get("paths") or {}).get("review", "REVIEW.md"))
+        out.write_text(pv.render_markdown(items, **kw))
+        data["wrote"] = str(out)
+        text = f"wrote {out}\n" + text
+    _emit(args, data, text)
+    return 0
+
+
 def cmd_status(args: argparse.Namespace) -> int:
     from . import status
 
@@ -760,13 +788,22 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--page", type=int, help="PDF figure: page number (1-based)")
     s.add_argument("--crop", help="PDF figure: x0,y0,x1,y1 in PDF points from the page's top-left")
     s.add_argument("--dpi", type=int, help="PDF figure: render resolution (default 200)")
-    s.add_argument("--by", help="name recorded with the human provenance (default: just 'human')")
+    s.add_argument("--by", help="name recorded with the provenance (default: just 'human', or 'agent' with --agent)")
+    s.add_argument("--agent", action="store_true", help="an agent is drafting: records by: agent; a review saved this way never counts as a person's sign-off")
     s.add_argument("--port", type=int, default=0, help="loopback port (default: a free one)")
     s.add_argument("--browser", action="store_true", help="open the page in this machine's default browser")
     s.add_argument("--open-cmd", help="run this command to open the page; {url} and {port} are filled in (also in $PAWTRACE_URL)")
     s.add_argument("--url-file", help="write the page URL (it holds the session token) to this file, mode 0600; the URL is printed only to a terminal")
     s.add_argument("--force", action="store_true", help="new digitization: replace an existing --out file")
     s.set_defaults(fn=cmd_digitize)
+
+    s = sub.add_parser("review", parents=[common], help="figure values waiting for a person's review, with the digitize command for each")
+    s.add_argument("paper", nargs="?")
+    s.add_argument("--all", action="store_true", help="also list the values that need no review or were reviewed")
+    s.add_argument("--by", help="name to put in the printed digitize commands (--by)")
+    s.add_argument("--open-cmd", help="open command to put in the printed digitize commands, e.g. 'my-open {url}'")
+    s.add_argument("--write", action="store_true", help="also write the queue to paths.review (default REVIEW.md)")
+    s.set_defaults(fn=cmd_review)
 
     s = sub.add_parser("status", parents=[common], help="generated status page (spec, ledger, panel verdicts)")
     s.add_argument("--write", action="store_true", help="write it to paths.status")

@@ -16,7 +16,9 @@ gate config). Freezing again supersedes it only with ``--reason``; the old freez
 
 Reserved seeds must be fresh: ``freeze`` refuses seeds that already appear in the panel's run
 records or in a ledger entry's ``tested_on.seeds`` (``--force`` overrides, and says so in
-the file). ``check`` (also part of ``pawtrace lint`` when the module is on) flags:
+the file). ``freeze`` also refuses while any gate rests on a figure value no person has
+checked, or on a reference that doesn't say where its numbers came from
+(:mod:`pawtrace.provenance`; ``--force`` doesn't override it). ``check`` (also part of ``pawtrace lint`` when the module is on) flags:
 
 * errors — gates, the frozen config, or the adopted-deviation list changed since the freeze;
   a reserved seed used before the freeze; a final run checked with other gates or run with
@@ -39,6 +41,7 @@ import yaml
 from .gates import gates_hash, validate
 from .panel import Panel
 from .project import Project
+from .provenance import freeze_blockers
 from .runs import RunStore, config_hash, git_state, now
 from .spec import Paper
 
@@ -158,6 +161,12 @@ def freeze(
         raise PreregError(f"{panel.id}: fix the gate config first: {'; '.join(problems)}")
     if not panel.gate_cfg()["gates"]:
         raise PreregError(f"{panel.id} has no gates to freeze")
+    blockers = freeze_blockers(panel)
+    if blockers:
+        raise PreregError(
+            f"{panel.id}: gates rest on figure values no person has checked, or values with no source — "
+            "a person reviews them first (`pawtrace review`):\n  " + "\n  ".join(blockers)
+        )
     reserved = parse_seeds(seeds)
 
     cfgs = panel.configs()

@@ -261,7 +261,27 @@ def _provenance(path: Path) -> dict[str, Any]:
     return out
 
 
+def review_queue(project: Project) -> dict[str, Any]:
+    """The figure values waiting for a person (``pawtrace review --json``), and every item's state."""
+    from .. import provenance as pv
+
+    items, errors = pv.collect(project)
+    states = {(it.panel, it.name): {"state": it.state, "detail": it.detail, "made": it.made}
+              for it in items if it.kind == "reference"}
+    grouped = pv.group_gates(items)
+    return {
+        "root": str(project.root),
+        "pending": sum(it.state == "pending" for it in grouped),
+        "unknown": sum(it.state == "unknown" for it in grouped),
+        "items": [it.to_json() for it in grouped if it.state in ("pending", "unknown")],
+        "errors": errors,
+        "states": states,
+    }
+
+
 def figures(project: Project, roots: list[nts.Root], files: Files) -> dict[str, Any]:
+    queue = review_queue(project)
+    states = queue.pop("states")
     refs = []
     for pid in project.papers():
         spec = Paper(pid, project.paper_dir(pid)).spec
@@ -283,6 +303,7 @@ def figures(project: Project, roots: list[nts.Root], files: Files) -> dict[str, 
                     "digitized_from": ref.get("digitized_from"),
                     "figure": fig if isinstance(fig, (dict, str)) else None,
                     "provenance": _provenance(path) if path else {"exists": False},
+                    "review": states.get((panel_id, name)),
                 })
     figs = nts.list_figures(roots)
     for f in figs:
@@ -299,7 +320,7 @@ def figures(project: Project, roots: list[nts.Root], files: Files) -> dict[str, 
             if any(r == root.id and (d == parent or d.startswith(parent + "/") or parent == ".") for r, d in dirs_with_figs) \
                     and "figure" in rel.lower():
                 readmes.append({"root": root.id, "rel": rel, "title": nts.title_of(nts.read_md(p), rel)})
-    return {"references": refs, "figures": figs, "readmes": readmes}
+    return {"references": refs, "figures": figs, "readmes": readmes, "review": queue}
 
 
 def stamp(project: Project, roots: list[nts.Root]) -> str:

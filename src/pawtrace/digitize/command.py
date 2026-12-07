@@ -68,6 +68,11 @@ def build_session(args: Any) -> Session:
         panel = Panel.load(proj, args.panel)
         ref_name = args.reference
 
+    paper = panel.paper if panel else args.paper
+    note = _paper_note(proj, paper)
+    if getattr(args, "agent", False) and note:
+        raise DigitizeError(f"{paper}: rights.rules.ai_tools is never — only a person digitizes this paper's figures (drop --agent)")
+
     fig = _figure_spec(panel, ref_name)
     image = args.image or fig.get("image")
     if not image:
@@ -77,9 +82,6 @@ def build_session(args: Any) -> Session:
     crop = _crop(args.crop) if args.crop else fig.get("crop")
     dpi = args.dpi or int(fig.get("dpi") or 200)
     figure = Figure.load(image_path, page=page, crop=crop, dpi=dpi)
-
-    paper = panel.paper if panel else args.paper
-    note = _paper_note(proj, paper)
 
     if args.review:
         assert panel is not None and ref_name is not None and proj is not None
@@ -112,7 +114,7 @@ def build_session(args: Any) -> Session:
         info = {"path": _rel(src, proj.root), "format": fmt, "sha256": sha256_file(src), "git": git_info(src),
                 "series": spec.get("series"), "made_by": _made_by(doc)}
         return Session(
-            figure=figure, out=out, mode="review", by=args.by, note=note,
+            figure=figure, out=out, mode="review", by=args.by, note=note, agent=bool(getattr(args, "agent", False)),
             title=f"review {panel.id} · {ref_name}", original=original, original_info=info,
             previous=doc if out.resolve() == src.resolve() else None, focus=spec.get("series"), root=proj.root,
         )
@@ -124,7 +126,8 @@ def build_session(args: Any) -> Session:
         hint = " (it's a digitization: open it with --review <panel> <reference>)" if load_document(out) else ""
         raise DigitizeError(f"{out} already exists{hint}; --force to replace it")
     title = f"{panel.id} · {ref_name}" if panel and ref_name else (panel.id if panel else image_path.name)
-    return Session(figure=figure, out=out, mode="new", by=args.by, note=note, title=f"digitize {title}")
+    return Session(figure=figure, out=out, mode="new", by=args.by, note=note, title=f"digitize {title}",
+                   agent=bool(getattr(args, "agent", False)))
 
 
 def _rel(path: Path, root: Path) -> str:

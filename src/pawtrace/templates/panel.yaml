@@ -25,6 +25,7 @@ references:
     series: ""
     bin_near_duplicates: false
     digitized_from: ""       # the image you digitized: extraction id + file, e.g. "7a1b26d127cf figures/fig-4a.png"
+    source: {from: figure, figure: "", method: digitize, by: human}   # or `source: text`; by: agent needs a person's review (`pawtrace review`)
 
 metrics:
   ours_mean: {op: window_mean, of: run.y}

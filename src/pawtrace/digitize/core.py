@@ -32,6 +32,7 @@ from typing import Any
 import numpy as np
 
 from ..data import Series
+from ..provenance import series_sha256
 
 SCALES = ("linear", "log")
 KINDS = ("curve", "scatter", "bars")
@@ -346,6 +347,7 @@ def build_document(
     now: str | None = None,
     tool_version: str = "",
     original: dict[str, Series] | None = None,
+    made_by: str = "human",
 ) -> dict:
     """Turn the page's clicks (pixels) into a curves-json document with provenance.
 
@@ -387,7 +389,7 @@ def build_document(
         "tool": "pawtrace digitize",
         "tool_version": tool_version,
         "method": "manual",
-        "by": "human",
+        "by": made_by if made_by in ("human", "agent") else "human",
     }
     if by is not None:
         meta["name"] = by
@@ -395,6 +397,7 @@ def build_document(
     meta["image"] = copy.deepcopy(image)
     meta["calibration"] = cal.to_json()
     meta["assist"] = {"used": any_snapped, "snap_to_color": copy.deepcopy(assist)}
+    meta["series_sha256"] = series_sha256(out)
     return {"series": out, "meta": {"digitization": meta}}
 
 
@@ -549,8 +552,12 @@ def apply_review(
     by: str | None = None,
     now: str | None = None,
     previous: dict | None = None,
+    reviewer: str = "human",
 ) -> dict:
-    """Return ``doc`` with ``meta.review`` (and ``meta.history`` when overwriting a file)."""
+    """Return ``doc`` with ``meta.review`` (and ``meta.history`` when overwriting a file).
+
+    ``reviewer`` is ``human``, or ``agent`` for an agent's draft review, which never counts as a sign-off.
+    """
     out = copy.deepcopy(doc)
     stamp = now or _utc_now()
     meta = out.setdefault("meta", {})
@@ -560,7 +567,7 @@ def apply_review(
         history = list(prev_meta.pop("history", None) or [])
         history.append({"replaced": stamp, "meta": prev_meta, "series": prev.get("series")})
         meta["history"] = history
-    review: dict[str, Any] = {"reviewed_by": "human"}
+    review: dict[str, Any] = {"reviewed_by": reviewer if reviewer in ("human", "agent") else "human"}
     if by is not None:
         review["name"] = by
     review["date"] = stamp

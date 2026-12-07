@@ -100,6 +100,10 @@ errors; the rights and the policy are set.
   rights allow it. Short quotes with section citations in `spec.yaml` are fine.
 - Don't give the paper or its `source/` folder to an AI tool when `rules.ai_tools` is
   `never` (or to a hosted one when it's `local-only`).
+- Don't treat numbers an agent read off a figure as settled: agents may draft them, but a
+  person checks each over the figure (`pawtrace review` lists them; the check playbook
+  has the steps). Record `source:` on every reference and on gate thresholds read off a
+  figure. For `ai_tools: never` papers only a person digitizes the figures.
 - Don't fill gaps here — record them as missing.
 - Don't open the authors' code to "check" a detail unless the policy allows it, and log
   what you read once the source-log module is on.

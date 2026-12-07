@@ -455,6 +455,10 @@ class _Handler(GuardedHandler):
                 for r in figs["readmes"]:
                     r["file"] = {"space": f"notes:{r['root']}", "path": r["rel"], "tree": tree.path_of(f"notes:{r['root']}", r["rel"])}
                 self.send_json({**figs, "sessions": st.digitize_list()})
+            elif path == "/api/review":
+                rq = dv.review_queue(st.project(q.get("co") or "0"))
+                rq.pop("states")
+                self.send_json(rq)
             elif path == "/api/stamp":
                 self.send_json({"stamp": dv.stamp(st.project(q.get("co")), st.roots), "theme": fa.theme_rev(st.theme.path)})
             else:

@@ -326,6 +326,38 @@ def test_review_saved_unreviewed_is_not_complete(tmp_path, serve):
     assert rev["complete"] is False
 
 
+def test_agent_review_is_recorded_as_a_draft_and_the_queue_keeps_it(tmp_path, serve):
+    from pawtrace import provenance as pv
+    from pawtrace.panel import Panel
+    from pawtrace.project import Project
+
+    root, _, _ = make_project(tmp_path)
+    with pytest.raises(DigitizeError, match="only a person digitizes"):  # this paper's ai_tools rule is never
+        build_session(_args(review=["demo/fig1", "paper"], project=str(root), agent=True))
+    spec = root / "papers" / "demo" / "spec.yaml"
+    spec.write_text(spec.read_text().replace("ai_tools: never", "ai_tools: allowed"))
+    srv = serve(build_session(_args(review=["demo/fig1", "paper"], project=str(root), agent=True)))
+    status, _, body = _edit_and_save(srv, reviewed=True)
+    assert status == 200, body[:200]
+    doc = json.loads((root / "papers" / "demo" / "d" / "power.json").read_text())
+    assert doc["meta"]["digitization"]["by"] == "agent"
+    assert doc["meta"]["review"]["reviewed_by"] == "agent"
+    item = next(i for i in pv.panel_items(Panel.load(Project.find(root), "demo/fig1")) if i.name == "paper")
+    assert item.state == "pending" and "agent's draft" in item.detail
+
+
+def test_human_review_signs_off_the_reference(tmp_path, serve):
+    from pawtrace import provenance as pv
+    from pawtrace.panel import Panel
+    from pawtrace.project import Project
+
+    root, _, _ = make_project(tmp_path)
+    srv = serve(_review_session(root))
+    assert _edit_and_save(srv, reviewed=True)[0] == 200
+    item = next(i for i in pv.panel_items(Panel.load(Project.find(root), "demo/fig1")) if i.name == "paper")
+    assert item.state == "reviewed"
+
+
 # ---------------------------------------------------------------------------
 # 5. preload from the earlier save
 # ---------------------------------------------------------------------------

@@ -114,6 +114,21 @@ Four modules that need no compute: they read run records, the panel YAML and the
 Deferred: status-page columns for pass rates or claims (paper-tables and site-pages will
 read these modules); a `claims prune`; per-question send logs beyond `asked` / `to`.
 
+## Figure values need a person's eyes (dec 7 2026)
+
+Agents may draft figure digitizations; a person signs each one off before gates rest on it.
+
+| question | default | why |
+| --- | --- | --- |
+| where provenance lives | `source:` on each reference, and on gates whose thresholds were read off a figure | the YAML says where numbers came from; `source:` was already a gate meta key, so it's outside the gates hash and the check arguments |
+| what counts as a person's check | only the tool's own record: `meta.digitization.by: human` or `meta.review.reviewed_by: human` with *mark reviewed* ticked, from `pawtrace digitize` | the YAML records origin; review state comes from the file a person saved over the figure, never from a YAML flag |
+| edits after the check | `meta.digitization.series_sha256` at every save; a mismatch counts as unchecked | a hand edit after a person's review must not inherit it |
+| agent drafts | `pawtrace digitize --agent` writes `by: agent` / `reviewed_by: agent` | the page can't tell who clicks; the flag keeps drafts honest |
+| text-typed numbers | `source: text`, nothing to review | the brief was figures; the text has its own review in intake |
+| by-eye gate thresholds | `source: {from: figure, method: by-eye, by: agent}`, settled by `reference:` (that reference's review) or `digitization:` (a person's trace of the figure) | thresholds stay unchanged; the trace is there to compare them against |
+| unmarked references, "by eye" in a gate's why | `unknown`: lint warns, freeze refuses | can't tell a typed number from a figure reading |
+| enforcement | lint warns; `prereg freeze` refuses (no override); `ai_tools: never` + an agent-made value is a lint error, and `digitize --agent` refuses those papers | a warning while working, a hard stop at the point results get judged |
+
 ## Not built yet
 
 13 of the 18 optional modules (extract, seed-stats, preregistration, panel-claims and
