@@ -699,8 +699,10 @@ type Provenance = {
 type ReviewInfo = { state: string; detail: string; made: string };
 type Ref = { panel: string; paper?: string; reference?: string; ai_never?: boolean; path?: string; format?: string; series?: string; digitized_from?: string; provenance?: Provenance; review?: ReviewInfo | null; file: FileRef; error?: string };
 type Fig = { root: number; rel: string; name: string; ext: string; size: number; url?: string; file: FileRef };
-type QueueItem = { paper: string; panel: string; kind: "reference" | "gate"; name: string; state: string; detail: string; figure: string | null; made: string; gates: string[]; ai_never: boolean; command?: string };
-type ReviewQueue = { root: string; pending: number; unknown: number; items: QueueItem[]; errors: { panel: string; error: string }[] };
+type StartBody = { mode: "new" | "review"; panel: string; reference?: string; figure?: string | null; out?: string | null };
+type QueueItem = { paper: string; panel: string; kind: "reference" | "gate" | "config"; name: string; state: string; detail: string; figure: string | null; made: string; gates: string[]; also?: string[]; ai_never: boolean; command?: string; start?: StartBody };
+type CompareItem = { paper: string; panel: string; figure: string; path: string; gates: string[]; start: StartBody };
+type ReviewQueue = { root: string; pending: number; unknown: number; items: QueueItem[]; compare?: CompareItem[]; errors: { panel: string; error: string }[] };
 type FiguresView = { references: Ref[]; figures: Fig[]; readmes: { root: number; rel: string; title: string; file: FileRef }[]; sessions: { id: string; title: string; out: string; saves: number }[]; review?: ReviewQueue };
 
 function Provenance({ r }: { r: Ref }) {
@@ -765,32 +767,101 @@ function CopyCommand({ command }: { command: string }) {
   );
 }
 
-function ReviewWaiting({ review }: { review: ReviewQueue }) {
+/** Opens a guided check (the digitizer with a step list) for one queue entry, in a new tab. */
+function StartButton({ start, co, by, onOpen, label }: { start: StartBody; co: string; by: string | null; onOpen: OpenFile; label: string }) {
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const r = await post<{ id: string }>("/api/digitize/start", { co, ...start, by });
+      onOpen(`${SCHEME}digitize/${r.id}`, true);
+    } catch (err) {
+      setMsg((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <span className="pt-row pt-gap">
+      <button className="pt-button pt-primary" disabled={busy} onClick={go}>
+        {label}
+      </button>
+      {msg && <span className="pt-error">{msg}</span>}
+    </span>
+  );
+}
+
+function itemTitle(it: QueueItem): string {
+  if (it.kind === "reference") {
+    const names = [it.name, ...(it.also ?? [])];
+    return `${names.length > 1 ? "references" : "reference"} ${names.join(", ")}`;
+  }
+  if (it.kind === "config") return `config value ${it.name}`;
+  return `${it.gates.length > 1 ? `${it.gates.length} checks` : "check"}: ${it.gates.join(", ") || it.name}`;
+}
+
+function itemWhat(it: QueueItem): string {
+  if (it.kind === "reference" || (it.start?.mode === "review"))
+    return "An agent traced these values. Check each point over the figure, fix the ones that are off, and mark it reviewed.";
+  return "An agent read these thresholds off the figure by eye. Trace the figure yourself; then the page shows what your trace says about each threshold, and you keep it or change it.";
+}
+
+function ReviewWaiting({ review, co, by, onOpen }: { review: ReviewQueue; co: string; by: string | null; onOpen: OpenFile }) {
   const pending = review.items.filter((it) => it.state === "pending");
+  const compare = review.compare ?? [];
   return (
     <>
-      <h2>Waiting for your review ({review.pending})</h2>
+      <h2>Waiting for your check ({review.pending})</h2>
       {pending.length ? (
+        <div className="pt-list">
+          {pending.map((it, i) => (
+            <div key={`${it.paper}/${it.panel}/${it.kind}/${it.name}/${i}`} className="pt-card">
+              <div>
+                <b>{it.figure || it.panel}</b> <span className="pt-muted pt-mono">{it.panel}</span>
+              </div>
+              <div>{itemTitle(it)}</div>
+              <div className="pt-muted">{itemWhat(it)}</div>
+              {it.kind === "reference" && it.gates.length > 0 && <div className="pt-muted">checks that use it: {it.gates.join(", ")}</div>}
+              {it.ai_never && <div className="pt-muted">this paper's AI rule is never: only a person opens its figures</div>}
+              <div className="pt-row pt-gap">
+                {it.start ? (
+                  <StartButton start={it.start} co={co} by={by} onOpen={onOpen} label="Start" />
+                ) : (
+                  <span className="pt-muted">no figure image named in the panel: add it under figures: (or run the command below with the image)</span>
+                )}
+              </div>
+              {it.command && (
+                <details>
+                  <summary className="pt-muted">or from a terminal</summary>
+                  <CopyCommand command={it.command} />
+                </details>
+              )}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="pt-muted">Nothing is waiting for your check.</p>
+      )}
+      {compare.length > 0 && (
         <>
-          <p className="pt-muted">Run the commands from {review.root}.</p>
+          <h2>Traced, thresholds still to compare ({compare.length})</h2>
           <div className="pt-list">
-            {pending.map((it, i) => (
-              <div key={`${it.paper}/${it.panel}/${it.kind}/${it.name}/${i}`}>
-                <div className="pt-mono">
-                  {it.panel} · {it.kind} {it.name}
-                  {it.figure ? ` — ${it.figure}` : ""}
-                  {it.made ? ` (${it.made})` : ""}
+            {compare.map((c) => (
+              <div key={`${c.panel}/${c.figure}`} className="pt-card">
+                <div>
+                  <b>{c.figure}</b> <span className="pt-muted pt-mono">{c.panel}</span>
                 </div>
-                <div className="pt-muted">{it.detail}</div>
-                {it.gates.length > 0 && <div className="pt-muted">gates using it: {it.gates.join(", ")}</div>}
-                {it.ai_never && <div className="pt-muted">this paper's ai_tools rule is never: a person digitizes it</div>}
-                {it.command && <CopyCommand command={it.command} />}
+                <div>
+                  {c.gates.length > 1 ? `${c.gates.length} checks` : "check"}: {c.gates.join(", ")}
+                </div>
+                <div className="pt-muted">Your trace is saved ({c.path}). Open it to compare these thresholds with it.</div>
+                <StartButton start={c.start} co={co} by={by} onOpen={onOpen} label="Continue" />
               </div>
             ))}
           </div>
         </>
-      ) : (
-        <p className="pt-muted">Nothing is waiting for review.</p>
       )}
       {review.unknown > 0 && (
         <p className="pt-muted">
@@ -835,10 +906,10 @@ function Figures({ onOpen, prefill }: { onOpen: OpenFile; prefill: URLSearchPara
               </div>
             </>
           )}
+          {!prefill && f.review && <ReviewWaiting review={f.review} co={co} by={m?.by ?? null} onOpen={onOpen} />}
           <DigitizeForm f={f} co={co} m={m} onOpen={onOpen} prefill={prefill} />
           {!prefill && (
             <>
-              {f.review && <ReviewWaiting review={f.review} />}
               <h2>References</h2>
               {f.references.length ? (
                 <div className="pt-scroll">
