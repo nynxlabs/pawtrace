@@ -295,3 +295,11 @@ def test_review_numbers_entries_and_start_checks_the_number(proj, capsys):
     assert code == 0 and "[1] demo/fig3" in out and "[2] demo/fig3" in out and "--start N" in out
     code, out, err = call(capsys, "review", "--project", str(proj), "--start", "9")
     assert code != 0 and "the queue has 2 entries" in (out + err)
+
+
+def test_windows_follow_a_bound_run_series(proj):
+    p = proj / "papers" / "demo" / "panels" / "fig3.yaml"
+    p.write_text(p.read_text().replace('    series:\n      psd_off: "the grey line"\n',
+                                       '    series:\n      signed: "the line"\n    metrics:\n      run.psd_off: {op: fold_abs, of: trace.signed}\n'))
+    (s,) = session(proj).guide["series"]
+    assert s["name"] == "signed" and s["where"] == ["±20–30 Hz", "±5–100 Hz"]

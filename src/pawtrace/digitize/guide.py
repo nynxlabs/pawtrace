@@ -156,13 +156,20 @@ def _reads(metrics: dict[str, Any], binds: dict[str, Any], gates: dict[str, Any]
         win = {k: m[k] for k in WINDOW_ARGS if k in m and not isinstance(m[k], (dict, list))}
         for n in _refs(spec.refs, m):
             if n.startswith(TRACE_PREFIXES):
-                if n in binds and n not in seen:
-                    seen.add(n)
-                    visit_op(binds[n])
-                    continue
-                lst = found.setdefault(n.split(".", 1)[1], [])
-                if win and win not in lst:
-                    lst.append(win)
+                targets = [n]
+                if n in binds:  # a run series computed from traced ones: the window applies to those
+                    b = binds[n] if isinstance(binds[n], dict) else {}
+                    bspec = OPS.get(b.get("op"))
+                    targets = [t for t in _refs(bspec.refs, b) if t.startswith(TRACE_PREFIXES)] if bspec else []
+                    if win and b.get("op") == "fold_abs":
+                        win = {**win, "both_sides": True}
+                    if n not in seen:
+                        seen.add(n)
+                        visit_op(b)
+                for t in targets:
+                    lst = found.setdefault(t.split(".", 1)[1], [])
+                    if win and win not in lst:
+                        lst.append(win)
             else:
                 visit(n)
 
@@ -195,18 +202,21 @@ def _fmt(v: Any) -> str:
     f = float(v)
     if f == int(f) and abs(f) < 1e6:
         return str(int(f))
+    if 1e-3 <= abs(f) < 1e6:
+        return f"{f:.6g}"
     return f"{f:.3g}"
 
 
 def _window_text(w: dict[str, Any], unit: str) -> str:
     u = f" {unit}" if unit else ""
+    pm = "±" if w.get("both_sides") else ""
     if "label" in w:
         return f"the {w['label']} bar"
     if "x" in w:
-        return f"x = {_fmt(w['x'])}{u}"
+        return f"x = {pm}{_fmt(w['x'])}{u}" if w["x"] else f"x = 0{u}"
     lo, hi = w.get("lo", w.get("start")), w.get("hi", w.get("end"))
     if lo is not None and hi is not None:
-        return f"{_fmt(lo)}–{_fmt(hi)}{u}"
+        return f"{pm}{_fmt(lo)}–{_fmt(hi)}{u}"
     if lo is not None:
         return f"from {_fmt(lo)}{u}"
     if hi is not None:
