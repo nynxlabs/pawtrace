@@ -1,7 +1,7 @@
 pawtrace front end — third-party notices
 
 This folder is the built front end of pawtrace (web/ in the pawtrace repo), compiled with
-densk-core 780e19cbec7c37139743c1f8962c486ef2ecaac2. pawtrace is Apache-2.0, Copyright 2026 nynxlabs LLC (LICENSE and
+densk-core 170fb7dadb23251293d995db2d1b5dc4324f8d79. pawtrace is Apache-2.0, Copyright 2026 nynxlabs LLC (LICENSE and
 NOTICE at the root of the repo and in the wheel). The build also contains the code below,
 each under its own license.
 
@@ -202,7 +202,7 @@ Packages: densk-core, 193 npm packages, and pdf.js's run-time assets (pdfjs/).
   zustand@4.5.7  MIT
 
 ==============================================================================
-densk-core 780e19cbec7c37139743c1f8962c486ef2ecaac2 (Apache-2.0)
+densk-core 170fb7dadb23251293d995db2d1b5dc4324f8d79 (Apache-2.0)
 ==============================================================================
 
 --- LICENSE

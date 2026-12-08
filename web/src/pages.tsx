@@ -54,7 +54,7 @@ function CheckoutPicker({ m }: { m: Meta | null }) {
   const { label } = useCheckout(m);
   if (!m || m.checkouts.length < 2) return null;
   return (
-    <select className="pt-select" value={label} onChange={(e) => setCheckout(e.target.value)} title="Which checkout to read">
+    <select className="pt-select" value={label} onChange={(e) => setCheckout(e.target.value)} data-tip="Which checkout to read">
       {m.checkouts.map((c) => (
         <option key={c.id} value={c.label}>
           {c.label}
@@ -86,7 +86,7 @@ function Stages({ stages }: { stages: Stage[] }) {
   return (
     <span className="pt-stages">
       {stages.map((s) => (
-        <span key={s.name} className={`pt-stage pt-stage-${s.state}`} title={`${s.name}: ${s.state} — ${s.note}`} />
+        <span key={s.name} className={`pt-stage pt-stage-${s.state}`} data-tip={`${s.name}: ${s.state} — ${s.note}`} />
       ))}
     </span>
   );
@@ -97,7 +97,7 @@ function RightsChips({ r }: { r: Rights | null }) {
   if (!r) return <span className="pt-muted">no rights block</span>;
   return (
     <span className="pt-chips">
-      <span className={`pt-chip ${AI_CLASS[r.ai_tools] ?? ""}`} title="rights.rules.ai_tools">
+      <span className={`pt-chip ${AI_CLASS[r.ai_tools] ?? ""}`} data-tip="rights.rules.ai_tools">
         AI tools: {r.ai_tools}
       </span>
       <span className={`pt-chip ${r.redistribute ? "pt-ok" : "pt-mute"}`}>{r.redistribute ? "may share" : "don't share"}</span>
@@ -111,7 +111,7 @@ const fmt = (v: unknown) => (v == null ? "" : typeof v === "object" ? JSON.strin
 function FileLink({ file, onOpen, children }: { file: FileRef | undefined; onOpen: OpenFile; children: ReactNode }) {
   if (!file?.tree) return <span>{children}</span>;
   return (
-    <a href="#" className="pt-link" onClick={(e) => (e.preventDefault(), onOpen(file.tree!, true))} title={file.tree}>
+    <a href="#" className="pt-link" onClick={(e) => (e.preventDefault(), onOpen(file.tree!, true))} data-tip={file.tree}>
       {children}
     </a>
   );
@@ -170,7 +170,7 @@ function Overview({ onOpen }: { onOpen: OpenFile }) {
               <thead>
                 <tr>
                   <th>Paper</th>
-                  <th title="intake · foundations · gaps · build · run · check · audit">Stages</th>
+                  <th data-tip="intake · foundations · gaps · build · run · check · audit">Stages</th>
                   <th className="pt-num">Items</th>
                   <th className="pt-num">Gaps</th>
                   <th className="pt-num">Questions</th>
@@ -230,7 +230,7 @@ function Tile({ v, k }: { v: ReactNode; k: string }) {
 function GateBar({ n, pass, fail }: { n: number; pass: number; fail: number }) {
   if (!n) return <span className="pt-muted">no panels</span>;
   return (
-    <span title={`${pass} pass · ${fail} fail · ${n - pass - fail} not checked`}>
+    <span data-tip={`${pass} pass · ${fail} fail · ${n - pass - fail} not checked`}>
       <span className="pt-bar">
         <span style={{ width: `${(100 * pass) / n}%`, background: "var(--success)" }} />
         <span style={{ width: `${(100 * fail) / n}%`, background: "var(--danger)" }} />
@@ -258,7 +258,7 @@ const unset = (k: string) => k === "unmarked" || k === "unanswered";
 function CountBar({ counts, total }: { counts: Record<string, number>; total: number }) {
   if (!total) return null;
   return (
-    <span className="pt-bar pt-bar-wide" title={Object.entries(counts).map(([k, n]) => `${k} ${n}`).join(" · ")}>
+    <span className="pt-bar pt-bar-wide" data-tip={Object.entries(counts).map(([k, n]) => `${k} ${n}`).join(" · ")}>
       {Object.entries(counts)
         .filter(([k]) => !unset(k))
         .map(([k, n]) => (
@@ -908,7 +908,7 @@ function Figures({ onOpen, prefill }: { onOpen: OpenFile; prefill: URLSearchPara
               <h2>Figure images</h2>
               <div className="pt-thumbs">
                 {f.figures.map((x) => (
-                  <div key={`${x.root}/${x.rel}`} className="pt-thumb" onClick={() => x.file?.tree && onOpen(x.file.tree, true)} title={x.rel}>
+                  <div key={`${x.root}/${x.rel}`} className="pt-thumb" onClick={() => x.file?.tree && onOpen(x.file.tree, true)} data-tip={x.rel}>
                     <div className="pt-thumb-img">{x.url && x.ext !== ".pdf" ? <img loading="lazy" src={x.url} alt="" /> : <span className="pt-muted">{x.ext.slice(1).toUpperCase()}</span>}</div>
                     <div className="pt-thumb-cap pt-mono">{x.rel}</div>
                   </div>
@@ -1254,7 +1254,7 @@ function ListEditor({ values, placeholder, onChange }: { values: string[]; place
       {values.map((x, i) => (
         <div key={x} className="pt-row">
           <input className="pt-input pt-grow" value={x} onChange={(e) => onChange(values.map((y, j) => (j === i ? e.target.value : y)))} />
-          <button className="pt-button" title="Remove" onClick={() => onChange(values.filter((_, j) => j !== i))}>
+          <button className="pt-button" data-tip="Remove" onClick={() => onChange(values.filter((_, j) => j !== i))}>
             Remove
           </button>
         </div>

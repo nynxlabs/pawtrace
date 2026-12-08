@@ -9,7 +9,7 @@ body { display: grid; grid-template-rows: var(--bar) 1fr auto; }
   -webkit-app-region: drag; user-select: none; }
 #bar img { width: 20px; height: 20px; }
 #bar select, #bar button { -webkit-app-region: no-drag; }
-select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; }
+select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 0; padding: 2px 6px; }
 .grow { flex: 1; }
 main { overflow: auto; padding: 16px 22px; }
 footer { padding: 8px 22px; border-top: 1px solid var(--border); }
@@ -19,7 +19,7 @@ table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nu
 th { text-align: left; font-weight: 500; color: var(--muted); padding: 5px 8px; border-bottom: 1px solid var(--line); }
 td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 td.n { text-align: right; }
-.st { display: inline-block; width: 11px; height: 11px; border: 1px solid var(--line); border-radius: 2px; margin-right: 2px; }
+.st { display: inline-block; width: 11px; height: 11px; border: 1px solid var(--line); border-radius: 0; margin-right: 2px; }
 .st.done { background: var(--text); border-color: var(--text); }
 .st.active { background: linear-gradient(to right, var(--text) 50%, transparent 50%); border-color: var(--text); }
 .st.off { border-style: dashed; opacity: .5; }
