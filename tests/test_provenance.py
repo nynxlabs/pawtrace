@@ -416,7 +416,7 @@ def test_config_values_read_off_a_figure(root, capsys):
     assert any(b.startswith("config value a") for b in pv.freeze_blockers(p))
     code, data = jcall(capsys, root, "review")
     (item,) = [i for i in data["items"] if i["kind"] == "config"]
-    assert item["command"] == "pawtrace digitize <figure-image> --panel demo/p2 --figure 'Fig. 5' --out papers/demo/digitization/fig5.json"
+    assert item["command"] == "pawtrace digitize <figure-image> --panel demo/p2 --out papers/demo/digitization/fig5.json"
     edit_panel(root, lambda c: c["run"]["sources"].update(a="text"))
     assert pv.run_blockers(panel(root), {"a": 2.0}) == []
 

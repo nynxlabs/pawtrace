@@ -252,7 +252,7 @@ class Item:
             if self.image or self.needs_image:
                 argv.append(self.image or IMAGE)
             argv += ["--panel", self.panel]
-            if self.figure:
+            if self.figure and self.kind == "gate":  # the guided check covers gates; config values trace plainly
                 argv += ["--figure", self.figure]
             argv += ["--out", self.path or ""]
         if by:
@@ -269,7 +269,8 @@ class Item:
             return {"mode": "review", "panel": self.on[0], "reference": self.on[1]}
         if self.kind == "reference":
             return {"mode": "review", "panel": self.panel, "reference": self.name}
-        return {"mode": "new", "panel": self.panel, "figure": self.figure or None, "out": self.path}
+        return {"mode": "new", "panel": self.panel, "figure": (self.figure or None) if self.kind == "gate" else None,
+                "out": self.path}
 
     def to_json(self, *, by: str | None = None, open_cmd: str | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {

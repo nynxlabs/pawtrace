@@ -642,7 +642,10 @@ def decide(panel: Any, label: str, out: Path, body: dict[str, Any], *, by: str |
     if source is not None:
         eg["source"] = source
     eg["history"] = [*(eg.get("history") or []), entry]
-    got = yaml.safe_load(new_text)
+    try:
+        got = yaml.safe_load(new_text)
+    except yaml.YAMLError:
+        got = None
     if got != expected:
         raise GuideError(f"gate {gid}: couldn't write the change safely — edit it by hand")
     if panel.path.read_text(encoding="utf-8") != text:

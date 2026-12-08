@@ -1080,3 +1080,12 @@ def test_tree_map_ignores_a_linking_repo_that_ignores_the_folder(tmp_path):
     (home / "proj-link").symlink_to(proj)
     (proj / "pawtrace.yaml").write_text("pawtrace: 1\nname: t\nprofile: minimal\ntree:\n  secrets: ../../home/.ssh\n")
     assert tree_entries(Project.find(proj)) == []
+
+
+def test_compare_step_writes_panels_only_where_the_server_may(env, tmp_path):
+    panel = env.root / "papers" / "demo" / "panels" / "x.yaml"
+    in_notes = env.notes / "x.yaml"
+    st = UiState(UiConfig(project=env.root, notes=[str(env.notes)], state_dir=tmp_path / "s1"))
+    assert st.panel_writable(in_notes) and not st.panel_writable(panel)  # checkouts: only with write_checkout
+    assert UiState(UiConfig(project=env.root, notes=[str(env.notes)], write_checkout=True, state_dir=tmp_path / "s2")).panel_writable(panel)
+    assert not UiState(UiConfig(project=env.root, notes=[str(env.notes)], read_only=True, state_dir=tmp_path / "s3")).panel_writable(in_notes)

@@ -268,6 +268,15 @@ class UiState:
         bases = [project.root.resolve(), *(r.path.resolve() for r in self.roots)]
         return any(p == b or b in p.parents for b in bases)
 
+    def panel_writable(self, path: Path) -> bool:
+        """Whether the compare step may write a panel YAML: in a notes folder, or a checkout with write_checkout."""
+        if self.cfg.read_only:
+            return False
+        p = path.resolve()
+        if any(p == r.path.resolve() or r.path.resolve() in p.parents for r in self.roots):
+            return True
+        return self.cfg.write_checkout
+
     # -- views ------------------------------------------------------------------
     def meta(self) -> dict[str, Any]:
         self.checkouts = dv.checkouts(self.root)
@@ -376,7 +385,7 @@ class UiState:
         if not self.writable(sess.out, proj):
             raise BadRequest("the output file must be inside the checkout or a notes folder", 403)
         if sess.panel_id:
-            sess.panel_writable = not self.cfg.read_only and self.writable(proj.panel_path(sess.panel_id), proj)
+            sess.panel_writable = self.panel_writable(proj.panel_path(sess.panel_id))
         sid = new_token()[:12]
         with self.lock:
             self.digitize[sid] = sess
