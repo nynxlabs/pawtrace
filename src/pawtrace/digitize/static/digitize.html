@@ -11,7 +11,7 @@
   html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 system-ui, sans-serif; }
   #app { display:grid; grid-template-columns: 300px 1fr; grid-template-rows: 1fr 26px; height:100%; }
   #side { grid-row: 1 / 3; background:var(--panel); border-right:1px solid var(--line); overflow:auto; padding:10px; }
-  #stage { position:relative; overflow:hidden; cursor:crosshair; touch-action:none; }
+  #stage { grid-column:2; grid-row:1; position:relative; overflow:hidden; cursor:crosshair; touch-action:none; }
   #stage.pan { cursor:grab; } #stage.edit { cursor:default; }
   canvas#view { position:absolute; inset:0; width:100%; height:100%; }
   #loupe { position:absolute; right:10px; top:10px; width:150px; height:150px; border:1px solid var(--line); border-radius:0; background:#000; pointer-events:none; }
@@ -35,6 +35,25 @@
   .kbd { font-family: ui-monospace, monospace; font-size:11px; color:var(--dim); }
   .res td { font-family: ui-monospace, monospace; font-size:11px; }
   label.chk { display:flex; gap:6px; align-items:center; margin:4px 0; }
+  /* guided check: the step list and the compare sheet */
+  #guide { display:none; }
+  #progress { height:4px; background:var(--line); margin:2px 0 6px; } #progress > i { display:block; height:100%; width:0; background:var(--accent); }
+  .step { display:flex; gap:8px; padding:5px 6px; border:1px solid var(--line); border-left-width:3px; margin-bottom:4px; cursor:pointer; }
+  .step:hover { border-color:var(--accent); }
+  .step.cur { border-color:var(--accent); }
+  .step.done { color:var(--dim); border-left-color:var(--ok); }
+  .step .n { flex:none; width:16px; font-weight:600; } .step.done .n { color:var(--ok); }
+  .step .d { color:var(--dim); font-size:12px; margin-top:2px; display:none; }
+  .step.cur .d { display:block; }
+  #cmp { grid-column:2; grid-row:1; z-index:5; background:var(--bg); overflow:auto; padding:16px 20px; display:none; }
+  #cmp h1 { font-size:15px; } #cmp p { max-width:760px; }
+  .gate { border:1px solid var(--line); border-left-width:3px; padding:10px 12px; margin:0 0 10px; max-width:760px; background:var(--panel); }
+  .gate.decided { border-left-color:var(--ok); }
+  .gate .why { color:var(--dim); font-size:12px; margin:4px 0 8px; }
+  .gate table { width:auto; } .gate td { padding:3px 10px 3px 0; } .gate td:first-child { color:var(--dim); white-space:nowrap; }
+  .gate input[type=number] { width:110px; }
+  .gate .acts { display:flex; gap:6px; margin-top:8px; align-items:center; flex-wrap:wrap; }
+  .gate .acts button.primary { width:auto; margin:0; padding:4px 10px; }
 </style>
 </head>
 <body>
@@ -43,6 +62,12 @@
     <h1 id="title">pawtrace digitize</h1>
     <div class="muted" id="subtitle"></div>
     <div id="notes"></div>
+
+    <div id="guide">
+      <h2 id="guide-title">Steps</h2>
+      <div id="progress"><i></i></div>
+      <div id="steps"></div>
+    </div>
 
     <h2>Tool</h2>
     <div class="tools">
@@ -103,6 +128,7 @@
     </div>
   </div>
   <div id="stage"><canvas id="view"></canvas><canvas id="loupe" width="150" height="150"></canvas></div>
+  <div id="cmp"></div>
   <div id="status"><span id="st-tool"></span><span id="st-pos"></span><span id="st-msg"></span></div>
 </div>
 <script>
@@ -218,6 +244,11 @@ function fit() {
   view.k = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight) * 0.95;
   view.ox = (r.width - img.naturalWidth * view.k) / 2; view.oy = (r.height - img.naturalHeight * view.k) / 2; draw();
 }
+function zoomBox(b) {
+  const r = cv.getBoundingClientRect(), w = b[2] - b[0], h = b[3] - b[1];
+  view.k = Math.min(r.width / w, r.height / h) * 0.95;
+  view.ox = (r.width - w * view.k) / 2 - b[0] * view.k; view.oy = (r.height - h * view.k) / 2 - b[1] * view.k; draw();
+}
 const toImg = (sx, sy) => [(sx - view.ox) / view.k, (sy - view.oy) / view.k];
 const toScr = (p) => [p[0] * view.k + view.ox, p[1] * view.k + view.oy];
 function zoomAt(sx, sy, f) {
@@ -232,6 +263,12 @@ function draw() {
   if (!img.naturalWidth) return;
   ctx.imageSmoothingEnabled = view.k < 2;
   ctx.drawImage(img, view.ox, view.oy, img.naturalWidth * view.k, img.naturalHeight * view.k);
+  const vb = SESSION?.image?.view;
+  if (vb) {  // the figure the guided check is about: dim the rest of the image
+    const [a, b] = toScr([vb[0], vb[1]]), [c2, d2] = toScr([vb[2], vb[3]]), [W, H] = toScr([img.naturalWidth, img.naturalHeight]), [L, T] = toScr([0, 0]);
+    ctx.fillStyle = "rgba(0,0,0,0.45)";
+    ctx.fillRect(L, T, W - L, b - T); ctx.fillRect(L, d2, W - L, H - d2); ctx.fillRect(L, b, a - L, d2 - b); ctx.fillRect(c2, b, W - c2, d2 - b);
+  }
   // calibration
   for (const k of CAL_KEYS) {
     const p = S.cal[k]; if (!p) continue;
@@ -322,6 +359,147 @@ function syncSide() {
   $("#snapopts").style.display = $("#snap").checked ? "block" : "none";
   $("#st-tool").textContent = pickMode ? "pick a colour" : { calib: "axes: click " + calNext.toUpperCase(), add: "add to " + (active()?.name || ""), edit: "edit", err: "error bar for " + (active()?.name || "") }[tool];
   $("#stage").className = tool === "edit" ? "edit" : "";
+  renderSteps();
+}
+
+// ---------------------------------------------------------------- guided check: the step list
+let saved = false, cmpData = null;
+function stepList() {
+  const g = SESSION?.guide; if (!g) return [];
+  const c = S.cal, out = [];
+  const fig = g.figure || "the plot";
+  out.push({ id: "find", text: `Find ${fig}`, done: CAL_KEYS.some((k) => c[k]),
+    detail: SESSION.image.view ? `The page opened on ${fig}; the rest of the image is dimmed. Pinch or Ctrl+wheel zooms, drag pans, 0 shows the whole image.`
+                               : `Zoom to ${fig}: pinch or Ctrl+wheel zooms, drag pans.` });
+  for (const k of CAL_KEYS) {
+    const ax = k[0], i = +k[1] - 1, a = g[ax] || {}, tick = a.ticks ? a.ticks[i] : null, vk = ax + "v" + k[1];
+    const where = ax === "x" ? "along the bottom axis" : "up the side axis";
+    out.push({ id: k, done: !!c[k] && c[vk] !== "",
+      text: tick != null ? `Click the ${ax} tick at ${tickText(tick)}` : `Click a labelled ${ax} tick ${i ? "far from the first" : "near one end"}`,
+      detail: (tick != null ? `${where}${a.label ? " (" + a.label + ")" : ""}. Its value is filled in; click where the tick mark meets the axis (the loupe top right helps).`
+                            : `${where}${a.label ? " (" + a.label + ")" : ""}. Then type the number printed at that tick.`) + (a.scale === "log" ? " This axis is logarithmic." : "") });
+  }
+  if (g.mode === "review") {
+    const names = g.focus || g.series.map((s) => s.name).join(", ");
+    out.push({ id: "check", text: `Check every point of ${names} sits on the figure`, done: $("#reviewed").checked,
+      detail: "The existing points appear once the axes are set (grey rings = where they were). Drag any point that's off; Delete removes one, Add (A) adds a missing one." });
+    out.push({ id: "mark", text: "Tick “mark reviewed”", done: $("#reviewed").checked, detail: "Only once every point is right: it records that you checked them." });
+  } else {
+    for (const sg of g.series) {
+      const s = S.series.find((q) => q.name === sg.name), n = s ? s.points.length : 0, need = sg.kind === "curve" ? 2 : 1;
+      out.push({ id: "series:" + sg.name, done: n >= need, text: `Trace ${sg.trace}`,
+        detail: `Series “${sg.name}” (${sg.kind}, ${n} point${n === 1 ? "" : "s"} so far). ` + (sg.where.length
+          ? `The checks read it at ${sg.where.join(", ")}: put a point on every peak, dip and bend there; elsewhere a point every so often is enough.`
+          : "Click along it: a point on every peak, dip and bend.") + (sg.kind === "bars" ? " Bars: click the top of each bar." : "") });
+    }
+  }
+  out.push({ id: "save", text: "Save (Ctrl+S)", done: saved && !dirty, detail: `Writes ${SESSION.out}; save as often as you like.` });
+  if (g.compare) {
+    const left = cmpData ? cmpData.rows.filter((r) => !r.decided).length : g.gates.length;
+    out.push({ id: "compare", text: "Compare with the checks", done: !!cmpData && left === 0,
+      detail: `See what your trace says about the ${g.gates.length} check${g.gates.length === 1 ? "" : "s"} read off ${fig}, and keep or change each threshold.` });
+  }
+  return out;
+}
+function renderSteps() {
+  const g = SESSION?.guide; if (!g) return;
+  const st = stepList(), cur = st.findIndex((x) => !x.done), done = st.filter((x) => x.done).length;
+  $("#guide-title").textContent = `Steps · ${done} of ${st.length} done`;
+  $("#progress > i").style.width = `${(100 * done) / st.length}%`;
+  const box = $("#steps"); box.innerHTML = "";
+  st.forEach((x, i) => {
+    const d = document.createElement("div");
+    d.className = "step" + (x.done ? " done" : "") + (i === cur ? " cur" : "");
+    d.innerHTML = `<div class="n">${x.done ? "✓" : i + 1}</div><div><div>${esc(x.text)}</div><div class="d">${esc(x.detail)}</div></div>`;
+    d.addEventListener("click", () => stepClick(x));
+    box.appendChild(d);
+  });
+}
+// Axes just became complete: move on to tracing (clicks would otherwise keep moving the axis points).
+function startTracing() {
+  if (SESSION?.mode === "review") { setTool("edit"); msg("Axes set: the existing points are placed. Drag any that are off.", "okc"); return; }
+  const g = SESSION?.guide;
+  if (g) { const i = S.series.findIndex((s) => g.series.some((q) => q.name === s.name) && s.points.length < 2); if (i >= 0) { S.active = i; sel = null; } }
+  setTool("add"); draw();
+  msg(`Axes set. Now click along ${g ? (g.series.find((q) => q.name === active()?.name)?.trace || active()?.name) : active()?.name}. (C goes back to the axes.)`, "okc");
+}
+const tickText = (v) => String(v).replace(/e([+-]?)0*(\d)/, "e$1$2");
+function stepClick(x) {
+  if (x.id === "find") { if (SESSION.image.view) zoomBox(SESSION.image.view); else fit(); return; }
+  if (CAL_KEYS.includes(x.id)) { setTool("calib"); calNext = x.id; syncSide(); return; }
+  if (x.id.startsWith("series:")) { const i = S.series.findIndex((s) => s.name === x.id.slice(7)); if (i >= 0) { S.active = i; sel = null; } setTool("add"); draw(); return; }
+  if (x.id === "check") { setTool("edit"); return; }
+  if (x.id === "mark") { $("#reviewed").focus(); return; }
+  if (x.id === "save") { save(); return; }
+  if (x.id === "compare") openCompare();
+}
+
+// ---------------------------------------------------------------- guided check: compare with the thresholds
+const THR_WORD = { min: "at least", max: "at most", lo: "from", hi: "to", tol: "within", frac: "at least a fraction", expected: "equal to" };
+const num3 = (v) => v == null || !isFinite(v) ? "—" : (Math.abs(v) >= 1e5 || (Math.abs(v) < 1e-3 && v !== 0)) ? v.toExponential(2) : String(+v.toPrecision(3));
+function valText(v) {
+  if (v == null) return "—";
+  if (typeof v === "object") return Object.entries(v).map(([k, x]) => `${k} = ${num3(x)}`).join(", ");
+  return num3(v);
+}
+function thrText(t) { return Object.entries(t).map(([k, v]) => `${THR_WORD[k] || k} ${num3(v)}`).join(" "); }
+const CHECK_WORD = { greater_than: "a above b", less_than: "a below b" };
+const reopened = new Set();
+async function openCompare() {
+  if (!saved && !SESSION.saved) { msg("save your trace first", "err"); return; }
+  $("#cmp").style.display = "block"; $("#cmp").innerHTML = '<p class="muted">Comparing…</p>';
+  try { cmpData = await api("api/compare", {}); renderCompare(); } catch (err) { $("#cmp").innerHTML = `<p class="err">${esc(err.message)}</p>`; }
+  renderSteps();
+}
+function renderCompare() {
+  const c = cmpData, box = $("#cmp");
+  const left = c.rows.filter((r) => !r.decided).length;
+  box.innerHTML = `<button id="cmp-back">← Back to the figure</button>
+    <h1>Your trace of ${esc(c.figure)} against its checks</h1>
+    <p class="muted">Each check below was written from an agent's reading of ${esc(c.figure)} by eye. “Your trace gives” is the same value
+    read off your trace. Keep the threshold as it is, or use new ones (the suggested numbers keep the same margin around your value;
+    edit them first if you like). Nothing in the panel changes until you click. ${left ? `${left} still to decide.` : "All decided."}</p>
+    ${c.can_decide ? "" : '<p class="err">This page can\'t write the panel file here (read-only), so it only shows the comparison.</p>'}`;
+  for (const r of c.rows) {
+    const d = document.createElement("div");
+    d.className = "gate" + (r.decided ? " decided" : "");
+    const keys = Object.keys(r.thresholds), sug = r.suggest || r.thresholds, open = !r.decided || reopened.has(r.gate);
+    const pass = r.passes == null ? "" : r.passes ? '<span class="okc">passes on your trace</span>' : '<span class="err">fails on your trace</span>';
+    const dec = r.decided ? (r.decided.change === "kept" ? `kept as is (${esc(r.decided.date)})`
+      : r.decided.change === "thresholds" ? `changed ${esc(thrText(r.decided.from || {}))} → ${esc(thrText(r.decided.to || {}))} (${esc(r.decided.date)})`
+      : `confirmed (${esc(r.decided.date)})`) : "";
+    d.innerHTML = `<div><b>${esc(r.gate)}</b>${r.required ? "" : ' <span class="muted">· reported only</span>'}${dec ? ` <span class="okc">· ${dec}</span>` : ""}</div>
+      ${r.why ? `<div class="why">${esc(r.why)}</div>` : ""}
+      <table>
+        <tr><td>Agent's reading (by eye)</td><td>${r.read == null ? '<span class="muted">not recorded</span>' : num3(r.read)}</td></tr>
+        <tr><td>Your trace gives</td><td>${r.error ? `<span class="err">${esc(r.error)}</span>` : `${valText(r.trace)} ${pass}`}</td></tr>
+        <tr><td>Threshold now</td><td>${esc(thrText(r.thresholds) || CHECK_WORD[r.check] || r.check)}</td></tr>
+        ${keys.length && open ? `<tr><td>${r.suggest ? "Suggested" : "New threshold"}</td><td>${keys.map((k) => `${THR_WORD[k] || k} <input type="number" step="any" data-k="${k}" value="${sug[k]}">`).join(" ")}
+          ${r.suggest ? "" : `<div class="muted">${esc(r.suggest_note || "")}</div>`}</td></tr>` : ""}
+      </table>
+      <div class="acts">${open ? `
+        ${keys.length ? `<button class="primary" data-act="accept" ${c.can_decide ? "" : "disabled"}>Use these thresholds</button>` : ""}
+        <button data-act="keep" ${c.can_decide ? "" : "disabled"}>Keep as is</button>` : '<button data-act="reopen">Decide again</button>'}
+        <span class="muted res"></span>
+      </div>`;
+    d.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", () => decideGate(r, b.dataset.act, d)));
+    box.appendChild(d);
+  }
+  $("#cmp-back").addEventListener("click", () => { box.style.display = "none"; });
+}
+async function decideGate(r, action, el) {
+  if (action === "reopen") { reopened.add(r.gate); renderCompare(); return; }
+  reopened.delete(r.gate);
+  const body = { gate: r.gate, action, panel_sha256: cmpData.panel_sha256, digitization_sha256: cmpData.digitization_sha256 };
+  if (action === "accept") {
+    body.thresholds = {};
+    for (const inp of el.querySelectorAll("input[data-k]")) {
+      if (inp.value === "" || !isFinite(+inp.value)) { el.querySelector(".res").innerHTML = `<span class="err">${esc(inp.dataset.k)} needs a number</span>`; return; }
+      body.thresholds[inp.dataset.k] = +inp.value;
+    }
+  }
+  try { const res = await api("api/decide", body); cmpData = res.compare; renderCompare(); renderSteps(); }
+  catch (err) { el.querySelector(".res").innerHTML = `<span class="err">${esc(err.message)}</span>`; }
 }
 function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]); }
 function setTool(t) { tool = t; pickMode = false; if (t === "calib") calNext = CAL_KEYS.find((k) => !S.cal[k]) || calNext; syncSide(); }
@@ -441,10 +619,13 @@ stage.addEventListener("wheel", (e) => {
 
 function click(p) {
   if (tool === "calib") {
+    const was = calProblem();
     pushUndo(); S.cal[calNext] = p;
     const k = calNext, row = document.querySelector(`.cal-row[data-k="${k}"] input`);
     calNext = CAL_KEYS.find((q) => !S.cal[q]) || CAL_KEYS[(CAL_KEYS.indexOf(k) + 1) % 4];
-    syncSide(); draw(); row.focus(); row.select(); afterCal(); return;
+    syncSide(); draw(); afterCal();
+    if (was && !calProblem()) { startTracing(); return; }
+    row.focus({ preventScroll: true }); row.select(); return;
   }
   const s = active(); if (!s) return;
   if (tool === "add") {
@@ -503,7 +684,7 @@ document.addEventListener("keyup", (e) => { if (e.key === " ") { spaceDown = fal
 // ---------------------------------------------------------------- calibration inputs
 document.querySelectorAll(".cal-row").forEach((row) => {
   const k = row.dataset.k, vk = k[0] + "v" + k[1], inp = row.querySelector("input");
-  inp.addEventListener("change", () => { pushUndo(); S.cal[vk] = inp.value; syncSide(); draw(); afterCal(); });
+  inp.addEventListener("change", () => { const was = calProblem(); pushUndo(); S.cal[vk] = inp.value; syncSide(); draw(); afterCal(); if (was && !calProblem()) startTracing(); });
   row.querySelector("td").addEventListener("click", () => { setTool("calib"); calNext = k; syncSide(); });
 });
 $("#xscale").addEventListener("change", (e) => { pushUndo(); S.cal.xs = e.target.value; syncSide(); draw(); afterCal(); });
@@ -580,14 +761,17 @@ async function save() {
   const prob = calProblem(); if (prob) { $("#savemsg").innerHTML = `<span class="err">can't save: ${esc(prob)}</span>`; return; }
   try {
     const r = await api("api/save", payload());
-    dirty = false;
+    dirty = false; saved = true; cmpData = null;
     const n = Object.entries(r.series).map(([k, v]) => `${k} ${v}`).join(", ");
-    $("#savemsg").innerHTML = `<span class="okc">saved ${esc(SESSION.out)}</span> <span class="muted">(${esc(n)}${r.reviewed ? ", reviewed" : ""}) ${new Date().toLocaleTimeString()}</span>`;
+    $("#savemsg").innerHTML = `<span class="okc">saved ${esc(SESSION.out)}</span> <span class="muted">(${esc(n)}${r.reviewed ? ", reviewed" : ""}) ${new Date().toLocaleTimeString()}</span>`
+      + (SESSION.guide?.compare ? ' <button id="go-cmp">Next: compare with the checks →</button>' : "");
+    if (SESSION.guide?.compare) $("#go-cmp").addEventListener("click", openCompare);
     if (r.residual) showResidual(r.residual);
+    renderSteps();
   } catch (err) { $("#savemsg").innerHTML = `<span class="err">${esc(err.message)}</span>`; }
 }
 $("#save").addEventListener("click", save);
-$("#reviewed").addEventListener("change", () => { dirty = true; });
+$("#reviewed").addEventListener("change", () => { dirty = true; renderSteps(); });
 $("#quit").addEventListener("click", async () => {
   if (dirty && !confirm("Unsaved changes. Stop anyway?")) return;
   await api("api/quit", {}).catch(() => {}); dirty = false;
@@ -620,11 +804,40 @@ window.addEventListener("resize", resize);
     }
     S.active = Math.max(0, S.series.findIndex((s) => s.name === SESSION.focus));
   }
+  const G = SESSION.guide;
+  if (G) {
+    $("#guide").style.display = "block";
+    if (G.mode === "new") {
+      $("#subtitle").textContent = `a person's trace${G.figure ? " of " + G.figure : ""} · saves ${SESSION.out}`;
+      const pre = SESSION.preload;
+      if (pre) {  // carrying on with an earlier save: its calibration and points
+        const ax = pre.calibration;
+        Object.assign(S.cal, { x1: ax.x.points[0].px, x2: ax.x.points[1].px, y1: ax.y.points[0].px, y2: ax.y.points[1].px,
+          xv1: String(ax.x.points[0].value), xv2: String(ax.x.points[1].value), yv1: String(ax.y.points[0].value), yv2: String(ax.y.points[1].value),
+          xs: ax.x.scale || "linear", ys: ax.y.scale || "linear" });
+        S.series = pre.series.map((s) => ({ ...newSeries(s.name, s.kind, s.color || undefined), points: s.points }));
+        saved = true;
+      }
+      for (const sg of G.series) if (!S.series.some((s) => s.name === sg.name)) {
+        const s = newSeries(sg.name, sg.kind); if (sg.labels) s.labels = [].concat(sg.labels).join(", "); S.series.push(s);
+      }
+    }
+    if (!SESSION.preload) {  // the ticks to calibrate on, when the panel names them
+      for (const ax of ["x", "y"]) {
+        const a = G[ax] || {};
+        if (a.ticks) { S.cal[ax + "v1"] = String(a.ticks[0]); S.cal[ax + "v2"] = String(a.ticks[1]); }
+        if (a.scale) S.cal[ax + "s"] = a.scale;
+      }
+    }
+    if (SESSION.saved) saved = true;
+    S.active = Math.max(0, S.series.findIndex((s) => s.points.length < 2));
+  }
   if (!S.series.length) S.series.push(newSeries());
   img.onload = () => {
     const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
     const cc = c.getContext("2d", { willReadFrequently: true }); cc.drawImage(img, 0, 0); pix = cc.getImageData(0, 0, c.width, c.height);
-    resize(); fit(); setTool(calProblem() ? "calib" : "add"); if (!calProblem()) afterCal();
+    resize(); fit(); if (SESSION.image.view) zoomBox(SESSION.image.view);
+    setTool(calProblem() ? "calib" : "add"); if (!calProblem()) afterCal();
   };
   img.src = "image?t=" + encodeURIComponent(TOKEN);
 })().catch((err) => { document.body.innerHTML = `<p style="padding:20px">pawtrace digitize: ${esc(err.message)}</p>`; });

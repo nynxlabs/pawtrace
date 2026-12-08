@@ -139,8 +139,10 @@ def validate(cfg: dict[str, Any]) -> list[str]:
 
 
 class _Resolver:
-    def __init__(self, metrics_cfg: dict[str, Any], inputs: dict[str, Series]):
+    def __init__(self, metrics_cfg: dict[str, Any], inputs: dict[str, Series],
+                 prefixes: tuple[str, ...] = ("run.", "ref.")):
         self.cfg = metrics_cfg
+        self.prefixes = prefixes  # input names (a figure check adds ``trace.``)
         self.inputs = inputs
         self.values: dict[str, Any] = {}
         self.errors: dict[str, str] = {}
@@ -151,7 +153,7 @@ class _Resolver:
             return [self.get(n) for n in name]
         if not isinstance(name, str):
             return name
-        if name.startswith(("run.", "ref.")):
+        if name.startswith(self.prefixes):
             if name not in self.inputs:
                 raise KeyError(f"missing input series {name!r} (have: {', '.join(sorted(self.inputs)) or 'none'})")
             return self.inputs[name]

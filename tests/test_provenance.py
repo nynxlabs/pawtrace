@@ -232,7 +232,7 @@ def test_review_queue_json_and_commands(root, capsys):
     assert ref["gates"] == ["g_fig", "g_on"]  # g_on folded into the reference's entry
     assert ref["command"] == "pawtrace digitize --review demo/p2 fig <figure-image> --by 'A Person' --open-cmd 'my-open {url}'"
     gate = items[("gate", "g_src")]
-    assert gate["command"] == ("pawtrace digitize <figure-image> --panel demo/p2 --out papers/demo/digitization/fig4b.json "
+    assert gate["command"] == ("pawtrace digitize <figure-image> --panel demo/p2 --figure 'Fig. 4B' --out papers/demo/digitization/fig4b.json "
                                "--by 'A Person' --open-cmd 'my-open {url}'")
     assert ("gate", "g_on") not in items
     assert {k for k, v in items.items() if v["state"] == "unknown"} == {("reference", "bare"), ("gate", "g_eye")}
@@ -243,7 +243,7 @@ def test_review_uses_the_panels_figure_and_writes_review_md(root, capsys):
     code, out, _ = call(capsys, "review", "--project", str(root), "--write")
     assert code == 0
     assert "$ pawtrace digitize --review demo/p2 fig\n" in out + "\n"
-    assert "$ pawtrace digitize --panel demo/p2 --out papers/demo/digitization/fig4b.json" in out
+    assert "$ pawtrace digitize --panel demo/p2 --figure 'Fig. 4B' --out papers/demo/digitization/fig4b.json" in out
     md = (root / "REVIEW.md").read_text()
     assert md.startswith("# Figure values waiting for review")
     assert "pawtrace digitize --review demo/p2 fig" in md and "## No source yet" in md
@@ -416,7 +416,7 @@ def test_config_values_read_off_a_figure(root, capsys):
     assert any(b.startswith("config value a") for b in pv.freeze_blockers(p))
     code, data = jcall(capsys, root, "review")
     (item,) = [i for i in data["items"] if i["kind"] == "config"]
-    assert item["command"] == "pawtrace digitize <figure-image> --panel demo/p2 --out papers/demo/digitization/fig5.json"
+    assert item["command"] == "pawtrace digitize <figure-image> --panel demo/p2 --figure 'Fig. 5' --out papers/demo/digitization/fig5.json"
     edit_panel(root, lambda c: c["run"]["sources"].update(a="text"))
     assert pv.run_blockers(panel(root), {"a": 2.0}) == []
 

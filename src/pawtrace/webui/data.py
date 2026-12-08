@@ -264,6 +264,7 @@ def _provenance(path: Path) -> dict[str, Any]:
 def review_queue(project: Project, by: str | None = None) -> dict[str, Any]:
     """The figure values waiting for a person (``pawtrace review --json``), and every item's state."""
     from .. import provenance as pv
+    from ..digitize.guide import waiting_compare
 
     items, errors = pv.collect(project)
     states = {(it.panel, it.name): {"state": it.state, "detail": it.detail, "made": it.made}
@@ -274,6 +275,7 @@ def review_queue(project: Project, by: str | None = None) -> dict[str, Any]:
         "pending": sum(it.state == "pending" for it in grouped),
         "unknown": sum(it.state == "unknown" for it in grouped),
         "items": [it.to_json(by=by) for it in grouped if it.state in ("pending", "unknown")],
+        "compare": waiting_compare(project),
         "errors": errors,
         "states": states,
     }

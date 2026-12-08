@@ -18,6 +18,8 @@ printed inside a figure) need no review: ``from: text | table | caption``.
     #  digitization: gates only — the curves-json file a person traces the figure into
     #  reference:    gates only — the reference (``name`` or ``paper/panel:name``) holding the
     #                figure values the thresholds were read from; its review settles the gate
+    #  read:         gates only — the number the by-eye reading gave for the gate's value; the
+    #                guided check suggests thresholds that keep their margin around the traced value
 
 The file wins over the YAML: a curves-json file saved by ``pawtrace digitize`` records who made
 it (``meta.digitization.by``) and whether a person reviewed it (``meta.review``), and a hash of
@@ -47,7 +49,7 @@ PRINTED = ("text", "table", "caption")  # numbers printed in the paper: nothing 
 FROM = (*PRINTED, "figure")  # figure: a position on a plot's axes
 METHODS = ("digitize", "by-eye")
 BY = ("human", "agent")
-SOURCE_KEYS = {"from", "where", "figure", "method", "by", "image", "digitization", "reference", "note"}
+SOURCE_KEYS = {"from", "where", "figure", "method", "by", "image", "digitization", "reference", "note", "read"}
 BY_EYE = re.compile(r"\bby[- ]eye\b|\beyeball", re.I)
 OK_STATES = ("text", "human", "reviewed")
 IMAGE = "<figure-image>"  # placeholder in a command when nothing names the figure image
@@ -87,6 +89,8 @@ def parse_source(raw: Any) -> dict[str, Any] | None:
     for key in ("figure", "where", "image", "digitization", "reference", "note"):
         if key in src and not isinstance(src[key], str):
             raise SourceError(f"source.{key} must be a string")
+    if "read" in src and (isinstance(src["read"], bool) or not isinstance(src["read"], (int, float))):
+        raise SourceError("source.read must be a number (the value the by-eye reading gave)")
     return src
 
 
@@ -247,12 +251,25 @@ class Item:
             argv = ["pawtrace", "digitize"]
             if self.image or self.needs_image:
                 argv.append(self.image or IMAGE)
-            argv += ["--panel", self.panel, "--out", self.path or ""]
+            argv += ["--panel", self.panel]
+            if self.figure:
+                argv += ["--figure", self.figure]
+            argv += ["--out", self.path or ""]
         if by:
             argv += ["--by", by]
         if open_cmd:
             argv += ["--open-cmd", open_cmd]
         return " ".join(a if a == IMAGE else shlex.quote(a) for a in argv)
+
+    def start(self) -> dict[str, Any] | None:
+        """What a front end posts to ``/api/digitize/start`` to open this value's guided check."""
+        if self.state != "pending" or self.needs_image:
+            return None
+        if self.kind in ("gate", "config") and self.on:
+            return {"mode": "review", "panel": self.on[0], "reference": self.on[1]}
+        if self.kind == "reference":
+            return {"mode": "review", "panel": self.panel, "reference": self.name}
+        return {"mode": "new", "panel": self.panel, "figure": self.figure or None, "out": self.path}
 
     def to_json(self, *, by: str | None = None, open_cmd: str | None = None) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -265,6 +282,9 @@ class Item:
         cmd = self.command(by=by, open_cmd=open_cmd)
         if cmd:
             out["command"] = cmd
+        start = self.start()
+        if start:
+            out["start"] = start
         if self.problems:
             out["problems"] = [{"level": lvl, "message": msg} for lvl, msg in self.problems]
         return out
@@ -287,6 +307,13 @@ def _printed(src: dict[str, Any]) -> str:
     where = src.get("where")
     kind = {"text": "the text", "table": "a table", "caption": "a caption"}[src["from"]]
     return f"printed in {kind}" + (f": {where}" if where else "")
+
+
+def _has_image(panel: Any, label: Any) -> bool:
+    """Whether the panel names an image for ``label``: its ``figures:`` entry, else its ``figure:``."""
+    from .digitize.guide import figure_spec  # noqa: PLC0415
+
+    return bool(figure_spec(panel, str(label) if label else None).get("image"))
 
 
 def _paper_never(proj: Project, paper: str) -> bool:
@@ -319,7 +346,7 @@ def reference_items(panel: Any) -> list[Item]:
                 rec = None
         file_state, file_detail = _signed_off(rec)
         src = it.source or {}
-        if not (ref.get("figure") or has_figure):
+        if not (ref.get("figure") or has_figure or _has_image(panel, src.get("figure"))):
             it.image = src.get("image") if src.get("from") == "figure" else None
             it.needs_image = not it.image
         if rec is not None and not rec.get("review") and rec.get("made_by") and src.get("from") == "figure" \
@@ -474,18 +501,20 @@ def _resolve_figure_value(panel: Any, items: list[Item], it: Item, label: str, w
             it.state, it.detail = "pending", f"{src.get('method')} by an agent; settled by the review of {_name(target, panel.id)}"
             it.path = target.path
     else:
-        if not has_figure:
+        if not (has_figure or _has_image(panel, src.get("figure"))):
             it.image = src.get("image")
             it.needs_image = not it.image
         dig = src.get("digitization")
         default = f"{_rel(proj, proj.paper_dir(panel.paper))}/digitization/{_slug(src.get('figure') or panel.id.split('/', 1)[1])}.json"
         it.path = dig or default
-        rec = file_record(proj.path(dig)) if dig else None
+        # The file the thresholds are checked against: the named one, else a trace at the default path.
+        used = dig or (default if proj.path(default).is_file() else None)
+        rec = file_record(proj.path(used)) if used else None
         file_state, file_detail = _signed_off(rec)
         if file_state in ("human", "reviewed"):
-            it.state, it.detail = "reviewed", f"checked against {dig}, {file_detail}"
-        elif dig and file_state == "pending":
-            it.state, it.detail = "pending", f"{dig}: {file_detail}"
+            it.state, it.detail = "reviewed", f"checked against {used}, {file_detail}"
+        elif used and file_state == "pending":
+            it.state, it.detail = "pending", f"{used}: {file_detail}"
         elif dig and not proj.path(dig).exists():
             it.state, it.detail = "pending", f"{src.get('method')} by an agent; {dig} isn't digitized yet"
         else:
@@ -631,30 +660,27 @@ def group_gates(items: list[Item]) -> list[Item]:
 
 
 def format_queue(items: list[Item], *, root: Path, by: str | None = None, open_cmd: str | None = None,
-                 show_all: bool = False) -> str:
+                 show_all: bool = False, compare: list[dict[str, Any]] | None = None) -> str:
     pending = [it for it in items if it.state == "pending"]
     unknown = [it for it in items if it.state == "unknown"]
     lines: list[str] = []
     if pending:
-        lines.append(f"{len(pending)} figure value(s) waiting for a person's review (run the commands from {root}):")
-        for it in pending:
+        lines.append(f"{len(pending)} figure value(s) waiting for a person's check (run the commands from {root},")
+        lines.append("or `pawtrace review --start N` to open entry N with a step list):")
+        for n, it in enumerate(pending, start=1):
             what = {"reference": "reference", "config": "config value"}.get(it.kind) or ("gate" if len(it.gates) == 1 else "gates")
             lines.append("")
             name = ", ".join([it.name, *it.also])
             what = "references" if it.also else what
-            lines.append(f"  {it.panel} · {what} {name}" + (f" — {it.figure}" if it.figure else "") + f" ({it.made})")
+            lines.append(f"  [{n}] {it.panel} · {what} {name}" + (f" — {it.figure}" if it.figure else "") + f" ({it.made})")
             lines.append(f"    {it.detail}")
             if it.kind == "reference" and it.gates:
                 lines.append(f"    gates using it: {', '.join(it.gates)}")
             if it.also:
                 lines.append(f"    one review covers {', '.join([it.name, *it.also])} (they read the same file)")
             if it.kind in ("gate", "config") and not it.on:
-                if (it.source or {}).get("digitization"):
-                    lines.append("    trace the figure values these thresholds were read from into that file, then compare the")
-                    lines.append("    thresholds with it")
-                else:
-                    lines.append("    trace the figure values these thresholds were read from; then name the file as the")
-                    lines.append("    gates' source.digitization and compare the thresholds with it")
+                lines.append("    trace the figure these thresholds were read from; after saving, the page compares each")
+                lines.append("    threshold with your trace and you keep it or accept a new one")
             if it.ai_never:
                 lines.append("    this paper's ai_tools rule is never: a person digitizes it, agents don't open it")
             if it.needs_image:
@@ -662,6 +688,11 @@ def format_queue(items: list[Item], *, root: Path, by: str | None = None, open_c
             lines.append(f"    $ {it.command(by=by, open_cmd=open_cmd)}")
     else:
         lines.append("nothing waiting for review")
+    if compare:
+        lines.append("")
+        lines.append(f"{len(compare)} traced figure(s) whose thresholds still wait for a look against the trace:")
+        for n, c in enumerate(compare, start=len(pending) + 1):
+            lines.append(f"  [{n}] {c['panel']} — {c['figure']}: {', '.join(c['gates'])} ({c['path']})")
     if unknown:
         lines.append("")
         lines.append(f"{len(unknown)} value(s) don't say where they came from (an agent can mark them; `pawtrace lint` lists them):")

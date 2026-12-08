@@ -506,18 +506,24 @@ def cmd_review(args: argparse.Namespace) -> int:
     proj = _project(args)
     if args.paper and args.paper not in proj.papers():
         raise CliError(f"no paper {args.paper!r} under {proj.papers_dir}")
+    from .digitize.guide import waiting_compare
+
     items, errors = pv.collect(proj, [args.paper] if args.paper else None)
     items = pv.group_gates(items)
+    compare = waiting_compare(proj, [args.paper] if args.paper else None)
     kw = {"by": args.by, "open_cmd": args.open_cmd}
+    if args.start is not None:
+        return _review_start(args, proj, items, compare)
     shown = items if args.all else [it for it in items if it.state in ("pending", "unknown")]
     data = {
         "root": str(proj.root),
         "pending": sum(it.state == "pending" for it in items),
         "unknown": sum(it.state == "unknown" for it in items),
         "items": [it.to_json(**kw) for it in shown],
+        "compare": compare,
         "errors": errors,
     }
-    text = pv.format_queue(items, root=proj.root, show_all=args.all, **kw)
+    text = pv.format_queue(items, root=proj.root, show_all=args.all, compare=compare, **kw)
     text += "".join(f"\nerror {e['panel']}: {e['error']}" for e in errors)
     if args.write:
         out = proj.path((proj.cfg.get("paths") or {}).get("review", "REVIEW.md"))
@@ -526,6 +532,27 @@ def cmd_review(args: argparse.Namespace) -> int:
         text = f"wrote {out}\n" + text
     _emit(args, data, text)
     return 0
+
+
+def _review_start(args: argparse.Namespace, proj: Project, items: list[Any], compare: list[dict[str, Any]]) -> int:
+    """``pawtrace review --start N``: open the Nth entry's guided check (numbers as `pawtrace review` prints them)."""
+    pending = [it for it in items if it.state == "pending"]
+    starts = [it.start() for it in pending] + [c["start"] for c in compare]
+    n = args.start
+    if not 1 <= n <= len(starts):
+        raise CliError(f"--start {n}: the queue has {len(starts)} entr{'y' if len(starts) == 1 else 'ies'} (`pawtrace review` numbers them)")
+    st = starts[n - 1]
+    if st is None:
+        raise CliError(f"entry {n} names no figure image: run its printed command with the image path instead")
+    out = st.get("out")
+    ns = argparse.Namespace(
+        project=str(proj.root), image=None, out=str(proj.path(out)) if out else None,
+        review=(st["panel"], st["reference"]) if st["mode"] == "review" else None,
+        panel=st["panel"] if st["mode"] != "review" else None, reference=None, figure=st.get("figure"),
+        paper=None, page=None, crop=None, dpi=None, by=args.by, agent=False, port=0, browser=args.browser,
+        open_cmd=args.open_cmd, url_file=args.url_file, force=False, options=None, json=args.json,
+    )
+    return cmd_digitize(ns)
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -809,6 +836,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--options", help="review: reader options as JSON, replacing the reference's options: (e.g. a table-csv err mapping)")
     s.add_argument("--panel", help="new digitization: the panel it's for (paper rights note, figure: default)")
     s.add_argument("--reference", help="new digitization: the reference name in --panel (figure: default)")
+    s.add_argument("--figure", help="guided check: the figure label the panel's gates read (e.g. 'Fig. 2H'): opens on its figures: entry with a step list, and after saving compares the trace with those gates' thresholds; --out defaults to their digitization file")
     s.add_argument("--paper", help="new digitization without a panel: the paper (for its rights note)")
     s.add_argument("--page", type=int, help="PDF figure: page number (1-based)")
     s.add_argument("--crop", help="PDF figure: x0,y0,x1,y1 in PDF points from the page's top-left")
@@ -828,6 +856,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--by", help="name to put in the printed digitize commands (--by)")
     s.add_argument("--open-cmd", help="open command to put in the printed digitize commands, e.g. 'my-open {url}'")
     s.add_argument("--write", action="store_true", help="also write the queue to paths.review (default REVIEW.md)")
+    s.add_argument("--start", type=int, metavar="N", help="open entry N's guided check in the digitizer (the numbers the list prints)")
+    s.add_argument("--browser", action="store_true", help="--start: open the page in this machine's default browser")
+    s.add_argument("--url-file", help="--start: write the page URL to this file (mode 0600)")
     s.set_defaults(fn=cmd_review)
 
     s = sub.add_parser("status", parents=[common], help="generated status page (spec, ledger, panel verdicts)")

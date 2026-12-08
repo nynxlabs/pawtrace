@@ -30,6 +30,7 @@ from .core import (
     DigitizeError,
     apply_review,
     build_document,
+    carry_history,
     load_document,
     residual,
     sha256_file,
@@ -48,12 +49,20 @@ class Figure:
     info: dict[str, Any]  # file name, sha256 of the source file, pdf page/crop/dpi
 
     @classmethod
-    def load(cls, path: Path, *, page: int | None = None, crop: list[float] | None = None, dpi: int = 200) -> "Figure":
+    def load(cls, path: Path, *, page: int | None = None, crop: list[float] | None = None, dpi: int = 200,
+             view: list[float] | None = None) -> "Figure":
+        """``view``: the box (image pixels x0, y0, x1, y1) the page opens zoomed on; the image isn't cut."""
         path = Path(path)
         if not path.is_file():
             raise FileNotFoundError(f"figure image not found: {path}")
         ext = path.suffix.lower()
         info: dict[str, Any] = {"file": path.name, "sha256": sha256_file(path)}
+        if view is not None:
+            if not (isinstance(view, (list, tuple)) and len(view) == 4
+                    and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in view)
+                    and view[0] < view[2] and view[1] < view[3]):
+                raise DigitizeError("figure view must be [x0, y0, x1, y1] in image pixels, x0 < x1 and y0 < y1")
+            info["view"] = [float(v) for v in view]
         if ext == ".pdf":
             return cls(_render_pdf(path, page or 1, crop, dpi), "image/png", {**info, "page": page or 1, "crop": crop, "dpi": dpi})
         if page is not None or crop is not None:
@@ -104,6 +113,11 @@ class Session:
     focus: str | None = None  # the series the panel reference points at
     root: Path | None = None  # project root (for paths printed back)
     agent: bool = False  # an agent's draft: by agent, and a review never signs off
+    guide: dict[str, Any] | None = None  # the step list (digitize.guide.guide)
+    project: Any = None  # the Project, for the compare step
+    panel_id: str | None = None
+    figure_label: str | None = None
+    panel_writable: bool = True  # whether the compare step may write the panel YAML
     token: str = field(default_factory=new_token)
     saves: list[dict[str, Any]] = field(default_factory=list)
 
@@ -119,11 +133,13 @@ class Session:
             "original": {name: _series_json(s) for name, s in self.original.items()},
             "preload": self._preload(),
             "tool_version": __version__,
+            "guide": self.guide,
+            "saved": load_document(self.out) is not None if self.guide and self.guide.get("compare") else False,
         }
 
     def _preload(self) -> dict[str, Any] | None:
         """Calibration + pixel points from an earlier ``pawtrace digitize`` save of the same image."""
-        doc = self.previous if self.mode == "review" else None
+        doc = self.previous
         if not doc:
             return None
         dig = (doc.get("meta") or {}).get("digitization") or {}
@@ -136,7 +152,10 @@ class Session:
         series = []
         for name, obj in (doc.get("series") or {}).items():
             meta = obj.get("meta") or {}
-            pts = _placed_points(cal, self.original.get(name), meta.get("px"), meta.get("err_px"))
+            if self.mode == "review":
+                pts = _placed_points(cal, self.original.get(name), meta.get("px"), meta.get("err_px"))
+            else:
+                pts = _stored_points(obj)
             if pts is None:
                 continue
             series.append({"name": name, "kind": obj.get("kind", "curve"), "color": obj.get("color_rgba"), "points": pts})
@@ -169,7 +188,35 @@ class Session:
                 doc["meta"]["review"]["complete"] = False
             else:
                 doc["meta"]["review"]["complete"] = True
+        elif self.previous is not None:
+            doc = carry_history(doc, self.previous)  # carrying on with a saved trace: the old one goes into history
         return doc
+
+    # -- the compare step (guided figure checks) ----------------------------------------
+    def _panel(self) -> Any:
+        from ..panel import Panel  # noqa: PLC0415
+
+        if not (self.guide and self.guide.get("compare") and self.project and self.panel_id and self.figure_label):
+            raise DigitizeError("this session has no thresholds to compare")
+        return Panel.load(self.project, self.panel_id)
+
+    def compare(self) -> dict[str, Any]:
+        from .guide import compare  # noqa: PLC0415
+
+        out = compare(self._panel(), self.figure_label or "", self.out)
+        out["can_decide"] = self.panel_writable and not self.agent
+        return out
+
+    def decide(self, body: dict[str, Any]) -> dict[str, Any]:
+        from .guide import decide  # noqa: PLC0415
+
+        if self.agent:
+            raise DigitizeError("an agent's session can't settle thresholds: only a person decides them")
+        if not self.panel_writable:
+            raise DigitizeError("this server can't write the panel file (read-only); decide in a writable checkout")
+        res = decide(self._panel(), self.figure_label or "", self.out, body, by=self.by)
+        res["compare"] = self.compare()
+        return res
 
     def save(self, body: dict[str, Any]) -> dict[str, Any]:
         doc = self.build(body)
@@ -194,6 +241,24 @@ def _series_json(s: Series) -> dict[str, Any]:
         "categorical": s.categorical,
         "color": s.meta.get("color_rgba"),
     }
+
+
+def _stored_points(obj: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """A saved series' points as clicked (``meta.px``), for carrying on with an earlier trace."""
+    meta = obj.get("meta") or {}
+    px, err = meta.get("px"), meta.get("err_px") or []
+    xs = (obj.get("xy") or {}).get("x") or []
+    if not isinstance(px, list):
+        return None
+    pts = []
+    for i, p in enumerate(px):
+        q: dict[str, Any] = {"px": p}
+        if obj.get("kind") == "bars" and i < len(xs):
+            q["label"] = xs[i]
+        if i < len(err) and err[i]:
+            q["err_px"] = err[i]
+        pts.append(q)
+    return pts
 
 
 def _placed_points(cal: Calibration, s: Series | None, px: Any, err_px: Any) -> list[dict[str, Any]] | None:
@@ -300,6 +365,10 @@ def route_post(h: GuardedHandler, sess: Session, path: str, body: dict[str, Any]
                              "series": {k: v["n"] for k, v in doc["series"].items()}})
             elif path == "/api/save":
                 h.send_json(sess.save(body))
+            elif path == "/api/compare":
+                h.send_json(sess.compare())
+            elif path == "/api/decide":
+                h.send_json(sess.decide(body))
             elif path == "/api/quit":
                 h.send_json({"ok": True})
                 on_quit()

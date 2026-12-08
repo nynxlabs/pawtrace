@@ -242,6 +242,33 @@ def resample(of: Series, at: Series) -> Series:
     return Series(x=b.xf.copy(), y=np.interp(b.xf, a.xf, a.y))
 
 
+@op("fold_abs")
+def fold_abs(of: Series) -> Series:
+    """The curve folded onto |x|: at each |x|, the mean of the curve at x and at -x.
+
+    For plots over a signed distance (days before and after, lags), when what's compared
+    pools both sides. Each side is interpolated where it reaches; past one side's end the
+    other side alone counts. x = every |x| either side has a sample at.
+    """
+    s = _series(of, "fold_abs")
+    if s.categorical:
+        raise TypeError("fold_abs: needs numeric x")
+    x, y = s.xf, s.y
+    sides = []
+    for m, sign in ((x >= 0, 1.0), (x <= 0, -1.0)):
+        if m.any():
+            xs, ys = sign * x[m], y[m]
+            order = np.argsort(xs, kind="mergesort")
+            sides.append((xs[order], ys[order]))
+    grid = np.unique(np.abs(x))
+    out = np.full(grid.size, NAN)
+    for i, g in enumerate(grid):
+        vals = [float(np.interp(g, xs, ys)) for xs, ys in sides if xs[0] <= g <= xs[-1]]
+        if vals:
+            out[i] = float(np.mean(vals))
+    return Series(x=grid, y=out)
+
+
 @op("smooth")
 def smooth(of: Series, k: int, edges: str = "pad") -> Series:
     """Centered k-point running mean (samples i - k//2 ... i - k//2 + k - 1).

@@ -14,6 +14,7 @@ from ..panel import Panel, PanelError
 from ..project import Project, ProjectError
 from ..spec import Paper
 from .core import DigitizeError, load_document, sha256_file
+from .guide import default_digitization, figure_labels, figure_spec, guide
 from .server import DigitizeServer, Figure, Session, git_info, load_original
 
 AI_NOTE = ("{paper}: rights.rules.ai_tools is never. This tool makes no model calls and uploads nothing; "
@@ -39,13 +40,21 @@ def _crop(text: str | None) -> list[float] | None:
     return parts
 
 
-def _figure_spec(panel: Panel | None, ref_name: str | None) -> dict[str, Any]:
-    """``figure:`` from the reference block, else the panel (``{image, page, crop, dpi}``)."""
+def _figure_spec(panel: Panel | None, ref_name: str | None, label: str | None = None) -> dict[str, Any]:
+    """``figure:`` from the reference block, else the panel's ``figures:`` entry for ``label``, else
+    the panel's ``figure:`` (``{image, page, crop, dpi, view}``)."""
     if panel is None:
         return {}
     ref = ((panel.cfg.get("references") or {}).get(ref_name) or {}) if ref_name else {}
-    fig = ref.get("figure") or panel.cfg.get("figure") or {}
-    return fig if isinstance(fig, dict) else {"image": fig}
+    if ref.get("figure"):
+        fig = ref["figure"]
+        return fig if isinstance(fig, dict) else {"image": fig}
+    return figure_spec(panel, label)
+
+
+def _ref_label(panel: Panel, ref_name: str | None) -> str | None:
+    src = ((panel.cfg.get("references") or {}).get(ref_name) or {}).get("source") if ref_name else None
+    return str(src["figure"]) if isinstance(src, dict) and src.get("figure") else None
 
 
 def _paper_note(proj: Project | None, paper: str | None) -> str | None:
@@ -68,12 +77,20 @@ def build_session(args: Any) -> Session:
         panel = Panel.load(proj, args.panel)
         ref_name = args.reference
 
+    label = getattr(args, "figure", None) or (_ref_label(panel, ref_name) if panel else None)
+    if getattr(args, "figure", None) and panel is None:
+        raise DigitizeError("--figure needs --panel (the figure is one of the panel's)")
+    if getattr(args, "figure", None) and panel is not None and not args.review:
+        known = [*figure_labels(panel), *{str((g.get("source") or {}).get("figure")) for g in (panel.cfg.get("gates") or {}).values()
+                                          if isinstance(g, dict) and isinstance(g.get("source"), dict) and g["source"].get("figure")}]
+        if not any(k.strip().lower() == label.strip().lower() for k in known):
+            raise DigitizeError(f"{panel.id} has no figure {label!r} (figures: or a gate's source.figure; have: {', '.join(dict.fromkeys(known)) or 'none'})")
     paper = panel.paper if panel else args.paper
     note = _paper_note(proj, paper)
     if getattr(args, "agent", False) and note:
         raise DigitizeError(f"{paper}: rights.rules.ai_tools is never — only a person digitizes this paper's figures (drop --agent)")
 
-    fig = _figure_spec(panel, ref_name)
+    fig = _figure_spec(panel, ref_name, label)
     image = args.image or fig.get("image")
     if not image:
         raise DigitizeError("which figure? pass the image (or a PDF with --page), or set figure: in the panel YAML")
@@ -81,7 +98,8 @@ def build_session(args: Any) -> Session:
     page = args.page if args.page is not None else fig.get("page")
     crop = _crop(args.crop) if args.crop else fig.get("crop")
     dpi = args.dpi or int(fig.get("dpi") or 200)
-    figure = Figure.load(image_path, page=page, crop=crop, dpi=dpi)
+    view = fig.get("view") if not (args.image or args.page is not None or args.crop) else None
+    figure = Figure.load(image_path, page=page, crop=crop, dpi=dpi, view=view)
 
     if args.review:
         assert panel is not None and ref_name is not None and proj is not None
@@ -113,21 +131,37 @@ def build_session(args: Any) -> Session:
                 raise DigitizeError(f"{out} already exists; pass --out for the reviewed file")
         info = {"path": _rel(src, proj.root), "format": fmt, "sha256": sha256_file(src), "git": git_info(src),
                 "series": spec.get("series"), "made_by": _made_by(doc)}
+        focus = spec.get("series")
         return Session(
             figure=figure, out=out, mode="review", by=args.by, note=note, agent=bool(getattr(args, "agent", False)),
-            title=f"review {panel.id} · {ref_name}", original=original, original_info=info,
-            previous=doc if out.resolve() == src.resolve() else None, focus=spec.get("series"), root=proj.root,
+            title=f"check {panel.id} · {ref_name}" + (f" — {label}" if label else ""), original=original, original_info=info,
+            previous=doc if out.resolve() == src.resolve() else None, focus=focus, root=proj.root,
+            guide=guide(panel, label, mode="review", focus=focus, series_names=list(original)),
+            project=proj, panel_id=panel.id, figure_label=label,
         )
 
-    if not args.out:
+    if not args.out and not (label and panel is not None):
         raise DigitizeError("pass --out FILE for a new digitization (curves-json)")
-    out = Path(args.out)
+    out = Path(args.out) if args.out else proj.path(default_digitization(panel, label))  # type: ignore[union-attr,arg-type]
+    if args.out and proj is not None and label and not out.is_absolute():
+        out = proj.path(args.out)
+    previous = None
     if out.exists() and not args.force:
-        hint = " (it's a digitization: open it with --review <panel> <reference>)" if load_document(out) else ""
-        raise DigitizeError(f"{out} already exists{hint}; --force to replace it")
+        doc = load_document(out)
+        made = ((doc or {}).get("meta") or {}).get("digitization") or {}
+        if label and doc is not None and made.get("by") == ("agent" if getattr(args, "agent", False) else "human") \
+                and not (doc.get("meta") or {}).get("review"):
+            previous = doc  # a guided check carries on with its own earlier trace (the old one goes into history)
+        else:
+            hint = " (it's a digitization: open it with --review <panel> <reference>)" if doc else ""
+            raise DigitizeError(f"{out} already exists{hint}; --force to replace it")
     title = f"{panel.id} · {ref_name}" if panel and ref_name else (panel.id if panel else image_path.name)
-    return Session(figure=figure, out=out, mode="new", by=args.by, note=note, title=f"digitize {title}",
-                   agent=bool(getattr(args, "agent", False)))
+    if label:
+        title = f"{panel.id} · {label}"  # type: ignore[union-attr]
+    return Session(figure=figure, out=out, mode="new", by=args.by, note=note, title=f"trace {title}",
+                   agent=bool(getattr(args, "agent", False)), previous=previous, root=proj.root if proj else None,
+                   guide=guide(panel, label, mode="new") if (panel is not None and label) else None,
+                   project=proj, panel_id=panel.id if panel else None, figure_label=label)
 
 
 def _rel(path: Path, root: Path) -> str:

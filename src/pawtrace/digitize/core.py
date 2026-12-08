@@ -558,15 +558,9 @@ def apply_review(
 
     ``reviewer`` is ``human``, or ``agent`` for an agent's draft review, which never counts as a sign-off.
     """
-    out = copy.deepcopy(doc)
     stamp = now or _utc_now()
+    out = carry_history(doc, previous, now=stamp) if previous is not None else copy.deepcopy(doc)
     meta = out.setdefault("meta", {})
-    if previous is not None:
-        prev = copy.deepcopy(previous)
-        prev_meta = prev.get("meta") if isinstance(prev.get("meta"), dict) else {}
-        history = list(prev_meta.pop("history", None) or [])
-        history.append({"replaced": stamp, "meta": prev_meta, "series": prev.get("series")})
-        meta["history"] = history
     review: dict[str, Any] = {"reviewed_by": reviewer if reviewer in ("human", "agent") else "human"}
     if by is not None:
         review["name"] = by
@@ -574,6 +568,17 @@ def apply_review(
     review["original"] = copy.deepcopy(original)
     review["residual"] = copy.deepcopy(residual)
     meta["review"] = review
+    return out
+
+
+def carry_history(doc: dict, previous: dict, *, now: str | None = None) -> dict:
+    """``doc`` with ``previous`` (the file it overwrites) appended to ``meta.history``."""
+    out = copy.deepcopy(doc)
+    prev = copy.deepcopy(previous)
+    prev_meta = prev.get("meta") if isinstance(prev.get("meta"), dict) else {}
+    history = list(prev_meta.pop("history", None) or [])
+    history.append({"replaced": now or _utc_now(), "meta": prev_meta, "series": prev.get("series")})
+    out.setdefault("meta", {})["history"] = history
     return out
 
 

@@ -75,6 +75,7 @@ model calls and no uploads, and the image itself is never written into the outpu
 uv run pawtrace digitize figs/fig3.png --out papers/smith2024/digitization/fig3.json
 uv run pawtrace digitize paper.pdf --page 4 --crop 60,80,300,260 --out fig3.json   # PDF page + crop (points, top-left)
 uv run pawtrace digitize --review smith2024/fig3 paper        # check and fix a panel reference over its figure
+uv run pawtrace digitize --panel smith2024/fig3 --figure "Fig. 3B"   # guided check of the gates read off Fig. 3B
 ```
 
 - **calibrate:** click two x ticks and two y ticks and type their values; each axis is
@@ -104,7 +105,20 @@ uv run pawtrace digitize --review smith2024/fig3 paper        # check and fix a 
   the panel. `--options '{...}'` replaces the reference's reader options for the review
   (e.g. a table-csv `err:` mapping), and `--out` writes the result somewhere else. A later review of the same image starts from the saved calibration.
 - **the figure:** pass the image, or set `figure: {image, page, crop, dpi}` on the panel or
-  on one reference (`${var}` paths work, so restricted figures can stay outside the repo).
+  on one reference (`${var}` paths work, so restricted figures can stay outside the repo), or
+  describe each figure under `figures:` (below).
+- **guided checks:** `--figure LABEL` (or **Start** on the web UI's Figures page, or `pawtrace
+  review --start N`) opens the figure the panel's gates were read from with a step list: find the
+  figure (the page opens zoomed on it, the rest dimmed), click the two x ticks and two y ticks it
+  names (their values filled in), trace each series it names (with where the gates read it,
+  e.g. "24–27 Hz, 128–132 Hz"), save. The tool moves on to tracing once the axes are set. Then the
+  **compare** step lists every gate read off that figure: the agent's by-eye reading, the same
+  value computed from the person's trace (and whether the gate passes on it), the threshold now
+  and a suggested one. **Use these thresholds** writes them into the panel YAML (only that gate's
+  lines; comments stay) with `source: {method: digitize, by: human, digitization: …}` and a
+  `history:` entry; **Keep as is** records the decision and links the trace. Nothing changes
+  without the click; agents' sessions (`--agent`) can't decide, and a preregistered panel refuses
+  a threshold change. Running it again carries on with the saved trace.
 - **opening the page elsewhere:** `--browser` opens it here; `--open-cmd 'CMD {url}'` runs
   any opener (`{url}`, `{port}`), e.g. a script that forwards the port over ssh to another
   machine's loopback and opens it there. The URL is printed only to a terminal: under
@@ -141,7 +155,9 @@ gates:
   `reference: <name>` (or `paper/panel:name`) when the reading comes from a reference's
   figure values — that reference's review settles the gate too — or `digitization: <file>`
   for the curves-json file a person traces the figure into (default
-  `papers/<paper>/digitization/<figure>.json`). `source:` isn't part of the gates hash.
+  `papers/<paper>/digitization/<figure>.json`; a person's trace there counts too), and `read: N`
+  for the number a by-eye reading gave (the guided check's suggestions start from it).
+  `source:` isn't part of the gates hash.
 - **the file wins:** a curves-json file saved by `pawtrace digitize` records who made it and
   whether a person reviewed it (`meta.review.reviewed_by: human`, *mark reviewed* ticked).
   A file whose numbers changed after that save counts as unchecked again.
@@ -149,10 +165,11 @@ gates:
   `by: human` in the YAML, which only a person writes), `reviewed` (an agent made it, a person
   checked it), `pending`, `unknown` (a reference with no `source:`, or a gate whose `why`
   says "by eye" with no `source:`).
-- **`pawtrace review`** lists every pending value with the exact `pawtrace digitize` command
-  that opens it over its figure (`--review <panel> <reference>` for a reference; a new
-  digitization for a gate's thresholds), the gates that read it, and the `ai_tools: never`
-  note. `--by NAME` and `--open-cmd CMD` are copied into the commands, `--all` lists the
+- **`pawtrace review`** lists every pending value, numbered, with the exact `pawtrace digitize`
+  command that opens it over its figure (`--review <panel> <reference>` for a reference; a guided
+  `--figure` check for a gate's thresholds), the gates that read it, and the `ai_tools: never`
+  note; `--start N` opens entry N's guided check. It also lists figures a person has traced whose
+  gates have no compare decision for that trace yet. `--by NAME` and `--open-cmd CMD` are copied into the commands, `--all` lists the
   settled values too, `--write` writes `REVIEW.md` (`paths.review`), and `--json` is the
   same list for scripts. The web UI's Figures page shows the same queue (`/api/review`).
 - **runs wait too:** `pawtrace run` refuses (exit 2, naming each value and pointing at
@@ -165,6 +182,32 @@ gates:
   agent-made values on a paper whose `ai_tools` rule is `never` are errors.
   **`prereg freeze`** refuses while any gate rests on a pending or unknown value; `--force`
   doesn't override it.
+
+### Describing a figure for the guided check
+
+```yaml
+figures:
+  "Fig. 2H":                                  # the label the gates' source.figure uses
+    image: papers/x/figures/fig2.webp         # default: the panel's figure: (page/crop/dpi for PDFs too)
+    view: [1640, 1640, 2500, 2478]            # image pixels the page opens on; nothing is cut
+    x: {ticks: [0, 150], label: "Frequency (Hz)"}   # the two ticks to click (scale: log too)
+    y: {ticks: [0, 7.0e-8], label: "V^2/Hz"}
+    series:                                   # what to trace, named as the run series it stands in for
+      psd_pd: "DBS Off, the grey line"
+      psd_dbs: {trace: "DBS On, the black line", kind: curve}
+    metrics:                                  # where the figure plots something else than the run
+      dbs_beta_ratio: {op: value_at, of: trace.beta_130hz, x: 2.5}
+      run.r2abs_RR: {op: fold_abs, of: trace.r2_RR}   # bind a run series to a computed one
+```
+
+A traced series stands in for the run series of the same name, so the panel's own metrics compute
+each gate's value from the trace; `metrics:` overrides a metric (or binds a `run.<series>`) where
+the figure shows something else. Without `series:` the step list asks for the run series the
+gates read, described by the panel's `outputs:`. A gate whose thresholds sit around a by-eye
+reading records the number: `source: {…, read: 6.8e-8}` (in the gate value's units). The compare
+step then suggests thresholds with the same margin around the traced value (scaled when the
+reading, the trace and the thresholds are all positive, shifted otherwise); without `read` it
+shows the traced value and the verdict but suggests nothing.
 
 ## The local API
 

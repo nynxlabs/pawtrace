@@ -364,6 +364,7 @@ class UiState:
             review=(str(body.get("panel")), str(body.get("reference"))) if mode == "review" else None,
             panel=(body.get("panel") or None) if mode != "review" else None,
             reference=(body.get("reference") or None) if mode != "review" else None,
+            figure=(str(body["figure"]) if body.get("figure") else None),
             paper=body.get("paper") or None, page=_int_or_none(body.get("page")), crop=body.get("crop") or None,
             dpi=_int_or_none(body.get("dpi")), by=body.get("by") or self.cfg.by, options=body.get("options") or None,
             force=bool(body.get("force")),
@@ -374,6 +375,8 @@ class UiState:
             raise BadRequest(str(exc), 400) from None
         if not self.writable(sess.out, proj):
             raise BadRequest("the output file must be inside the checkout or a notes folder", 403)
+        if sess.panel_id:
+            sess.panel_writable = not self.cfg.read_only and self.writable(proj.panel_path(sess.panel_id), proj)
         sid = new_token()[:12]
         with self.lock:
             self.digitize[sid] = sess
