@@ -73,14 +73,42 @@ def pawtrace_docs() -> tuple[dict[str, Path], bool]:
 
 
 def _doc_nodes(docs: dict[str, Path]) -> list[dict[str, Any]]:
-    """The docs as tree nodes: files first, then each folder (docs/, playbooks/)."""
-    files: list[dict[str, Any]] = []
-    dirs: dict[str, list[dict[str, Any]]] = {}
-    for rel in docs:
-        head, _, name = rel.rpartition("/")
-        node = {"name": name, "path": f"{SETTINGS_DIR}/{rel}"}
-        (dirs.setdefault(head, []) if head else files).append(node)
-    return files + [{"name": d, "path": f"{SETTINGS_DIR}/{d}", "dir": kids} for d, kids in dirs.items()]
+    """The docs as tree nodes, nested by folder: at each level files first, then each folder
+    (docs/, playbooks/; repo/docs/ … in a workspace)."""
+    def level(prefix: str, rels: list[str]) -> list[dict[str, Any]]:
+        files: list[dict[str, Any]] = []
+        dirs: dict[str, list[str]] = {}
+        for rel in rels:
+            head, sep, rest = rel.partition("/")
+            if sep:
+                dirs.setdefault(head, []).append(rest)
+            else:
+                files.append({"name": rel, "path": f"{prefix}/{rel}"})
+        return files + [{"name": d, "path": f"{prefix}/{d}", "dir": level(f"{prefix}/{d}", kids)} for d, kids in dirs.items()]
+
+    return level(SETTINGS_DIR, list(docs))
+
+
+def _space_files(base: Path, prefix: str, hide: tuple[str, ...], dirs: bool, out: dict[str, tuple[int, int]]) -> bool:
+    """Add every shown file under ``base`` to ``out`` as ``prefix/<rel>`` (and folders as ``DIR_MARK``
+    with ``dirs``); False once ``out`` is past the cap."""
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if not hidden_name(d, hide) and d not in SKIP]
+        if dirs:
+            for d in dirnames:
+                out[f"{prefix}/{(Path(dirpath) / d).relative_to(base).as_posix()}"] = DIR_MARK
+        for name in filenames:
+            if hidden_name(name, hide):
+                continue
+            p = Path(dirpath) / name
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            out[f"{prefix}/{p.relative_to(base).as_posix()}"] = (st.st_mtime_ns, st.st_size)
+            if len(out) > TREE_MAX * 4:
+                return False
+    return True
 
 
 class Tree:
@@ -163,23 +191,107 @@ class Tree:
             except OSError:
                 pass
         for slug, sp in self.by_slug.items():
-            base = sp.root.resolve()
-            for dirpath, dirnames, filenames in os.walk(base):
-                dirnames[:] = [d for d in dirnames if not hidden_name(d, self.hide) and d not in SKIP]
-                if dirs:
-                    for d in dirnames:
-                        out[f"{self.project}/{slug}/{(Path(dirpath) / d).relative_to(base).as_posix()}"] = DIR_MARK
-                for name in filenames:
-                    if hidden_name(name, self.hide):
-                        continue
-                    p = Path(dirpath) / name
-                    try:
-                        st = p.stat()
-                    except OSError:
-                        continue
-                    out[f"{self.project}/{slug}/{p.relative_to(base).as_posix()}"] = (st.st_mtime_ns, st.st_size)
-                    if len(out) > TREE_MAX * 4:
-                        return out
+            if not _space_files(sp.root.resolve(), f"{self.project}/{slug}", self.hide, dirs, out):
+                break
+        return out
+
+
+class WorkspaceTree:
+    """Several projects and notes folders in one tree, side by side in the order ``pawtrace serve``
+    was given them: each project's folder as its own :class:`Tree` shows it (``<project>/<slug>/…``),
+    each notes-only folder as one top folder (``<name>/…``), and pawtrace's own folder
+    (``settings.yaml`` and the docs). A notes-only folder named ``pawtrace`` *is* pawtrace's own
+    folder: its files sit at ``pawtrace/`` beside ``settings.yaml``, pawtrace's docs move to
+    ``pawtrace/repo/``, and the folder takes that place in the order. Otherwise pawtrace's own folder
+    comes first, as in a one-project tree. Same interface as :class:`Tree` for the file routes."""
+
+    def __init__(self, entries: list["Tree | Space"], settings: Space | None = None, docs: dict[str, Path] | None = None,
+                 docs_writable: bool = False, hide: tuple[str, ...] | list[str] = ()):
+        self.hide = tuple(hide)
+        self.settings = settings
+        self.docs_writable = docs_writable
+        self.own: Space | None = None  # the notes folder that is pawtrace's own folder
+        self.parts: list[tuple[str, "Tree | Space | None"]] = []  # (top folder, part); None = pawtrace's own
+        for e in entries:
+            head = e.project if isinstance(e, Tree) else slugify(e.label)
+            if any(h == head for h, _ in self.parts) or (head == SETTINGS_DIR and self.own is not None):
+                raise ValueError(f"two entries named {head!r} in one tree: rename one (a project's name: in pawtrace.yaml, a folder's name)")
+            if isinstance(e, Space) and head == SETTINGS_DIR:
+                self.own = e
+                self.parts.append((SETTINGS_DIR, None))
+            else:
+                self.parts.append((head, e))
+        if self.own is None:
+            self.parts.insert(0, (SETTINGS_DIR, None))
+        raw = docs or {}
+        self.docs = {f"repo/{k}": v for k, v in raw.items()} if self.own is not None else dict(raw)
+        self.by_head = dict(self.parts)
+
+    def split(self, path: str) -> tuple[Space, str]:
+        path = str(path or "").strip().lstrip("/")
+        head, _, rest = path.partition("/")
+        if head == SETTINGS_DIR:
+            if path == SETTINGS_PATH and self.settings is not None:
+                return self.settings, self.settings.label
+            if rest in self.docs:
+                f = self.docs[rest]
+                return Space(f"doc:{rest}", "docs", f.parent, f.name, self.docs_writable), f.name
+            if self.own is not None:
+                return self.own, rest
+            raise FilesError("not found", 404)
+        part = self.by_head.get(head)
+        if isinstance(part, Tree):
+            return part.split(path)
+        if isinstance(part, Space):
+            return part, rest
+        raise FilesError("not found", 404)
+
+    def nodes(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for head, part in self.parts:
+            if part is None:
+                own: list[dict[str, Any]] = []
+                if self.settings is not None:
+                    own.append({"name": "settings.yaml", "path": SETTINGS_PATH})
+                if self.own is not None:
+                    base = self.own.root.resolve()
+                    own += [n for n in _walk(base, base, SETTINGS_DIR, [0], self.hide) if n["path"] != SETTINGS_PATH]
+                own += _doc_nodes(self.docs)
+                if own:
+                    out.append({"name": SETTINGS_DIR, "path": SETTINGS_DIR, "dir": own})
+            elif isinstance(part, Tree):
+                out += part.nodes()
+            else:
+                base = part.root.resolve()
+                out.append({"name": part.label, "path": head, "dir": _walk(base, base, head, [0], self.hide)})
+        return out
+
+    def files(self, dirs: bool = False) -> dict[str, tuple[int, int]]:
+        out: dict[str, tuple[int, int]] = {}
+        if self.settings is not None:
+            try:
+                st = (self.settings.root / self.settings.label).stat()
+                out[SETTINGS_PATH] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                pass
+        for rel, f in self.docs.items():
+            try:
+                st = f.stat()
+                out[f"{SETTINGS_DIR}/{rel}"] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                pass
+        for head, part in self.parts:
+            if part is None and self.own is not None:
+                ok = _space_files(self.own.root.resolve(), SETTINGS_DIR, self.hide, dirs, out)
+            elif isinstance(part, Tree):
+                out.update(part.files(dirs))
+                ok = len(out) <= TREE_MAX * 4
+            elif isinstance(part, Space):
+                ok = _space_files(part.root.resolve(), head, self.hide, dirs, out)
+            else:
+                continue
+            if not ok:
+                break
         return out
 
 

@@ -1,8 +1,10 @@
 """``pawtrace serve``: the local JSON API for one project or several, until Ctrl+C or ``POST /api/quit``.
 
-``pawtrace serve projA projB`` serves each project under ``/p/<name>/`` (the first also at ``/``),
-in one server with one token. ``--notes DIR`` goes to the project whose folder holds DIR (with one
-project, always to it); ``--notes NAME=DIR`` names the project (its ``name:`` in ``pawtrace.yaml``).
+``pawtrace serve projA ~/notes projB`` serves a workspace: every project and notes-only folder (a
+folder with no ``pawtrace.yaml`` in or above it) side by side in one tree, in that order, from one
+server with one token. Each project's views are under ``/p/<name>/`` (the first's also at ``/``).
+``--notes DIR`` goes to the project whose folder holds DIR (with one project, always to it);
+``--notes NAME=DIR`` names the project (its ``name:`` in ``pawtrace.yaml``).
 
 Machine-specific settings (notes folders outside the repo, how to open a note in an
 editor, the theme file) come from the command line or the user config
@@ -30,9 +32,10 @@ from typing import Any
 import yaml
 
 from ..localweb import announce, stop_on_sigterm
-from ..project import Project
+from ..project import CONFIG_NAME, Project, ProjectError
 from .notes import NotesError
-from .server import UiConfig, UiServer, UiState
+from .files import Space
+from .server import UiConfig, UiServer, UiState, folder_space
 
 SETTINGS_EXAMPLE = """\
 # pawtrace's settings on this machine (ui.yaml). Uncomment what you need; restart pawtrace serve.
@@ -72,16 +75,34 @@ def _globs(v: Any) -> list[str]:
     return [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
 
 
-def _projects(args: Any) -> list[Project]:
+def _entries(args: Any) -> list[Project | Path]:
+    """The workspace in the order given: a project for each folder in or under a ``pawtrace.yaml``,
+    a notes-only folder for any other folder. At least one project; none given = the nearest upward."""
     given = args.project if isinstance(args.project, list) else [args.project] if args.project else []
-    projs = [Project.find(p) for p in given] if given else [Project.find()]
+    out: list[Project | Path] = []
+    for g in given:
+        try:
+            out.append(Project.find(g))
+        except ProjectError:
+            d = Path(g).expanduser()
+            if not d.is_dir():
+                raise
+            out.append(d)
+    if not given:
+        out.append(Project.find())
+    if not any(isinstance(e, Project) for e in out):
+        raise NotesError(f"no project among {', '.join(given)}: give at least one folder with a {CONFIG_NAME}")
     seen: dict[Path, str] = {}
-    for proj in projs:
-        root = proj.root.resolve()
+    for e in out:
+        root = (e.root if isinstance(e, Project) else e).resolve()
         if root in seen:
-            raise NotesError(f"{proj.root} is given twice (as {seen[root]})")
-        seen[root] = str(proj.root)
-    return projs
+            raise NotesError(f"{e.root if isinstance(e, Project) else e} is given twice (as {seen[root]})")
+        seen[root] = str(e.root if isinstance(e, Project) else e)
+    return out
+
+
+def _projects(args: Any) -> list[Project]:
+    return [e for e in _entries(args) if isinstance(e, Project)]
 
 
 def _notes_for(projs: list[Project], given: list[str]) -> dict[int, list[str]]:
@@ -108,9 +129,18 @@ def _notes_for(projs: list[Project], given: list[str]) -> dict[int, list[str]]:
 
 def build_configs(args: Any) -> list[UiConfig]:
     """One :class:`UiConfig` per project given (the nearest project upward when none is)."""
-    projs = _projects(args)
+    return [e for e in build_entries(args) if isinstance(e, UiConfig)]
+
+
+def build_entries(args: Any) -> list[UiConfig | Path]:
+    """The workspace in order: a :class:`UiConfig` per project, a path per notes-only folder."""
+    entries = _entries(args)
+    projs = [e for e in entries if isinstance(e, Project)]
     notes = _notes_for(projs, list(args.notes or []))
-    return [build_config(args, proj, notes.get(i)) for i, proj in enumerate(projs)]
+    out: list[UiConfig | Path] = []
+    for e in entries:
+        out.append(build_config(args, e, notes.get(projs.index(e))) if isinstance(e, Project) else e)
+    return out
 
 
 def build_config(args: Any, proj: Project | None = None, notes_given: list[str] | None = None) -> UiConfig:
@@ -141,17 +171,26 @@ def build_config(args: Any, proj: Project | None = None, notes_given: list[str] 
 def run(args: Any, emit) -> int:
     from .theme import resolve
 
+    built = build_entries(args)
+    read_only = next(c for c in built if isinstance(c, UiConfig)).read_only
     states: list[UiState] = []
-    for cfg in build_configs(args):
-        cfg.theme = resolve(cfg.theme)
-        states.append(UiState(cfg, share_with=states[0] if states else None))
-    server = UiServer(states, port=args.port or 0)
+    entries: list[UiState | Space] = []
+    for e in built:
+        if isinstance(e, UiConfig):
+            e.theme = resolve(e.theme)
+            states.append(UiState(e, share_with=states[0] if states else None))
+            entries.append(states[-1])
+        else:
+            entries.append(folder_space(e, read_only))
+    server = UiServer(entries, port=args.port or 0)
     url = server.url
     announce("pawtrace serve", url, url_file=args.url_file)
-    for st in states:
-        at = f"at {st.base}/" if st.base else "at /"
-        print(f"  project {st.project_name} {at} · {st.root} · {len(st.checkouts)} checkout(s) · {len(st.roots)} notes folder(s)",
-              file=sys.stderr, flush=True)
+    for e in entries:
+        if isinstance(e, UiState):
+            print(f"  project {e.project_name} (views at {e.base or ''}/api/) · {e.root} · {len(e.checkouts)} checkout(s) · {len(e.roots)} notes folder(s)",
+                  file=sys.stderr, flush=True)
+        else:
+            print(f"  notes folder {e.label} · {e.root}{'' if e.writable else ' (read-only)'}", file=sys.stderr, flush=True)
     print("  Ctrl+C or POST /api/quit to stop", file=sys.stderr, flush=True)
     stop_on_sigterm()
     try:

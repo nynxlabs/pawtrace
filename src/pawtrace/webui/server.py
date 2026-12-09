@@ -14,11 +14,13 @@ It writes only when asked: a file through the host interface (where the space al
 an overlay PNG (``pawtrace overlay``), or a digitization (``pawtrace digitize``, mounted
 under ``/dz/<id>/``). No model calls, no uploads, nothing leaves the machine.
 
-One server can serve several projects (``pawtrace serve projA projB``): each has its own
-:class:`UiState`, reached under ``/p/<slug>/`` (``/p/<slug>/api/…``, the front end at
-``/p/<slug>/``), and the first one is also served without a prefix, so a one-project client
-never sees the difference. The opaque ``/f/`` file keys, the digitize sessions under ``/dz/`` and
-the plotting lock are shared by every project's state, so those URLs need no prefix.
+One server can serve several projects and notes-only folders (``pawtrace serve projA notes projB``),
+a workspace: each project has its own :class:`UiState`, its views under ``/p/<slug>/api/…``, and
+the first one's also without a prefix, so a one-project client never sees the difference. With
+more than one entry, the file routes at the root (``/api/tree``, ``/api/file``, ``/api/events``,
+``/api/find``) serve every entry side by side in one tree (:class:`fileapi.WorkspaceTree`), so one
+front end window at ``/`` shows them all. The opaque ``/f/`` file keys, the digitize sessions under
+``/dz/`` and the plotting lock are shared by every project's state, so those URLs need no prefix.
 """
 from __future__ import annotations
 
@@ -176,6 +178,7 @@ class UiState:
         self.slug = ""
         self.base = ""
         self.projects: list[dict[str, Any]] = []
+        self.entries: list[dict[str, Any]] = []  # the workspace, in order (projects and notes-only folders)
         self.peers: list[UiState] = [self]  # every project's state in the server, this one included
         self.popen = popen or subprocess.Popen
         bad = [o for o in cfg.frame_ancestors if not ORIGIN_RE.match(o)]
@@ -196,8 +199,10 @@ class UiState:
         self.docs_writable = source and not cfg.read_only
         self.hub = fa.Hub(self.tree, lambda: fa.theme_rev(self.theme.path), lambda: fa.theme_snapshot(self.theme.path))
 
-    def tree(self) -> fa.Tree:
-        return fa.Tree(self.spaces(), self.project_name, self.settings, self.docs, self.docs_writable, self.cfg.hide)
+    def tree(self, own: bool = True) -> fa.Tree:
+        """The project's file tree; ``own=False`` leaves out pawtrace's own folder (a workspace shows that once)."""
+        return fa.Tree(self.spaces(), self.project_name, self.settings if own else None, self.docs if own else {},
+                       self.docs_writable, self.cfg.hide)
 
     # -- spaces (host interface) -------------------------------------------------
     def spaces(self) -> list[Space]:
@@ -310,6 +315,7 @@ class UiState:
             "slug": self.slug,
             "base": self.base,
             "projects": self.projects,
+            "entries": self.entries,
         }
 
     def note(self, rid: Any, rel: Any) -> dict[str, Any]:
@@ -438,10 +444,23 @@ def _image_refs(text: str) -> list[str]:
     return [r for r in dict.fromkeys(refs) if "://" not in r and not r.startswith("/")]
 
 
+def folder_space(path: str | Path, read_only: bool = False) -> Space:
+    """A notes-only folder for a workspace (``pawtrace serve projA ~/notes projB``): shown as one top
+    folder named after it, writable like a notes folder unless ``read_only``."""
+    p = Path(path).expanduser()
+    if not p.is_dir():
+        raise nts.NotesError(f"not a folder: {p}")
+    return Space(f"folder:{fa.slugify(p.name)}", "notes", p, p.name, not read_only)
+
+
 class _Handler(GuardedHandler):
     server: "UiServer"
     st: UiState  # the project this request is for (_pick)
     prefix = ""  # its /p/<slug> prefix as the request named it ("" for none)
+
+    def _tree(self) -> "fa.Tree | fa.WorkspaceTree":
+        """The file routes' tree: the whole workspace at the root, one project's under its prefix."""
+        return self.server.workspace_tree() if self.server.workspace and not self.prefix else self.st.tree()
 
     def _pick(self) -> bool:
         """Route ``/p/<slug>/…`` to that project's state, with ``self.path`` rewritten to what follows
@@ -514,11 +533,11 @@ class _Handler(GuardedHandler):
                 if q.get("path"):
                     self.send_json({"error": "no lazy folders"}, 404)
                 else:
-                    self.send_json(st.tree().nodes())
+                    self.send_json(self._tree().nodes())
             elif path == "/api/file":
                 self._read_file(q.get("path", ""))
             elif path == "/api/find":
-                self.send_json(fa.find(st.tree(), q.get("q", ""), int(q.get("limit") or 50)))
+                self.send_json(fa.find(self._tree(), q.get("q", ""), int(q.get("limit") or 50)))
             elif path == "/api/events":
                 self._events()
             elif path == "/api/home":
@@ -573,7 +592,7 @@ class _Handler(GuardedHandler):
             self.send_json({"error": f"{type(exc).__name__}: {exc}"}, 500)
 
     def _read_file(self, tree_path: str) -> None:
-        sp, rel = self.st.tree().split(tree_path)
+        sp, rel = self._tree().split(tree_path)
         if sp.kind == "settings" and not (sp.root / rel).is_file():
             # no config yet: offer the commented example; saving it creates the file (x-version new)
             from .command import SETTINGS_EXAMPLE
@@ -597,7 +616,7 @@ class _Handler(GuardedHandler):
 
     def _events(self) -> None:
         """Server-sent events until the client goes away: ``change`` batches and ``theme`` snapshots."""
-        hub = self.st.hub
+        hub = self.server.hub if self.server.workspace and not self.prefix else self.st.hub
         q = hub.subscribe()
         self.close_connection = True
         try:
@@ -633,18 +652,17 @@ class _Handler(GuardedHandler):
             self.end_headers()
             return
         q = self.query()
-        # The first project's pages live at / (one address, so the front end keeps one set of tabs for it).
-        prefix = "" if self.st is self.server.state else self.prefix
         # A page load with ?t=<token>: keep the token in an HttpOnly cookie and drop it from the URL.
         if q.get("t"):
             if not secrets.compare_digest(q["t"], self.server.token):
                 self.send_bytes(403, b"bad token", "text/plain")
                 return
             rest = {k: v for k, v in q.items() if k != "t"}
-            self._redirect(prefix + path + ("?" + urlencode(rest) if rest else ""), cookie=True)
+            self._redirect(path + ("?" + urlencode(rest) if rest else ""), cookie=True)
             return
-        if prefix != self.prefix:
-            self._redirect(prefix + path + ("?" + urlencode(q) if q else ""))
+        # The front end has one address, /: a window there shows every project (/p/<slug>/… pages go there).
+        if self.prefix:
+            self._redirect(path + ("?" + urlencode(q) if q else ""))
             return
         base = self.st.frontend.resolve()
         rel = unquote(path.lstrip("/")) or "index.html"
@@ -767,7 +785,7 @@ class _Handler(GuardedHandler):
             self.send_json({"error": "x-base-version is required (the version read, or new)"}, 400)
             return
         try:
-            sp, rel = st.tree().split(self.query().get("path", ""))
+            sp, rel = self._tree().split(self.query().get("path", ""))
             if sp.kind == "settings" and sp.writable:
                 sp.root.mkdir(parents=True, exist_ok=True)
             out = sp.write(rel, text, None if base == "new" else base)
@@ -788,16 +806,20 @@ class _Handler(GuardedHandler):
 
 
 class UiServer(ThreadingHTTPServer):
-    """``states``: one project's state, or several (the first is also served at /; build each later
-    one with ``share_with=`` the first). Each is reached under ``/p/<slug>/``, slug = its project's
-    name made URL-safe."""
+    """``states``: one project's state, or a workspace: several projects' states and notes-only
+    folders (:func:`folder_space`) in the order the tree shows them. The first project is also served
+    without a prefix; build each later project's state with ``share_with=`` the first. Each project is
+    reached under ``/p/<slug>/``, slug = its name made URL-safe."""
 
     daemon_threads = True
 
-    def __init__(self, states: UiState | list[UiState], port: int = 0, token: str | None = None):
-        states = [states] if isinstance(states, UiState) else list(states)
+    def __init__(self, states: "UiState | Space | list[UiState | Space]", port: int = 0, token: str | None = None):
+        entries = [states] if isinstance(states, (UiState, Space)) else list(states)
+        states = [e for e in entries if isinstance(e, UiState)]
         if not states:
             raise ValueError("no project to serve")
+        self.entries = entries
+        self.workspace = len(entries) > 1
         self.states: dict[str, UiState] = {}
         for st in states:
             slug = slugify_entry(st.project_name)
@@ -807,13 +829,34 @@ class UiServer(ThreadingHTTPServer):
                 raise ValueError("build every project's UiState after the first with share_with=")
             self.states[slug] = st
         self.state = states[0]
-        listing = [{"name": st.project_name, "slug": slug, "url": "/" if st is self.state else f"/p/{slug}/"}
-                   for slug, st in self.states.items()]
+        slug_of = {id(st): slug for slug, st in self.states.items()}
+        listing = [{"name": st.project_name, "slug": slug} for slug, st in self.states.items()]
+        entries_json = [{"kind": "project", "name": e.project_name, "slug": slug_of[id(e)], "tree": e.tree(own=False).project}
+                        if isinstance(e, UiState) else {"kind": "folder", "name": e.label, "slug": None, "tree": fa.slugify(e.label)}
+                        for e in entries]
         for slug, st in self.states.items():
-            st.slug, st.base, st.projects = slug, "" if st is self.state else f"/p/{slug}", listing
+            st.slug, st.base, st.projects, st.entries = slug, "" if st is self.state else f"/p/{slug}", listing, entries_json
             st.peers = list(self.states.values())
+        self.hub = None
+        if self.workspace:
+            try:
+                self.workspace_tree()
+            except ValueError as exc:
+                raise nts.NotesError(str(exc)) from None
+            first = self.state
+            self.hub = fa.Hub(self.workspace_tree, lambda: fa.theme_rev(first.theme.path), lambda: fa.theme_snapshot(first.theme.path))
         self.token = token or new_token()
         super().__init__(("127.0.0.1", port), _Handler)
+
+    def workspace_tree(self) -> fa.WorkspaceTree:
+        """Every entry's files side by side (:class:`fileapi.WorkspaceTree`), built fresh like each project's tree.
+        pawtrace's own settings and docs come from the first project; in a notes folder named pawtrace,
+        the docs (the pawtrace checkout's files) are read-only unless the server may write checkouts."""
+        first = self.state
+        merged = any(isinstance(e, Space) and fa.slugify(e.label) == fa.SETTINGS_DIR for e in self.entries)
+        docs_writable = first.docs_writable and (first.cfg.write_checkout or not merged)
+        parts = [e.tree(own=False) if isinstance(e, UiState) else e for e in self.entries]
+        return fa.WorkspaceTree(parts, first.settings, first.docs, docs_writable, first.cfg.hide)
 
     @property
     def url(self) -> str:

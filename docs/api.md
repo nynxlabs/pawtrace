@@ -33,26 +33,39 @@ name globs (`["__init__.py", "*.pyc"]`) that the file tree, `/api/files/list` an
 a hidden file still opens by its path. A project's own `projects.<name>.hide` wins over the
 machine-wide list.
 
-### Several projects
+### Several projects: a workspace
 
-`pawtrace serve projA projB` serves several projects from one server, with one token. Each is
-reached under `/p/<slug>/`, where the slug is its `name:` from `pawtrace.yaml` made URL-safe: its
-front end at `/p/<slug>/`, every data route below as `/p/<slug>/api/…`. The first project is also
-served without the prefix, so a one-project front end or tool works unchanged, and its pages have
-the one address `/` (`/p/<first>/…` page loads redirect there). Two projects with the same name
-are refused. `/api/meta` lists them all as `projects: [{name, slug, url}]`, with this project's
-`slug` and `base` (its prefix, `""` for the first); the front end shows every project's folder at
-the top of the sidebar, and clicking another one loads it in the window. A data route under an
-unknown project answers 404 (after the token check); a page under one redirects to `/`.
+`pawtrace serve projA ~/notes projB` serves a workspace from one server, with one token: several
+projects, and folders that aren't projects (no `pawtrace.yaml` in or above them), side by side in
+the order given. At least one entry must be a project.
 
-`--notes DIR` goes to the project whose folder holds DIR (with one project, always to it);
-`--notes NAME=DIR` names the project. The other flags are for every project, and
-`projects.<name>.…` in `ui.yaml` still sets one project's own. The `/f/<key>` image keys, the
-`/dz/<id>/` digitize sessions and the plotting lock are shared, so those URLs need no prefix;
-`/api/figures` lists only its own project's sessions. Each project keeps its own state store and
-change stream. One pawtrace version serves them all: it reads each project's plain files and
-stored runs and never imports a project's own code, so the projects only need file formats that
-version reads.
+- **One tree.** With more than one entry, the file routes at the root (`/api/tree`, `/api/file`,
+  `/api/events`, `/api/find`) show every entry as a top folder, in that order. A project's folder
+  is its usual one (`<project>/<slug>/…`). A notes-only folder is one top folder named after the
+  folder (`<name>/…`), writable unless `--read-only`. pawtrace's own folder (`pawtrace/`:
+  `settings.yaml` and the docs) comes first, unless a notes-only folder is named `pawtrace`. That
+  folder then *is* pawtrace's own and takes its place in the order: its files sit at `pawtrace/…`
+  beside `settings.yaml`, and pawtrace's docs move to `pawtrace/repo/…`, read-only unless
+  `--write-checkout` (they're files of the pawtrace checkout). Symlinks that leave a folder are
+  never shown or served. Two top folders with the same name are refused.
+- **Views per project.** Each project's views and its own tree are under `/p/<slug>/`, where the
+  slug is its `name:` made URL-safe (`/p/<slug>/api/figures?co=…`). The first project is also
+  served without the prefix, so a one-project front end or tool works unchanged. A route under an
+  unknown project answers 404 (after the token check).
+- **One window.** The front end has one address, `/`: it shows every entry, and page loads under
+  `/p/<slug>/` redirect there. Its pages for one project are `pawtrace:@<slug>/…` tabs, and its
+  Figures page lists every project's queue, references and digitize form under the project's name.
+- **`/api/meta`** adds `entries: [{kind: project|folder, name, slug, tree}]` (the workspace in
+  order; `tree` is the entry's top tree path; `slug` is null for a folder) and
+  `projects: [{name, slug}]`, with this project's `slug` and `base` (its prefix, `""` for the first).
+- **Flags.** `--notes DIR` goes to the project whose folder holds DIR (with one project, always to
+  it); `--notes NAME=DIR` names the project. The other flags are for every entry, and
+  `projects.<name>.…` in `ui.yaml` still sets one project's own.
+- **Shared state.** The `/f/<key>` image keys, the `/dz/<id>/` digitize sessions and the plotting
+  lock are shared, so those URLs need no prefix; `/api/figures` lists only its own project's
+  sessions. Each project keeps its own state store and change stream.
+- **One pawtrace version** serves them all. It reads each project's plain files and stored runs
+  and never imports a project's own code, so the projects only need file formats that version reads.
 
 ### Theme file
 
@@ -157,7 +170,7 @@ never written.
 | Method | Path | Returns / does |
 |---|---|---|
 | GET | `/`, `/assets/…`, `/pdfjs/…` | the front end's files (no token; host check; strict CSP; unknown extensionless paths get `index.html`; `/app/…` redirects here) |
-| GET | `/api/meta` | `{version, project, checkouts: [{id, label, branch, head, path}], notes: [{id, label, path}], spaces, can_edit, frame_ancestors, by, slug, base, projects: [{name, slug, url}]}` (§ Several projects) |
+| GET | `/api/meta` | `{version, project, checkouts: [{id, label, branch, head, path}], notes: [{id, label, path}], spaces, can_edit, frame_ancestors, by, slug, base, projects: [{name, slug}], entries: [{kind, name, slug, tree}]}` (§ Several projects) |
 | GET | `/api/home?co=` | `{project, profile, modules_on, papers: [{id, title, year, stages: [{name, state, note}], items, items_by_status, candidates, open_items, open_questions, panels: {n, pass, fail, unchecked}, rights: {license, access, ai_tools, redistribute, open_version, copy_url}, folder}]}`; `folder` is the paper's folder in the file tree (null when the tree doesn't show it) |
 | GET | `/api/settings` | the Settings page's view of the user config (`ui.yaml`): `{values: {edit_cmd, theme, by, read_only, write_checkout, branches, frame_ancestors, hide, notes}, running, pending, overrides, version, exists, comments, writable, project, file}`; `notes` is this project's `projects.<name>.notes`; `running` is what serve runs with now (flags included); `pending` names saved keys that need a restart; 404 without a settings file, 400 when it doesn't parse |
 | POST | `/api/settings` | `{values, version}` → the same view after a compare-and-swap write (`version`: the sha256 read, or `new`; 409 when it changed). Keys the page doesn't know and other projects are kept, empty values drop their key, comments are not kept. `edit_cmd` and `by` apply at once |

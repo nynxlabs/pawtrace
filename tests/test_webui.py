@@ -1121,7 +1121,8 @@ def test_two_projects_each_under_its_prefix(two):
     m2 = _json(_req(srv, "GET", "/p/u/api/meta", token=srv.token))
     assert (m1["project"], m1["slug"], m1["base"]) == ("t", "t", "")
     assert (m2["project"], m2["slug"], m2["base"]) == ("u", "u", "/p/u")
-    assert m1["projects"] == m2["projects"] == [{"name": "t", "slug": "t", "url": "/"}, {"name": "u", "slug": "u", "url": "/p/u/"}]
+    assert m1["projects"] == m2["projects"] == [{"name": "t", "slug": "t"}, {"name": "u", "slug": "u"}]
+    assert [(e["kind"], e["slug"], e["tree"]) for e in m1["entries"]] == [("project", "t", "t"), ("project", "u", "u")]
     # the first project is also reachable under its prefix
     assert _json(_req(srv, "GET", "/p/t/api/meta", token=srv.token))["project"] == "t"
     # each project's own views: papers, notes, figures
@@ -1134,8 +1135,9 @@ def test_two_projects_each_under_its_prefix(two):
     # file keys are shared, so the image URL a prefixed view hands out loads without the prefix
     st, h, _ = _req(srv, "GET", f2["figures"][0]["url"], token=srv.token)
     assert (st, h["content-type"]) == (200, "image/png")
-    # the tree is the project's own
-    assert _json(_req(srv, "GET", "/p/u/api/tree", token=srv.token))[-1]["name"] == "u"
+    # under a prefix the tree is the project's own; at the root, every project's side by side
+    assert [n["name"] for n in _json(_req(srv, "GET", "/p/u/api/tree", token=srv.token))] == ["u"]
+    assert [n["name"] for n in _json(_req(srv, "GET", "/api/tree", token=srv.token))] == ["t", "u"]
 
 
 def test_two_projects_guards_and_unknown(two):
@@ -1152,12 +1154,12 @@ def test_two_projects_guards_and_unknown(two):
 
 def test_two_projects_pages_and_token_redirects(two):
     srv = two.srv
-    status, h, body = _req(srv, "GET", "/p/u/")
+    status, h, body = _req(srv, "GET", "/")
     assert status == 200 and b"<" in body and "content-security-policy" in h
+    # the front end has one address, /, showing every project: pages under a project's prefix go there
     status, h, _ = _req(srv, "GET", f"/p/u/?t={srv.token}")
-    assert (status, h["location"]) == (303, "/p/u/") and "HttpOnly" in h["set-cookie"]
-    # the first project's pages have one address, /
-    status, h, _ = _req(srv, "GET", f"/p/t/?t={srv.token}")
+    assert (status, h["location"]) == (303, "/") and "HttpOnly" in h["set-cookie"]
+    status, h, _ = _req(srv, "GET", "/p/u/")
     assert (status, h["location"]) == (303, "/")
     status, h, _ = _req(srv, "GET", "/p/t/some/page?x=1")
     assert (status, h["location"]) == (303, "/some/page?x=1")
@@ -1226,3 +1228,93 @@ def test_two_projects_settings_reach_both(env, tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ---------------------------------------------------------------------------
+# A workspace: projects and notes-only folders side by side at the root
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def ws(env, tmp_path):
+    """Project t, then a notes-only folder named pawtrace, then project u; torn down on exit."""
+    root2 = make_project(tmp_path / "b", env.notes / "fig.png")
+    (root2 / "pawtrace.yaml").write_text("pawtrace: 1\nname: u\nprofile: minimal\n")
+    own = tmp_path / "pt" / "pawtrace"
+    (own / "factory").mkdir(parents=True)
+    (own / "README.md").write_text("# our notes\n")
+    (own / "factory" / "plan.md").write_text("plan\n")
+    (own / "repo").symlink_to(tmp_path / "b")  # a link out of the folder: never shown or served
+    cfg_file = tmp_path / "cfg" / "ui.yaml"
+    st1 = UiState(UiConfig(project=env.root, notes=[str(env.notes)], settings=cfg_file, docs=True, state_dir=tmp_path / "st"))
+    st2 = UiState(UiConfig(project=root2, settings=cfg_file, docs=True, state_dir=tmp_path / "st"), share_with=st1)
+    from pawtrace.webui.server import folder_space
+    srv = UiServer([st1, folder_space(own), st2], port=0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield SimpleNamespace(srv=srv, own=own, root2=root2, st1=st1, st2=st2)
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_workspace_tree_keeps_the_order_given(ws):
+    srv = ws.srv
+    tree = _json(_req(srv, "GET", "/api/tree", token=srv.token))
+    assert [n["path"] for n in tree] == ["t", "pawtrace", "u"]
+    own = tree[1]["dir"]
+    names = [n["name"] for n in own]
+    # settings.yaml, the folder's own files, then pawtrace's docs under repo/ (the folder's repo link is left out)
+    assert names[0] == "settings.yaml" and "README.md" in names and "factory" in names and names[-1] == "repo"
+    assert names.count("repo") == 1 and any(n["path"] == "pawtrace/repo/README.md" for n in own[-1]["dir"])
+    meta = _json(_req(srv, "GET", "/api/meta", token=srv.token))
+    assert [(e["kind"], e["name"], e["tree"]) for e in meta["entries"]] == [("project", "t", "t"), ("folder", "pawtrace", "pawtrace"), ("project", "u", "u")]
+    # every entry's files are in find and the watcher's view
+    files = srv.workspace_tree().files(dirs=True)
+    assert "pawtrace/factory/plan.md" in files and "pawtrace/repo/README.md" in files
+    assert any(f.startswith("t/") for f in files) and any(f.startswith("u/") for f in files)
+    assert {"path": "pawtrace/factory/plan.md"} in _json(_req(srv, "GET", "/api/find?q=plan", token=srv.token))
+
+
+def test_workspace_files_read_and_write_per_entry(ws):
+    srv = ws.srv
+    st, h, body = _req(srv, "GET", "/api/file?path=pawtrace/factory/plan.md", token=srv.token)
+    assert (st, body, h["x-densk-writable"]) == (200, b"plan\n", "1")
+    st, _, body = _req(srv, "PUT", "/api/file?path=pawtrace/factory/plan.md", token=srv.token,
+                       headers={"x-base-version": h["x-version"], "Content-Type": "text/plain"}, body=b"plan 2\n")
+    assert st == 200 and (ws.own / "factory" / "plan.md").read_text() == "plan 2\n"
+    # pawtrace's docs under repo/ are the checkout's files: read-only without --write-checkout
+    st, h, _ = _req(srv, "GET", "/api/file?path=pawtrace/repo/README.md", token=srv.token)
+    assert st == 200 and h["x-densk-writable"] == "0"
+    # the folder's link out of it isn't served
+    assert _req(srv, "GET", "/api/file?path=pawtrace/repo/pawtrace.yaml", token=srv.token)[0] in (403, 404)
+    # the settings file stays at pawtrace/settings.yaml, and both projects' files are reachable
+    assert _req(srv, "GET", "/api/file?path=pawtrace/settings.yaml", token=srv.token)[0] == 200
+    tree = _json(_req(srv, "GET", "/api/tree", token=srv.token))
+    u_file = next(n["path"] for n in tree[2]["dir"][0]["dir"] if "dir" not in n)
+    assert _req(srv, "GET", f"/api/file?path={u_file}", token=srv.token)[0] == 200
+    # a project's own views and tree still sit under its prefix
+    assert [p["id"] for p in _json(_req(srv, "GET", "/p/u/api/home?co=0", token=srv.token))["papers"]] == ["demo"]
+
+
+def test_workspace_names_must_differ(env, tmp_path):
+    from pawtrace.webui.server import folder_space
+    clash = tmp_path / "x" / "t"
+    clash.mkdir(parents=True)
+    st1 = UiState(UiConfig(project=env.root, state_dir=tmp_path / "st"))
+    with pytest.raises(nts.NotesError, match="two entries named 't'"):
+        UiServer([st1, folder_space(clash)], port=0)
+
+
+def test_serve_entries_keep_their_order(env, tmp_path):
+    from pawtrace.webui.command import build_entries
+
+    root2 = make_project(tmp_path / "b", env.notes / "fig.png")
+    (root2 / "pawtrace.yaml").write_text("pawtrace: 1\nname: u\nprofile: minimal\n")
+    folder = tmp_path / "pt" / "pawtrace"
+    folder.mkdir(parents=True)
+    args = SimpleNamespace(project=[str(env.root), str(folder), str(root2)], notes=[], config=str(tmp_path / "none.yaml"),
+                           edit_cmd=None, theme=None, by=None, read_only=False, write_checkout=False, frame_ancestor=None, frontend=None)
+    a, b, c = build_entries(args)
+    assert (Path(a.project), b, Path(c.project)) == (env.root, folder, root2)
+    args.project = [str(folder)]
+    with pytest.raises(nts.NotesError, match="at least one folder"):
+        build_entries(args)
