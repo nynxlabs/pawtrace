@@ -35,15 +35,16 @@ machine-wide list.
 
 ### Several projects: a workspace
 
-`pawtrace serve projA ~/notes projB` serves a workspace from one server, with one token: several
-projects, and folders that aren't projects (no `pawtrace.yaml` in or above them), side by side in
-the order given. At least one entry must be a project.
+`pawtrace serve projA ours=~/notes projB` serves a workspace from one server, with one token:
+several projects, and notes-only folders given as `NAME=DIR`, side by side in the order given. Any
+other argument must be a project (a folder in or under a `pawtrace.yaml`), so a project whose config
+went missing stops serve instead of turning into plain notes. At least one entry must be a project.
 
 - **One tree.** With more than one entry, the file routes at the root (`/api/tree`, `/api/file`,
   `/api/events`, `/api/find`) show every entry as a top folder, in that order. A project's folder
-  is its usual one (`<project>/<slug>/…`). A notes-only folder is one top folder named after the
-  folder (`<name>/…`), writable unless `--read-only`. pawtrace's own folder (`pawtrace/`:
-  `settings.yaml` and the docs) comes first, unless a notes-only folder is named `pawtrace`. That
+  is its usual one (`<project>/<slug>/…`). A notes-only folder is one top folder called NAME
+  (`<name>/…`), writable unless `--read-only`. pawtrace's own folder (`pawtrace/`: `settings.yaml`
+  and the docs) comes first, unless a notes-only folder is named `pawtrace`. That
   folder then *is* pawtrace's own and takes its place in the order: its files sit at `pawtrace/…`
   beside `settings.yaml`, and pawtrace's docs move to `pawtrace/repo/…`, read-only unless
   `--write-checkout` (they're files of the pawtrace checkout). Symlinks that leave a folder are

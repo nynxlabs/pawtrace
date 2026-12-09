@@ -97,13 +97,13 @@ export function pawtraceHost(): Host {
     if (!nodes.some((n) => n.path === "pawtrace")) nodes.unshift({ name: "pawtrace", path: `${SCHEME}pages`, open: true, dir: [settingsPage, figuresPage] });
     return nodes;
   };
-  const pagesIn = (nodes: TreeNode[]): string[] => nodes.flatMap((n) => (n.dir ? pagesIn(n.dir) : n.path.startsWith(SCHEME) ? [n.path] : []));
+  let last: TreeNode[] | null = null; // the tree the sidebar shows, so find doesn't rebuild it per keystroke
   return {
     ...http,
-    tree: build,
+    tree: async () => (last = await build()),
     find: async (query, signal) => {
       const q = query.toLowerCase().split(/\s+/).filter(Boolean);
-      const mine = pagesIn(await build()).filter((p) => q.every((w) => p.toLowerCase().includes(w) || pageTitle(p).toLowerCase().includes(w)));
+      const mine = pagesIn(last ?? (await build())).filter((p) => q.every((w) => p.toLowerCase().includes(w) || pageTitle(p).toLowerCase().includes(w)));
       const files = (await http.find?.(query, signal)) ?? [];
       return [...mine, ...files];
     },
@@ -111,6 +111,8 @@ export function pawtraceHost(): Host {
 }
 
 setTabTitles((path) => (path.startsWith(SCHEME) ? pageTitle(path) : undefined));
+
+const pagesIn = (nodes: TreeNode[]): string[] => nodes.flatMap((n) => (n.dir ? pagesIn(n.dir) : n.path.startsWith(SCHEME) ? [n.path] : []));
 
 /** pawtrace's pages; everything else falls through to the core's viewers. */
 function usePawtraceTab({ path, onOpen }: TabViewArgs) {
@@ -126,7 +128,11 @@ function usePawtrace(context: WorkbenchContext) {
   useEffect(() => {
     if (opened.current || !context.tree) return;
     opened.current = true;
-    if (context.everyTab.every((t) => !t.path)) context.open(`${SCHEME}overview`);
+    if (context.everyTab.every((t) => !t.path)) {
+      // the first project's overview, as the sidebar names it (pawtrace:@<slug>/overview in a workspace)
+      const first = pagesIn(context.tree).find((p) => p.endsWith("overview"));
+      context.open(first ?? `${SCHEME}overview`);
+    }
   }, [context.tree, context.everyTab, context]);
   useEffect(() => {
     // digitize.html (same origin, in a frame) forwards Ctrl+K/Q/R/digits/Tab/[ ]/PageUp/Down and Ctrl's release

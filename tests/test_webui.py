@@ -24,6 +24,7 @@ import pytest
 import yaml
 
 from pawtrace.localweb import TOKEN_HEADER
+from pawtrace.project import ProjectError
 from pawtrace.webui import notes as nts
 from pawtrace.webui.server import UiConfig, UiServer, UiState
 from pawtrace.webui.theme import FALLBACK_COLORS
@@ -1311,10 +1312,28 @@ def test_serve_entries_keep_their_order(env, tmp_path):
     (root2 / "pawtrace.yaml").write_text("pawtrace: 1\nname: u\nprofile: minimal\n")
     folder = tmp_path / "pt" / "pawtrace"
     folder.mkdir(parents=True)
-    args = SimpleNamespace(project=[str(env.root), str(folder), str(root2)], notes=[], config=str(tmp_path / "none.yaml"),
+    args = SimpleNamespace(project=[str(env.root), f"pawtrace={folder}", str(root2)], notes=[], config=str(tmp_path / "none.yaml"),
                            edit_cmd=None, theme=None, by=None, read_only=False, write_checkout=False, frame_ancestor=None, frontend=None)
     a, b, c = build_entries(args)
-    assert (Path(a.project), b, Path(c.project)) == (env.root, folder, root2)
-    args.project = [str(folder)]
+    assert (Path(a.project), b, Path(c.project)) == (env.root, ("pawtrace", folder), root2)
+    # a plain folder must be a project: one whose pawtrace.yaml went missing stops serve, not shown as notes
+    args.project = [str(env.root), str(folder)]
+    with pytest.raises(ProjectError):
+        build_entries(args)
+    args.project = [f"notes={folder}"]
     with pytest.raises(nts.NotesError, match="at least one folder"):
         build_entries(args)
+
+
+def test_workspace_own_folder_with_a_real_repo_folder(tmp_path):
+    from pawtrace.webui import fileapi as fa
+    from pawtrace.webui.server import folder_space
+    own = tmp_path / "notes"
+    (own / "repo").mkdir(parents=True)
+    (own / "repo" / "mine.md").write_text("x")
+    doc = tmp_path / "README.md"
+    doc.write_text("r")
+    t = fa.WorkspaceTree([folder_space(own, name="pawtrace")], None, {"README.md": doc})
+    paths = [n["path"] for n in t.nodes()[0]["dir"]]
+    assert paths.count("pawtrace/repo") == 1  # pawtrace's docs win the name; never two rows with one path
+    assert t.split("pawtrace/repo/README.md")[0].kind == "docs"

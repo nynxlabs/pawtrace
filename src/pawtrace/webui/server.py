@@ -444,13 +444,14 @@ def _image_refs(text: str) -> list[str]:
     return [r for r in dict.fromkeys(refs) if "://" not in r and not r.startswith("/")]
 
 
-def folder_space(path: str | Path, read_only: bool = False) -> Space:
-    """A notes-only folder for a workspace (``pawtrace serve projA ~/notes projB``): shown as one top
-    folder named after it, writable like a notes folder unless ``read_only``."""
+def folder_space(path: str | Path, read_only: bool = False, name: str | None = None) -> Space:
+    """A notes-only folder for a workspace (``pawtrace serve projA ours=~/notes projB``): shown as one
+    top folder called ``name`` (default: the folder's name), writable like a notes folder unless ``read_only``."""
     p = Path(path).expanduser()
     if not p.is_dir():
         raise nts.NotesError(f"not a folder: {p}")
-    return Space(f"folder:{fa.slugify(p.name)}", "notes", p, p.name, not read_only)
+    label = name or p.name
+    return Space(f"folder:{fa.slugify(label)}", "notes", p, label, not read_only)
 
 
 class _Handler(GuardedHandler):

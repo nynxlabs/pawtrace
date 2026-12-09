@@ -255,7 +255,8 @@ class WorkspaceTree:
                     own.append({"name": "settings.yaml", "path": SETTINGS_PATH})
                 if self.own is not None:
                     base = self.own.root.resolve()
-                    own += [n for n in _walk(base, base, SETTINGS_DIR, [0], self.hide) if n["path"] != SETTINGS_PATH]
+                    taken = {SETTINGS_PATH, *(f"{SETTINGS_DIR}/{k.split('/', 1)[0]}" for k in self.docs)}  # settings.yaml, repo/
+                    own += [n for n in _walk(base, base, SETTINGS_DIR, [0], self.hide) if n["path"] not in taken]
                 own += _doc_nodes(self.docs)
                 if own:
                     out.append({"name": SETTINGS_DIR, "path": SETTINGS_DIR, "dir": own})

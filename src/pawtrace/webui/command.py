@@ -1,8 +1,7 @@
 """``pawtrace serve``: the local JSON API for one project or several, until Ctrl+C or ``POST /api/quit``.
 
-``pawtrace serve projA ~/notes projB`` serves a workspace: every project and notes-only folder (a
-folder with no ``pawtrace.yaml`` in or above it) side by side in one tree, in that order, from one
-server with one token. Each project's views are under ``/p/<name>/`` (the first's also at ``/``).
+``pawtrace serve projA ours=~/notes projB`` serves a workspace: every project and notes-only folder
+(``NAME=DIR``: shown as NAME) side by side in one tree, in that order, from one server with one token. Each project's views are under ``/p/<name>/`` (the first's also at ``/``).
 ``--notes DIR`` goes to the project whose folder holds DIR (with one project, always to it);
 ``--notes NAME=DIR`` names the project (its ``name:`` in ``pawtrace.yaml``).
 
@@ -25,6 +24,7 @@ as ``pawtrace/settings.yaml`` (offering :data:`SETTINGS_EXAMPLE` until it exists
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -32,7 +32,7 @@ from typing import Any
 import yaml
 
 from ..localweb import announce, stop_on_sigterm
-from ..project import CONFIG_NAME, Project, ProjectError
+from ..project import CONFIG_NAME, Project
 from .notes import NotesError
 from .files import Space
 from .server import UiConfig, UiServer, UiState, folder_space
@@ -75,29 +75,36 @@ def _globs(v: Any) -> list[str]:
     return [str(x).strip() for x in v if str(x).strip()] if isinstance(v, list) else []
 
 
-def _entries(args: Any) -> list[Project | Path]:
-    """The workspace in the order given: a project for each folder in or under a ``pawtrace.yaml``,
-    a notes-only folder for any other folder. At least one project; none given = the nearest upward."""
+FOLDER_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)=(.+)$")
+
+
+def _entries(args: Any) -> list[Project | tuple[str, Path]]:
+    """The workspace in the order given: ``NAME=DIR`` is a notes-only folder shown as NAME; anything
+    else must be a project (a folder in or under a ``pawtrace.yaml``), so a project whose config is
+    missing stops serve instead of showing up as plain notes. At least one project; none given = the
+    nearest upward."""
     given = args.project if isinstance(args.project, list) else [args.project] if args.project else []
-    out: list[Project | Path] = []
+    out: list[Project | tuple[str, Path]] = []
     for g in given:
-        try:
-            out.append(Project.find(g))
-        except ProjectError:
-            d = Path(g).expanduser()
+        m = FOLDER_RE.match(g)
+        if m and not Path(g).expanduser().exists():
+            d = Path(m.group(2)).expanduser()
             if not d.is_dir():
-                raise
-            out.append(d)
+                raise NotesError(f"{g}: not a folder: {d}")
+            out.append((m.group(1), d))
+        else:
+            out.append(Project.find(g))
     if not given:
         out.append(Project.find())
     if not any(isinstance(e, Project) for e in out):
         raise NotesError(f"no project among {', '.join(given)}: give at least one folder with a {CONFIG_NAME}")
     seen: dict[Path, str] = {}
     for e in out:
-        root = (e.root if isinstance(e, Project) else e).resolve()
+        where = e.root if isinstance(e, Project) else e[1]
+        root = where.resolve()
         if root in seen:
-            raise NotesError(f"{e.root if isinstance(e, Project) else e} is given twice (as {seen[root]})")
-        seen[root] = str(e.root if isinstance(e, Project) else e)
+            raise NotesError(f"{where} is given twice (as {seen[root]})")
+        seen[root] = str(where)
     return out
 
 
@@ -132,12 +139,12 @@ def build_configs(args: Any) -> list[UiConfig]:
     return [e for e in build_entries(args) if isinstance(e, UiConfig)]
 
 
-def build_entries(args: Any) -> list[UiConfig | Path]:
-    """The workspace in order: a :class:`UiConfig` per project, a path per notes-only folder."""
+def build_entries(args: Any) -> list[UiConfig | tuple[str, Path]]:
+    """The workspace in order: a :class:`UiConfig` per project, (name, folder) per notes-only folder."""
     entries = _entries(args)
     projs = [e for e in entries if isinstance(e, Project)]
     notes = _notes_for(projs, list(args.notes or []))
-    out: list[UiConfig | Path] = []
+    out: list[UiConfig | tuple[str, Path]] = []
     for e in entries:
         out.append(build_config(args, e, notes.get(projs.index(e))) if isinstance(e, Project) else e)
     return out
@@ -181,7 +188,7 @@ def run(args: Any, emit) -> int:
             states.append(UiState(e, share_with=states[0] if states else None))
             entries.append(states[-1])
         else:
-            entries.append(folder_space(e, read_only))
+            entries.append(folder_space(e[1], read_only, name=e[0]))
     server = UiServer(entries, port=args.port or 0)
     url = server.url
     announce("pawtrace serve", url, url_file=args.url_file)
