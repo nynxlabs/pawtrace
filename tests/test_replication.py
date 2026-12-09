@@ -92,7 +92,7 @@ def test_freeze_commits_tags_and_scores(root, capsys):
     assert code == 0, data
     snap = data["snapshot"]
     assert snap["commit"] == head and snap["tag"] == "pawtrace/demo/paper-only/first-pass"
-    assert snap["score"] == {"gates_passed": 0, "gates_required": 1, "panels_passed": 0, "panels_run": 1, "panels": 1}
+    assert snap["score"] == {"gates_passed": 0, "gates_required": 1, "panels_passed": 0, "panels_run": 0, "panels": 1}
     assert snap["open_items"] == [] and "gap.b" in snap["entries"]
     path = root / "papers/demo/stages/paper-only--first-pass.yaml"
     assert path.read_text().startswith("# frozen paper-only snapshot first-pass of demo")
@@ -100,6 +100,36 @@ def test_freeze_commits_tags_and_scores(root, capsys):
     assert _git(root, "rev-parse", "pawtrace/demo/paper-only/first-pass^{commit}").strip() == _git(root, "rev-parse", "HEAD").strip()
     assert _git(root, "status", "--porcelain").strip() == ""
     assert lint_errors(capsys, root) == (0, [])
+
+
+def test_score_counts_the_default_config_only(root, capsys):
+    # root's only run is paper_only (fails); the default config (adopted) hasn't run in this stage
+    proj = Project.find(root)
+    sc = rp.score(proj, "demo", "paper-only", legacy=True)
+    assert sc["panels"]["demo/p1"].get("run") is None and sc["score"]["gates_passed"] == 0
+    assert jcall(capsys, root, "run", "p1")[0] == 0
+    sc = rp.score(proj, "demo", "paper-only", legacy=True)
+    assert sc["panels"]["demo/p1"]["config"] == "adopted" and sc["score"]["gates_passed"] == 1
+
+
+def test_score_uses_one_seed_and_a_chosen_config(root, capsys):
+    proj = Project.find(root)
+    assert jcall(capsys, root, "run", "p1", "--config", "paper_only", "--seed", "1")[0] == 0  # passes at seed 1
+    # the first listed seed (0) is scored, not the latest run
+    sc = rp.score(proj, "demo", "paper-only", legacy=True, config="paper_only")
+    assert sc["panels"]["demo/p1"]["seed"] == 0 and sc["score"]["gates_passed"] == 0
+    sc = rp.score(proj, "demo", "paper-only", legacy=True, config="paper_only", seed=1)
+    assert sc["score"]["gates_passed"] == 1
+    # an unknown config falls back to the default (adopted, which hasn't run)
+    sc = rp.score(proj, "demo", "paper-only", legacy=True, config="nope")
+    assert sc["panels"]["demo/p1"]["config"] == "adopted" and sc["panels"]["demo/p1"].get("run") is None
+
+
+def test_backfill_freeze_records_how_it_scored(root, capsys):
+    code, data = freeze(capsys, root, "first-pass", "--config", "paper_only", "--seed", "0", "--unstamped-runs")
+    assert code == 0
+    assert data["snapshot"]["scoring"] == {"config": "paper_only", "seed": 0, "unstamped_runs": True}
+    assert data["snapshot"]["panels"]["demo/p1"]["run"]
 
 
 def test_freeze_refuses_uncommitted_work_and_reused_names(root, capsys):
@@ -238,6 +268,28 @@ def test_deleting_current_yaml_doesnt_unlock(root, capsys):
     assert call(capsys, "run", "p1", "--project", str(root))[0] == 2
 
 
+def test_authors_code_entries_dont_belong_in_paper_only(root, capsys):
+    edit_yaml(root, LEDGER, lambda o: o["entries"].append(
+        {"id": "code.x", "item": "par.b", "type": "gap-fill", "value": 1, "source": "authors-code", "reason": "r", "status": "proposed"}))
+    code, errs = lint_errors(capsys, root)
+    assert any("source authors-code in the paper-only stage" in e for e in errs)
+    commit(root)
+    code, data = freeze(capsys, root, "first-pass")
+    assert code == 2 and "authors-code" in data["error"]
+    # nothing frozen yet: the paper may still start at code instead (paper-only deferred)
+    code, data = jcall(capsys, root, "stage", "start", "demo", "--stage", "code", "--reason", "already uses the code")
+    assert code == 0 and data["current"]["deferred"] == ["paper-only"] and data["current"]["history"][0]["stage"] == "paper-only"
+
+
+def test_guard_checks_the_index_not_the_working_tree(code_stage, capsys):
+    edit_yaml(code_stage, SPEC, lambda o: o["items"][1].update(status="stated"))
+    _git(code_stage, "add", SPEC)                                                  # the index has the edit …
+    edit_yaml(code_stage, SPEC, lambda o: o["items"][1].update(status="missing"))  # … the working tree is back to frozen
+    assert lint_errors(capsys, code_stage) == (0, [])
+    code, out, err = call(capsys, "guard", "--staged", "--project", str(code_stage))
+    assert code == 1 and "item par.b is frozen" in err
+
+
 def test_worktree_marker_locks_before_anything_is_committed(root, capsys):
     proj = Project.find(root)
     rp.record_exposure(proj, "demo", source="https://example.org/authors/code", commit=None, how="test")
@@ -265,8 +317,17 @@ def test_actor_marker_follows_the_agent_to_a_clean_worktree(root, tmp_path, caps
 
 def test_guard_refuses_commits_into_a_locked_paper_only_stage(root, capsys):
     proj = Project.find(root)
-    path = rp.install_hook(proj, "python3")
+    path = rp.install_hook(proj, "/nonexistent/python")
     assert "pawtrace guard --install" in path.read_text()
+    # the recorded interpreter is gone: the hook still finds pawtrace through PAWTRACE_PYTHON
+    import sys as _sys
+    edit_yaml(root, SPEC, lambda o: o["paper"].update(title="Demo 2"))
+    _git(root, "add", "-A")
+    r = subprocess.run(["sh", str(path)], cwd=root, capture_output=True, text=True, env={**__import__("os").environ, "PAWTRACE_PYTHON": _sys.executable})
+    assert r.returncode == 0, r.stderr
+    r = subprocess.run(["sh", str(path)], cwd=root, capture_output=True, text=True,
+                       env={"PATH": "/usr/bin:/bin", "HOME": str(root)})
+    assert r.returncode == 1 and "can't find pawtrace" in r.stderr
     assert jcall(capsys, root, "code", "declare", "demo", "--source", "https://example.org/authors/code")[0] == 0
     edit_yaml(root, SPEC, lambda o: o["items"][0].update(text="from the code"))
     _git(root, "add", "-A")

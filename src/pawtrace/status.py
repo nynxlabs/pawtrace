@@ -53,11 +53,11 @@ def collect(project: Project) -> dict[str, Any]:
     for p in project.papers():
         try:
             cur = rp.current(project, p)
-        except rp.StageError:
-            cur = None
+            snaps = rp.snapshots(project, p) if cur is not None else []
+        except (rp.StageError, ValueError, OSError):  # a broken stage file shows in lint
+            continue
         if cur is None:
             continue
-        snaps = rp.snapshots(project, p)
         stages.append({
             "paper": p, "stage": cur["stage"], "base": cur.get("base"),
             "snapshots": [{"id": rp.snap_id(s), "score": s.get("score")} for s in snaps],

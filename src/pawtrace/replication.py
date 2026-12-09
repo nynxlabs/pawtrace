@@ -46,11 +46,14 @@ people.
 """
 from __future__ import annotations
 
+import contextlib
+import copy
 import hashlib
 import json
 import os
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -307,11 +310,18 @@ def _stage_of_record(rec: dict[str, Any]) -> str | None:
     return rec.get("stage")
 
 
-def score(project: Project, paper: str, stage: str, *, legacy: bool) -> dict[str, Any]:
-    """Per-panel gate score of ``stage``: the latest meaningful run recorded in that stage, judged
-    by the panel's gates now (re-evaluated on the stored data, so every stage is judged by the same
-    gates). ``legacy``: runs recorded before stages existed count too (the first stage of a branch).
-    Panels with no run in the stage still count their required gates in the denominator."""
+def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str | None = None,
+          seed: int | None = None) -> dict[str, Any]:
+    """Per-panel gate score of ``stage``: the latest meaningful run of one config on one seed,
+    recorded in that stage, judged by the panel's gates now (re-evaluated on the stored data, so
+    every stage is judged by the same gates).
+
+    ``config``: the run config to score (default: the panel's default config, ``run.default_config``
+    else ``adopted``, so a deviation under test doesn't count); a panel without that config falls
+    back to its default. ``seed``: default the panel's first listed seed (``run.seeds[0]``), so the
+    score doesn't depend on which seed ran last. ``legacy``: runs recorded before stages existed
+    (no ``stage`` stamp) count too — the first stage of a branch, or a backfill. Panels with no
+    such run still count their required gates in the denominator."""
     store = RunStore(project.runs_dir)
     panels: dict[str, Any] = {}
     tot_pass = tot_req = n_pass = n_run = 0
@@ -324,9 +334,15 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool) -> dict[str
             continue
         row["gates_hash"] = panel.check_hash()
         row["configs"] = panel_configs(panel)
+        default = config if config and config in panel.configs() else panel.default_config_name()
+        want_seed = seed if seed is not None else panel.seeds()[0]
+        row["config"] = default
+        row["seed"] = want_seed
         recs = [
             r for r in meaningful(store.list(pid), wiring_names(project, pid))
-            if _stage_of_record(r) == stage or (legacy and not _stage_of_record(r))
+            if (_stage_of_record(r) == stage or (legacy and not _stage_of_record(r)))
+            and (r.get("source") == "import" or default is None or r.get("config_name") == default)
+            and (r.get("seed") is None or int(r["seed"]) == want_seed)
         ]
         n_required = sum(1 for g in (panel.gate_cfg().get("gates") or {}).values() if (g or {}).get("required", True))
         row["n_required"] = n_required
@@ -494,19 +510,26 @@ def start(project: Project, paper: str, stage: str = "paper-only", *, reason: st
     design, say) defers the earlier stages and needs a reason."""
     idx = stage_index(stage)
     path = stages_dir(project, paper) / CURRENT
-    if path.exists():
-        raise StageError(f"{paper} is already staged ({current(project, paper).get('stage')}); `pawtrace stage open` moves it on")
+    old = current(project, paper) if path.exists() else None
+    if old is not None:
+        # a paper-only start with nothing frozen yet may still be deferred (the model is the code)
+        if not (idx and old.get("stage") == "paper-only" and not old.get("base") and not snapshots(project, paper)):
+            raise StageError(f"{paper} is already staged ({old.get('stage')}); `pawtrace stage open` moves it on")
     if not project.paper_dir(paper).is_dir():
         raise StageError(f"no paper {paper!r}")
     if idx and not reason:
         raise StageError(f"starting {paper} at {stage} defers {', '.join(STAGE_ORDER[:idx])}: say why with --reason")
     if stage == "paper-only":
         assert_paper_only_clean_fresh(project, paper)
+        used = [str(e.get("id")) for e in Paper(paper, project.paper_dir(paper)).entries if e.get("source") == "authors-code"]
+        if used:
+            raise StageError(f"{paper}'s ledger already uses the authors' code ({', '.join(used[:5])}): it can't start in "
+                             f"paper-only; start it at code with --reason (its paper-only stage is deferred)")
     cur: dict[str, Any] = {"paper": paper, "stage": stage, "base": None, "opened_at": now()}
     if idx:
         cur["deferred"] = list(STAGE_ORDER[:idx])
         cur["reason"] = reason
-    cur["history"] = []
+    cur["history"] = [{k: old.get(k) for k in ("stage", "opened_at") if old.get(k)}] if old else []
     _write(path, HEADER.format(what=f"replication stage of {paper} on this branch", cmd="stage start / stage open"), cur)
     return path, cur
 
@@ -559,7 +582,8 @@ def open_stage(project: Project, paper: str, stage: str, *, base: str | None = N
 
 
 def freeze(project: Project, paper: str, name: str, *, stage: str | None = None, note: str | None = None,
-           commit: bool = True, when: str | None = None) -> tuple[Path, dict[str, Any]]:
+           commit: bool = True, when: str | None = None, config: str | None = None, seed: int | None = None,
+           unstamped: bool = False) -> tuple[Path, dict[str, Any]]:
     """Freeze the current stage's state as ``<stage>/<name>``: write the record, commit it (only the
     stage files) and tag that commit ``pawtrace/<paper>/<stage>/<name>``."""
     if not _NAME.match(name or ""):
@@ -594,13 +618,23 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
     content_commit = _git(top, "rev-parse", "HEAD").stdout.strip()
 
     p = Paper(paper, project.paper_dir(paper))
-    sc = score(project, paper, st, legacy=cur.get("base") is None)
+    legacy = cur.get("base") is None or unstamped
+    sc = score(project, paper, st, legacy=legacy, config=config, seed=seed)
     rec: dict[str, Any] = {
         "paper": paper, "stage": st, "name": name, "base": cur.get("base"),
         "frozen_at": when or now(), "actor": actor(), "commit": content_commit, "tag": tag,
     }
     if note:
         rec["note"] = note
+    scoring: dict[str, Any] = {}
+    if config:
+        scoring["config"] = config
+    if seed is not None:
+        scoring["seed"] = seed
+    if unstamped:
+        scoring["unstamped_runs"] = True   # runs from before the stage was opened counted (a backfill)
+    if scoring:
+        rec["scoring"] = scoring
     rec.update({
         "items": item_hashes(p), "entries": entry_hashes(p), "questions": question_hashes(p),
         "item_info": item_info(p), "entry_info": entry_info(p),
@@ -627,20 +661,23 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
 # -- checks ----------------------------------------------------------------------------
 
 
-def frozen_problems(project: Project, paper: str) -> list[dict[str, str]]:
-    """Lint for a staged paper: snapshot integrity, frozen content unchanged, stage fields, and the lock."""
+def frozen_problems(project: Project, paper: str, view: Project | None = None) -> list[dict[str, str]]:
+    """Lint for a staged paper: snapshot integrity, frozen content unchanged, stage fields, and the lock.
+    ``view``: read the paper's files from there instead (the guard passes the staged index); git
+    history, tags and the lock still come from ``project``."""
+    cp = view or project
     out: list[dict[str, str]] = []
 
     def add(level: str, msg: str) -> None:
         out.append({"level": level, "paper": paper, "message": msg})
 
     try:
-        cur = current(project, paper)
+        cur = current(cp, paper)
     except StageError as exc:
         add("error", str(exc))
         return out
-    snaps = snapshots(project, paper)
-    ex = exposures(project, paper)
+    snaps = snapshots(cp, paper)
+    ex = exposures(cp, paper)
     if cur is None:
         if snaps or _ever_committed(project, stages_dir(project, paper) / CURRENT):
             add("error", f"{STAGES_DIR}/{CURRENT} was deleted; restore it (stages only move on, with `pawtrace stage open`)")
@@ -657,7 +694,7 @@ def frozen_problems(project: Project, paper: str) -> list[dict[str, str]]:
         if record_hash(s) != s.get("hash"):
             add("error", f"snapshot {sid} was edited after it was frozen (its hash doesn't match)")
         if top is not None and s.get("tag"):
-            rel = _rel(project, Path(s["_file"]))
+            rel = _rel(project, stages_dir(project, paper) / Path(s["_file"]).name)
             r = _git(top, "show", f"{s['tag']}:{rel}", check=False)
             if r.returncode != 0:
                 add("warn", f"snapshot {sid}: tag {s['tag']} not found here (`git fetch --tags`)")
@@ -666,7 +703,7 @@ def frozen_problems(project: Project, paper: str) -> list[dict[str, str]]:
 
     stage = cur["stage"]
     try:
-        chain = base_chain(project, paper, cur.get("base"))
+        chain = base_chain(cp, paper, cur.get("base"))
     except StageError as exc:
         add("error", str(exc))
         chain = []
@@ -675,7 +712,7 @@ def frozen_problems(project: Project, paper: str) -> list[dict[str, str]]:
     if cur.get("base") is None and stage != "paper-only" and not cur.get("deferred"):
         add("error", f"{CURRENT} is in {stage} with no base snapshot and no deferred stages")
 
-    p = Paper(paper, project.paper_dir(paper))
+    p = Paper(paper, cp.paper_dir(paper))
     items, entries, qs = item_hashes(p), entry_hashes(p), question_hashes(p)
     frozen_items: dict[str, tuple[str, str]] = {}
     frozen_entries: dict[str, tuple[str, str]] = {}
@@ -696,13 +733,13 @@ def frozen_problems(project: Project, paper: str) -> list[dict[str, str]]:
                 how = "add a new entry with `revises: [" + k + "]`" if kind == "ledger entry" else \
                       "answer it, but keep the question" if kind == "question" else "record the change as a ledger entry"
                 add("error", f"{kind} {k} is frozen in {sid} and was changed; {how}")
-    panel_ids = set(project.panel_ids(paper))
+    panel_ids = set(cp.panel_ids(paper))
     for pid, (fp, sid) in frozen_panels.items():
         if pid not in panel_ids:
             add("error", f"panel {pid} is frozen in {sid} and was removed")
             continue
         try:
-            panel = Panel.load(project, pid)
+            panel = Panel.load(cp, pid)
         except Exception:  # noqa: BLE001 - shows in panel lint
             continue
         if fp.get("gates_hash") and panel.check_hash() != fp["gates_hash"]:
@@ -732,6 +769,11 @@ def frozen_problems(project: Project, paper: str) -> list[dict[str, str]]:
         if cp is not None and not (isinstance(cp, str) and cp.strip()):
             add("warn", f"ledger {e.get('id')}: contradicts_paper should say what the paper says and what the source does")
 
+    if stage == "paper-only":
+        for e in p.entries:
+            if e.get("source") == "authors-code":
+                add("error", f"ledger {e.get('id')}: source authors-code in the paper-only stage "
+                             "(start the paper at code with --reason, or move the entry to a code-stage branch)")
     reasons = lock_reasons(project, paper)
     if reasons:
         add("error", "in the paper-only stage, but this context has read the authors' code: " + "; ".join(reasons))
@@ -770,15 +812,46 @@ def guard_staged(project: Project) -> list[str]:
                     after = (yaml.safe_load(new.stdout) or {}).get("exposures") or [] if new.returncode == 0 else []
                     if after[: len(before)] != before:
                         out.append(f"{f}: exposures are append-only")
-        out += [f"{paper}: {p['message']}" for p in frozen_problems(project, paper)
-                if p["level"] == "error" and "this context has read" not in p["message"]]
+        with _index_view(project, paper) as view:
+            out += [f"{paper}: {p['message']}" for p in frozen_problems(project, paper, view=view)
+                    if p["level"] == "error" and "this context has read" not in p["message"]]
     return out
+
+
+@contextlib.contextmanager
+def _index_view(project: Project, paper: str):
+    """A copy of ``project`` whose papers folder holds the staged (index) version of ``paper``."""
+    top = git_top(project.root)
+    rel_papers = _rel(project, project.papers_dir)
+    rel_paper = _rel(project, project.paper_dir(paper))
+    with tempfile.TemporaryDirectory(prefix="pawtrace-guard-") as tmp:
+        if top is None or rel_papers is None or rel_paper is None:
+            yield None
+            return
+        files = [f for f in _git(top, "ls-files", "-z", "--", rel_paper).stdout.split("\0") if f]
+        if files:
+            subprocess.run(["git", "checkout-index", f"--prefix={tmp}/", "-f", "-z", "--stdin"], cwd=top,
+                           input="\0".join(files), capture_output=True, text=True, timeout=60, check=True)
+        view = copy.copy(project)
+        view.papers_dir = Path(tmp) / rel_papers
+        yield view
 
 
 HOOK = """#!/bin/sh
 # installed by `pawtrace guard --install`: refuses commits that write into a paper-only stage from a
 # context that has read the authors' code, or that change a frozen stage snapshot.
-exec "{python}" -c "import sys; from pawtrace.cli import main; sys.exit(main(sys.argv[1:]))" guard --staged --project "$(git rev-parse --show-toplevel)/{rel}"
+# The hooks folder is shared by every worktree, so it finds pawtrace without depending on one of them.
+project="$(git rev-parse --show-toplevel)/{rel}"
+for py in "$PAWTRACE_PYTHON" "{python}"; do
+  if [ -n "$py" ] && [ -x "$py" ] && "$py" -c "import pawtrace" 2>/dev/null; then
+    exec "$py" -c "import sys; from pawtrace.cli import main; sys.exit(main(sys.argv[1:]))" guard --staged --project "$project"
+  fi
+done
+if command -v pawtrace >/dev/null 2>&1; then
+  exec pawtrace guard --staged --project "$project"
+fi
+echo "pawtrace guard: can't find pawtrace (set PAWTRACE_PYTHON, or rerun \`pawtrace guard --install\`); refusing the commit" >&2
+exit 1
 """
 
 
@@ -844,7 +917,13 @@ def code_open(project: Project, paper: str, *, url: str | None = None, ref: str 
         raise StageError(f"{target} is inside the project's repo; keep the authors' code outside it")
     entry = record_exposure(project, paper, source=url, commit=ref, how="pawtrace code open")
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not (target / ".git").exists():
+    if (target / ".git").exists():
+        have = _git(target, "remote", "get-url", "origin", check=False).stdout.strip()
+        if have != url:
+            raise StageError(f"{target} is a clone of {have or 'nothing'}, not {url} (pass --dest; the exposure is recorded anyway)")
+        if ref:
+            _git(target, "fetch", "-q", "origin", check=False)
+    else:
         r = subprocess.run(["git", "clone", "-q", "--", url, str(target)], capture_output=True, text=True, timeout=1800)
         if r.returncode != 0:
             raise StageError(f"git clone {url} failed (the exposure is recorded anyway):\n{r.stderr.strip()}")

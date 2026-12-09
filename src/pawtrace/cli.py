@@ -128,6 +128,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     created = [str(cfg_path)]
     if args.paper:
         created += _paper_skeleton(root / "papers" / args.paper, args.paper)
+        created.append(str(rp.start(Project.load(cfg_path), args.paper)[0]))
     gi = root / ".gitignore"
     have = gi.read_text().splitlines() if gi.exists() else []
     with gi.open("a") as fh:
@@ -151,21 +152,17 @@ def _paper_skeleton(d: Path, paper: str) -> list[str]:
     src = resources.files("pawtrace") / "templates" / "panel.yaml"
     (d / "panels" / "example.yaml").write_text(src.read_text())
     created.append(str(d / "panels" / "example.yaml"))
-    created.append(str(_start_stage(d, paper)))
     return created
-
-
-def _start_stage(d: Path, paper: str) -> Path:
-    """A new paper starts in the paper-only replication stage (``stages/current.yaml``)."""
-    path = d / rp.STAGES_DIR / rp.CURRENT
-    rp._write(path, rp.HEADER.format(what=f"replication stage of {paper} on this branch", cmd="stage start / stage open"),
-              {"paper": paper, "stage": "paper-only", "base": None, "opened_at": rp.now(), "history": []})
-    return path
 
 
 def cmd_add_paper(args: argparse.Namespace) -> int:
     proj = _project(args)
     created = _paper_skeleton(proj.paper_dir(args.paper), args.paper)
+    try:  # a new paper starts in the paper-only replication stage
+        path, _ = rp.start(proj, args.paper)
+        created.append(str(path))
+    except rp.StageError as exc:
+        print(f"pawtrace: not staged: {exc}", file=sys.stderr)
     _emit(args, {"created": created}, "created:\n" + "\n".join(f"  {c}" for c in created)
           + f"\nnext: fill spec.yaml (`pawtrace playbook intake`), then `pawtrace lint {args.paper}`"
           + "\nit starts in the paper-only stage: nobody who has seen the authors' code works on it (`pawtrace playbook replication`)")
@@ -871,7 +868,9 @@ def cmd_stage(args: argparse.Namespace) -> int:
                                  f"{str(s.get('commit') or '')[:12]}  {s.get('tag') or ''}{'' if s['here'] else '  (other branch)'}")
                 for e in r["exposed_here"]:
                     lines.append(f"  exposed: {e}")
-            _emit(args, {"papers": rows}, "\n".join(lines) or "no papers")
+            if not rp.actor():
+                lines.append("note: $PAWTRACE_ACTOR is unset, so an exposure can't follow you to another worktree")
+            _emit(args, {"papers": rows, "actor": rp.actor()}, "\n".join(lines) or "no papers")
             return 1 if any(r["paper_only_locked"] for r in rows) else 0
         if not args.paper:
             raise CliError(f"stage {args.action} needs a paper")
@@ -887,7 +886,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
         elif args.action == "freeze":
             if not args.name:
                 raise CliError("stage freeze needs --name (e.g. first-pass, best-effort, final)")
-            path, rec = rp.freeze(proj, args.paper, args.name, stage=args.stage, note=args.note, commit=not args.no_commit)
+            path, rec = rp.freeze(proj, args.paper, args.name, stage=args.stage, note=args.note, commit=not args.no_commit,
+                                  config=args.config, seed=args.seed, unstamped=args.unstamped_runs)
             sc = rec["score"]
             _emit(args, {"wrote": str(path), "snapshot": rec},
                   f"froze {args.paper} {rec['stage']}/{rec['name']} at {rec['commit'][:12]}: {sc['gates_passed']}/{sc['gates_required']} gates, "
@@ -1137,6 +1137,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reason", help="start/open: why a stage is deferred or skipped")
     s.add_argument("--note", help="freeze: a line kept in the snapshot (e.g. which code commit the panels ran)")
     s.add_argument("--no-commit", action="store_true", help="freeze: write the record but don't commit or tag it")
+    s.add_argument("--config", help="freeze: the run config to score (default each panel's default config); e.g. two snapshots of one stage scored on two configs")
+    s.add_argument("--seed", type=int, help="freeze: the seed to score (default each panel's first listed seed)")
+    s.add_argument("--unstamped-runs", action="store_true", help="freeze: also count runs recorded before stages existed (a backfill; recorded in the snapshot)")
     s.add_argument("--write", action="store_true", help="report: also write papers/<paper>/STAGES.md")
     s.set_defaults(fn=cmd_stage)
 
