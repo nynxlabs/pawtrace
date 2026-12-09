@@ -9,6 +9,8 @@
 //   pawtrace:digitize?<prefill>       the digitize form, prefilled (mode, panel, reference, image)
 //   pawtrace:digitize/<session>       a digitize session
 //   pawtrace:settings                 this machine's settings (the user config, ui.yaml)
+//   pawtrace:project/<slug>           another project on the same server: a sidebar folder that
+//                                     switches this window to it (never opened as a tab)
 //
 // Everything else is a file in the tree and opens in the core's viewers and editors: review forms
 // are markdown, so marking one is editing it (saved with the core's conflict check).
@@ -17,13 +19,14 @@ import {
   createHttpHost,
   setTabTitles,
   Workbench,
+  type FolderGate,
   type Host,
   type TabViewArgs,
   type TreeNode,
   type WorkbenchContext,
 } from "densk-core";
 import { useEffect, useRef } from "react";
-import { currentCheckoutId, get, meta } from "./api";
+import { BASE, currentCheckoutId, get, meta, type ProjectRef } from "./api";
 import { PawtracePage, pageTitle } from "./pages";
 
 export const SCHEME = "pawtrace:";
@@ -35,7 +38,7 @@ export const SCHEME = "pawtrace:";
  * that paper's folder. A paper whose folder isn't in the tree (another checkout, no tree: map) gets
  * its page at the end of the project's folder. */
 export function pawtraceHost(): Host {
-  const http = createHttpHost();
+  const http = createHttpHost(BASE);
   type Paper = { id: string; folder: string | null };
   const papers = async (): Promise<Paper[]> => {
     try {
@@ -60,6 +63,13 @@ export function pawtraceHost(): Host {
     if (hit) placed.add(hit.id);
     return { ...node, dir: hit ? [paperPage(hit), ...dir] : dir };
   };
+  const projects = async (): Promise<ProjectRef[]> => {
+    try {
+      return (await meta()).projects ?? [];
+    } catch {
+      return [];
+    }
+  };
   const flat = (nodes: TreeNode[]): string[] => nodes.flatMap((n) => (n.dir ? flat(n.dir) : [n.path]));
   const pagePaths = async () => [
     ...flat([own]),
@@ -78,8 +88,16 @@ export function pawtraceHost(): Host {
       const loose = ps.filter((p) => !placed.has(p.id)).map((p) => ({ name: p.id, path: `${SCHEME}paper/${p.id}` }));
       const [project, ...others] = rest;
       // pawtrace's own folder and the project's folder start open.
-      if (!project) return [{ ...mine, open: true }, { name: "project", path: `${SCHEME}project`, open: true, dir: [...projectPages, ...loose] }];
-      return [{ ...mine, open: true }, { ...project, open: true, dir: [...projectPages, ...(project.dir ?? []), ...loose] }, ...others];
+      const here: TreeNode = project
+        ? { ...project, open: true, dir: [...projectPages, ...(project.dir ?? []), ...loose] }
+        : { name: "project", path: `${SCHEME}project`, open: true, dir: [...projectPages, ...loose] };
+      const all = await projects();
+      if (all.length < 2) return [{ ...mine, open: true }, here, ...others];
+      // Several projects on this server: every project's folder at the top, in the server's order; the
+      // others are shut folders that switch this window to that project (useProjectFolder).
+      const slug = (await meta()).slug;
+      const rows = all.map((p) => (p.slug === slug ? here : { name: p.name, path: `${SCHEME}project/${p.slug}`, dir: [] }));
+      return [...rows, { ...mine, open: true }, ...others];
     },
     find: async (query, signal) => {
       const q = query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -91,6 +109,22 @@ export function pawtraceHost(): Host {
 }
 
 setTabTitles((path) => (path.startsWith(SCHEME) ? pageTitle(path) : undefined));
+
+/** Another project's folder in the sidebar: shut; a click loads that project in this window. */
+function useProjectFolder(node: TreeNode): FolderGate | null {
+  const prefix = `${SCHEME}project/`;
+  if (!node.path.startsWith(prefix)) return null;
+  const slug = node.path.slice(prefix.length);
+  return {
+    open: false,
+    onClosedClick: () => {
+      void meta().then((m) => {
+        const to = m.projects?.find((p) => p.slug === slug);
+        if (to) location.assign(to.url);
+      });
+    },
+  };
+}
 
 /** pawtrace's pages; everything else falls through to the core's viewers. */
 function usePawtraceTab({ path, onOpen }: TabViewArgs) {
@@ -126,6 +160,7 @@ export function App() {
     <Workbench
       labels={{ untitled: "pawtrace", pick: "Pick a page or a file from the sidebar.", loading: "Loading the project…" }}
       useTabView={usePawtraceTab}
+      useFolder={useProjectFolder}
       useExtension={usePawtrace}
     />
   );

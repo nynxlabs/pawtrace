@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { configurePlatform, configureStorage, setButtons, setHost, startShell, startTheme, type DesktopBridge } from "densk-core";
+import { STORAGE_PREFIX } from "./api";
 import { App, pawtraceHost } from "./App";
 import "densk-core/styles.css";
 import "./pawtrace.css";
@@ -14,7 +15,8 @@ declare global {
 
 // pawtrace serve speaks densk-core's file API; pawtrace's own pages sit in the tree beside the files.
 setHost(pawtraceHost());
-configureStorage({ prefix: "pawtrace" });
+// Tabs, layout and preferences per project: a server with several serves each at /p/<slug>/.
+configureStorage({ prefix: STORAGE_PREFIX });
 // Public users click: a sidebar button and a markdown bottom bar with read/edit (densk-core buttons.ts).
 setButtons(true);
 configurePlatform({ desktop: window.pawtraceDesktop });
