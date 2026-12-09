@@ -27,6 +27,7 @@ CORE = (
     Module("runs", "core", "run records keyed by commit + config hash + seed", implemented=True, core=True),
     Module("gates", "core", "shared gate library; each panel's gates written as config", implemented=True, core=True),
     Module("overlays", "core", "digitized references drawn on the replication axes", implemented=True, core=True),
+    Module("replication-stages", "core", "paper-only → code → authors: each stage frozen (tagged) and scored on the same gates; a clean-room lock refuses paper-only writes from a context that has read the authors' code", implemented=True, core=True),
 )
 
 OPTIONAL = (

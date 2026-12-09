@@ -19,6 +19,7 @@ from . import __version__
 from . import checkpoint as ckpt
 from . import modules as mod
 from . import provenance as pv
+from . import replication as rp
 from . import rights as rts
 from .data import PanelData
 from .gates import CHECKS, OPS, GateConfigError
@@ -28,6 +29,7 @@ from .runs import WIRING_VERDICT, RunStore, config_hash, git_state, last_report,
 from .spec import Paper
 
 STAGES = ("intake", "foundations", "gaps", "build", "run", "check", "audit")
+EXTRA_PLAYBOOKS = ("replication",)   # the replication stages (paper-only → code → authors), across the workflow
 
 
 class CliError(RuntimeError):
@@ -149,14 +151,24 @@ def _paper_skeleton(d: Path, paper: str) -> list[str]:
     src = resources.files("pawtrace") / "templates" / "panel.yaml"
     (d / "panels" / "example.yaml").write_text(src.read_text())
     created.append(str(d / "panels" / "example.yaml"))
+    created.append(str(_start_stage(d, paper)))
     return created
+
+
+def _start_stage(d: Path, paper: str) -> Path:
+    """A new paper starts in the paper-only replication stage (``stages/current.yaml``)."""
+    path = d / rp.STAGES_DIR / rp.CURRENT
+    rp._write(path, rp.HEADER.format(what=f"replication stage of {paper} on this branch", cmd="stage start / stage open"),
+              {"paper": paper, "stage": "paper-only", "base": None, "opened_at": rp.now(), "history": []})
+    return path
 
 
 def cmd_add_paper(args: argparse.Namespace) -> int:
     proj = _project(args)
     created = _paper_skeleton(proj.paper_dir(args.paper), args.paper)
     _emit(args, {"created": created}, "created:\n" + "\n".join(f"  {c}" for c in created)
-          + f"\nnext: fill spec.yaml (`pawtrace playbook intake`), then `pawtrace lint {args.paper}`")
+          + f"\nnext: fill spec.yaml (`pawtrace playbook intake`), then `pawtrace lint {args.paper}`"
+          + "\nit starts in the paper-only stage: nobody who has seen the authors' code works on it (`pawtrace playbook replication`)")
     return 0
 
 
@@ -212,6 +224,10 @@ def cmd_lint(args: argparse.Namespace) -> int:
                 problems += Panel.load(proj, pid).lint()
             except (PanelError, ProjectError, yaml.YAMLError) as exc:
                 problems.append({"level": "error", "panel": pid, "message": str(exc)})
+        problems += rp.frozen_problems(proj, p)
+    if any(rp.is_staged(proj, p) for p in papers) and git_top(proj.root) is not None and not rp.hook_installed(proj):
+        problems.append({"level": "warn", "project": proj.name,
+                         "message": "staged papers, but the pre-commit guard isn't installed: `pawtrace guard --install`"})
     state = proj.modules()
     if state.get("author-questions"):
         from . import questions as qs
@@ -402,6 +418,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                 + f"\n`pawtrace review {panel.paper}` lists them with the command that opens each over its figure. "
                 "A wiring check can still run: list its config under run.wiring_only (its verdict is recorded as not meaningful)."
             )
+    rp.assert_paper_only_clean(proj, panel.paper, "record runs")
+    stage = rp.run_stage(proj, panel.paper)
     out = []
     worst = 0
     for seed in seeds:
@@ -415,7 +433,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 data, config = panel.run(args.config, seed, overrides)
                 rec = store.record_run(panel.id, data, seed=seed, config_name=name, config=config, git=git,
                                        elapsed_s=time.time() - t0, extraction=extraction, wiring_only=wiring,
-                                       checkpoints=scope.provenance())
+                                       checkpoints=scope.provenance(), stage=stage)
                 if not args.keep_checkpoints:   # the run is recorded: its checkpoints have done their job
                     shutil.rmtree(ck_root, ignore_errors=True)
         except ckpt.CheckpointError as exc:
@@ -482,11 +500,13 @@ def cmd_import(args: argparse.Namespace) -> int:
     proj = _project(args)
     panel = Panel.load(proj, args.panel)
     store = RunStore(proj.runs_dir)
+    rp.assert_paper_only_clean(proj, panel.paper, "record runs")
+    stage = rp.run_stage(proj, panel.paper)
     out = []
     worst = 0
     for f in args.files:
         data, info = panel.import_artifact(f)
-        rec = store.record_import(panel.id, data, source=Path(f).resolve(), info=info)
+        rec = store.record_import(panel.id, data, source=Path(f).resolve(), info=info, stage=stage)
         row: dict[str, Any] = {"run": rec["id"], "from": str(f), "seed": rec.get("seed")}
         if not args.no_check:
             rep = panel.check(data)
@@ -518,6 +538,8 @@ def cmd_check(args: argparse.Namespace) -> int:
         if not recs:
             raise CliError(f"no runs for {panel.id} — `pawtrace run` or `pawtrace import` first")
         targets += [(r["id"], PanelData.from_json(r["data"]), r) for r in recs]
+        if not args.no_save:
+            rp.assert_paper_only_clean(proj, panel.paper, "record checks")
     out = []
     worst = 0
     for rid, data, rec in targets:
@@ -812,13 +834,115 @@ def cmd_playbook(args: argparse.Namespace) -> int:
     base = resources.files("pawtrace") / "playbooks"
     if not args.stage:
         rows = [{"stage": s, "file": f"{s}.md"} for s in STAGES]
-        _emit(args, {"stages": rows}, "stages: " + " → ".join(STAGES) + "\n`pawtrace playbook <stage>` prints one")
+        also = [{"playbook": s, "file": f"{s}.md"} for s in EXTRA_PLAYBOOKS]
+        _emit(args, {"stages": rows, "also": also}, "stages: " + " → ".join(STAGES) + "\nalso: " + ", ".join(EXTRA_PLAYBOOKS)
+              + " (paper-only → code → authors)\n`pawtrace playbook <name>` prints one")
         return 0
-    if args.stage not in STAGES:
-        raise CliError(f"unknown stage {args.stage!r} (stages: {', '.join(STAGES)})")
+    if args.stage not in STAGES + EXTRA_PLAYBOOKS:
+        raise CliError(f"unknown stage {args.stage!r} (stages: {', '.join(STAGES)}; also: {', '.join(EXTRA_PLAYBOOKS)})")
     text = (base / f"{args.stage}.md").read_text()
     _emit(args, {"stage": args.stage, "markdown": text}, text)
     return 0
+
+
+def _stage_papers(proj: Project, paper: str | None) -> list[str]:
+    if paper:
+        if paper not in proj.papers():
+            raise CliError(f"no paper {paper!r} (have: {', '.join(proj.papers()) or 'none'})")
+        return [paper]
+    return proj.papers()
+
+
+def cmd_stage(args: argparse.Namespace) -> int:
+    proj = _project(args)
+    try:
+        if args.action == "status":
+            rows = [rp.status(proj, p) for p in _stage_papers(proj, args.paper)]
+            lines = []
+            for r in rows:
+                cur = r["current"]
+                head = f"{r['paper']}: " + (f"{cur['stage']}" + (f" on {cur['base']}" if cur.get("base") else "") if cur else "not staged")
+                if r["paper_only_locked"]:
+                    head += "  LOCKED (this context has read the authors' code)"
+                lines.append(head)
+                for s in r["snapshots"]:
+                    sc = s.get("score") or {}
+                    lines.append(f"  {s['id']:<28} {sc.get('gates_passed', '?')}/{sc.get('gates_required', '?')} gates  "
+                                 f"{str(s.get('commit') or '')[:12]}  {s.get('tag') or ''}{'' if s['here'] else '  (other branch)'}")
+                for e in r["exposed_here"]:
+                    lines.append(f"  exposed: {e}")
+            _emit(args, {"papers": rows}, "\n".join(lines) or "no papers")
+            return 1 if any(r["paper_only_locked"] for r in rows) else 0
+        if not args.paper:
+            raise CliError(f"stage {args.action} needs a paper")
+        if args.action == "start":
+            path, cur = rp.start(proj, args.paper, args.stage or "paper-only", reason=args.reason)
+            _emit(args, {"wrote": str(path), "current": cur}, f"wrote {path}: {args.paper} is in {cur['stage']} (commit it)")
+        elif args.action == "open":
+            if not args.stage:
+                raise CliError("stage open needs the stage: pawtrace stage open <paper> --stage code")
+            path, cur = rp.open_stage(proj, args.paper, args.stage, base=args.base, reason=args.reason)
+            _emit(args, {"wrote": str(path), "current": cur},
+                  f"wrote {path}: {args.paper} is in {cur['stage']}, building on {cur['base']} (commit it)")
+        elif args.action == "freeze":
+            if not args.name:
+                raise CliError("stage freeze needs --name (e.g. first-pass, best-effort, final)")
+            path, rec = rp.freeze(proj, args.paper, args.name, stage=args.stage, note=args.note, commit=not args.no_commit)
+            sc = rec["score"]
+            _emit(args, {"wrote": str(path), "snapshot": rec},
+                  f"froze {args.paper} {rec['stage']}/{rec['name']} at {rec['commit'][:12]}: {sc['gates_passed']}/{sc['gates_required']} gates, "
+                  f"{sc['panels_passed']}/{sc['panels']} panels pass"
+                  + ("" if args.no_commit else f"; committed and tagged {rec['tag']}"))
+        elif args.action == "report":
+            rep = rp.report(proj, args.paper)
+            text = rp.render_report(rep)
+            if args.write:
+                out = proj.paper_dir(args.paper) / "STAGES.md"
+                out.write_text(text)
+                rep["wrote"] = str(out)
+            _emit(args, rep, text)
+    except rp.StageError as exc:
+        raise CliError(str(exc)) from exc
+    return 0
+
+
+def cmd_code(args: argparse.Namespace) -> int:
+    proj = _project(args)
+    if args.paper not in proj.papers():
+        raise CliError(f"no paper {args.paper!r}")
+    try:
+        if args.action == "open":
+            res = rp.code_open(proj, args.paper, url=args.url, ref=args.ref, dest=args.dest)
+            _emit(args, res, f"{res['url']} @ {res['commit'][:12]} -> {res['path']}\n"
+                  f"exposure recorded for {args.paper} (commit {rp.STAGES_DIR}/{rp.EXPOSURES} with your code-stage work)")
+        else:
+            if not args.source:
+                raise CliError("code declare needs --source (the URL or what was read)")
+            e = rp.record_exposure(proj, args.paper, source=args.source, commit=args.ref, how="declared", note=args.note)
+            _emit(args, {"paper": args.paper, "exposure": e},
+                  f"exposure recorded for {args.paper}: {args.source} (commit {rp.STAGES_DIR}/{rp.EXPOSURES})")
+    except rp.StageError as exc:
+        raise CliError(str(exc)) from exc
+    return 0
+
+
+def cmd_guard(args: argparse.Namespace) -> int:
+    proj = _project(args)
+    try:
+        if args.install:
+            path = rp.install_hook(proj, sys.executable)
+            _emit(args, {"installed": str(path)}, f"installed {path}")
+            return 0
+        problems = rp.guard_staged(proj) if args.staged else [
+            f"{p}: {r}" for p in proj.papers() for r in rp.lock_reasons(proj, p)]
+    except rp.StageError as exc:
+        raise CliError(str(exc)) from exc
+    text = "\n".join(f"pawtrace guard: {m}" for m in problems)
+    if problems and not args.json:
+        print(text, file=sys.stderr)
+    elif args.json:
+        _emit(args, {"problems": problems}, "")
+    return 1 if problems else 0
 
 
 def cmd_gates(args: argparse.Namespace) -> int:
@@ -1004,6 +1128,33 @@ def build_parser() -> argparse.ArgumentParser:
             s.add_argument("--force", action="store_true", help="release someone else's live claim")
         s.set_defaults(fn=cmd_claim)
 
+    s = sub.add_parser("stage", parents=[common], help="replication stages (paper-only → code → authors): start, open, freeze a snapshot, report scores side by side")
+    s.add_argument("action", choices=["status", "start", "open", "freeze", "report"])
+    s.add_argument("paper", nargs="?", help="paper id (status: default every paper)")
+    s.add_argument("--stage", choices=list(rp.STAGE_ORDER), help="start/open: the stage; freeze: the stage you expect (paper-only also starts an unstaged paper)")
+    s.add_argument("--name", help="freeze: the snapshot's name, e.g. first-pass, best-effort, final")
+    s.add_argument("--base", help="open: the snapshot to build on, <stage>/<name> (default: the newest of the current stage)")
+    s.add_argument("--reason", help="start/open: why a stage is deferred or skipped")
+    s.add_argument("--note", help="freeze: a line kept in the snapshot (e.g. which code commit the panels ran)")
+    s.add_argument("--no-commit", action="store_true", help="freeze: write the record but don't commit or tag it")
+    s.add_argument("--write", action="store_true", help="report: also write papers/<paper>/STAGES.md")
+    s.set_defaults(fn=cmd_stage)
+
+    s = sub.add_parser("code", parents=[common], help="the authors' code: open it (fetch + record exposure; refused in a paper-only stage) or declare it was read")
+    s.add_argument("action", choices=["open", "declare"])
+    s.add_argument("paper")
+    s.add_argument("--url", help="open: the repo (default policy.authors_code.url)")
+    s.add_argument("--ref", help="open: commit/tag to check out; declare: the commit that was read")
+    s.add_argument("--dest", help="open: where to put it (default $PAWTRACE_CODE_DIR or ~/.cache/pawtrace/code/<paper>/<repo>)")
+    s.add_argument("--source", help="declare: the URL or what was read")
+    s.add_argument("--note", help="declare: how it happened")
+    s.set_defaults(fn=cmd_code)
+
+    s = sub.add_parser("guard", parents=[common], help="the clean-room lock: exit 1 if this context may not write a paper-only stage (--staged: for a pre-commit hook; --install: add that hook)")
+    s.add_argument("--staged", action="store_true", help="check the staged change (frozen snapshots, append-only exposures, the lock)")
+    s.add_argument("--install", action="store_true", help="install the pre-commit hook in this repo")
+    s.set_defaults(fn=cmd_guard)
+
     s = sub.add_parser("questions", parents=[common], help="author-questions module: send-ready author questions from the ledger, grouped by paper")
     s.add_argument("paper", nargs="?", help="default: every paper")
     g = s.add_mutually_exclusive_group()
@@ -1066,7 +1217,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.fn(args) or 0)
-    except (CliError, ProjectError, PanelError, GateConfigError, mod.ModuleError, FileNotFoundError, yaml.YAMLError) as exc:
+    except (CliError, ProjectError, PanelError, GateConfigError, mod.ModuleError, rp.StageError, FileNotFoundError, yaml.YAMLError) as exc:
         if getattr(args, "json", False):
             print(json.dumps({"error": str(exc), "type": type(exc).__name__}))
         else:

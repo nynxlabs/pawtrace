@@ -20,7 +20,7 @@ from pawtrace.project import CONFIG_NAME, Project, ProjectError
 def test_minimal_profile_turns_on_only_core():
     state = mod.resolve("minimal")
     core = {m.name for m in mod.MODULES.values() if m.core}
-    assert core == {"spec", "panels", "runs", "gates", "overlays"}
+    assert core == {"spec", "panels", "runs", "gates", "overlays", "replication-stages"}
     assert {name for name, on in state.items() if on} == core
 
 

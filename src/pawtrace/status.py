@@ -47,12 +47,29 @@ def collect(project: Project) -> dict[str, Any]:
             }
         )
 
+    from . import replication as rp  # noqa: PLC0415
+
+    stages = []
+    for p in project.papers():
+        try:
+            cur = rp.current(project, p)
+        except rp.StageError:
+            cur = None
+        if cur is None:
+            continue
+        snaps = rp.snapshots(project, p)
+        stages.append({
+            "paper": p, "stage": cur["stage"], "base": cur.get("base"),
+            "snapshots": [{"id": rp.snap_id(s), "score": s.get("score")} for s in snaps],
+        })
+
     return {
         "project": project.name,
         "profile": project.profile,
         "modules_on": [name for name, on in modules.items() if on],
         "papers": papers,
         "panels": panels,
+        "stages": stages,
     }
 
 
@@ -99,6 +116,17 @@ def render(project: Project) -> str:
     else:
         lines.append("_No papers._")
     lines.append("")
+
+    if data["stages"]:
+        lines += ["## Replication stages", "", "| paper | stage now | frozen snapshots (required gates passed) |", "|---|---|---|"]
+        for st in data["stages"]:
+            snaps = " → ".join(
+                f"{s['id']} {s['score']['gates_passed']}/{s['score']['gates_required']}" if s.get("score") else s["id"]
+                for s in st["snapshots"]
+            )
+            now_ = st["stage"] + (f" (on {st['base']})" if st.get("base") else "")
+            lines.append(f"| {_cell(st['paper'])} | {_cell(now_)} | {_cell(snaps)} |")
+        lines += ["", "`pawtrace stage report <paper>` has every branch's snapshots and what each stage changed.", ""]
 
     lines += ["## Panels", ""]
     if data["panels"]:

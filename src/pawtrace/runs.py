@@ -6,11 +6,15 @@ say what produced it::
     {"id", "panel", "source": "run" | "import", "seed", "config_name", "config",
      "config_hash", "git": {"commit", "dirty", "diff_sha256"}, "created_at",
      "imported_from"?, "extraction"?, "wiring_only"?, "verdict"?, "checkpoints"?, "resumed"?,
-     "data": PanelData JSON,
+     "stage"?, "stage_base"?, "data": PanelData JSON,
      "checks": [{"at", "gates_hash", "report"}]}
 
 ``wiring_only`` marks a run of a config listed in the panel's ``run.wiring_only``: it checks the
 plumbing, and its gate verdict means nothing (status, seed-stats and final runs skip it).
+
+``stage`` / ``stage_base`` say which replication stage the paper was in on this branch when the
+run was recorded (paper-only, code, authors; :mod:`pawtrace.replication`); absent for a paper
+that isn't staged.
 
 Run ids are ``<commit12>-<confighash8>-s<seed>`` (``w`` after the seed for a wiring check, so
 it never shares a record with a real run of the same config; ``+d<diff8>`` when the tree was
@@ -182,6 +186,7 @@ class RunStore:
         extraction: str | None = None,
         wiring_only: bool = False,
         checkpoints: dict[str, Any] | None = None,
+        stage: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         ch = config_hash(config)
         rec = {
@@ -206,6 +211,8 @@ class RunStore:
         if wiring_only:  # run.wiring_only: a wiring check; its gate verdict means nothing
             rec["wiring_only"] = True
             rec["verdict"] = WIRING_VERDICT
+        if stage:  # the replication stage the paper was in on this branch (replication.py)
+            rec.update(stage)
         prev = self.path(panel_id, rec["id"])
         if prev.exists():  # same commit + config + seed: keep the check history, count the rerun
             old = json.loads(prev.read_text())
@@ -215,7 +222,8 @@ class RunStore:
         self.save(rec)
         return rec
 
-    def record_import(self, panel_id: str, data: PanelData, *, source: Path, info: dict[str, Any]) -> dict[str, Any]:
+    def record_import(self, panel_id: str, data: PanelData, *, source: Path, info: dict[str, Any],
+                      stage: dict[str, Any] | None = None) -> dict[str, Any]:
         sha = hashlib.sha256(Path(source).read_bytes()).hexdigest()
         rid = f"imp-{sha[:12]}"
         existing = self.path(panel_id, rid)
@@ -237,6 +245,8 @@ class RunStore:
             "data": data.to_json(),
             "checks": [],
         }
+        if stage:
+            rec.update(stage)
         self.save(rec)
         return rec
 
