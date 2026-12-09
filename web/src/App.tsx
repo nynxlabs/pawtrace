@@ -9,8 +9,9 @@
 //   pawtrace:digitize?<prefill>       the digitize form, prefilled (mode, panel, reference, image)
 //   pawtrace:digitize/<session>       a digitize session
 //   pawtrace:settings                 this machine's settings (the user config, ui.yaml)
-//   pawtrace:project/<slug>           another project on the same server: a sidebar folder that
-//                                     switches this window to it (never opened as a tab)
+//   pawtrace:@<slug>/<page>           a page of one project in a workspace (overview, reviews, paper/…,
+//                                     panel/…, digitize?…); without @<slug>, the server's first project's.
+//                                     pawtrace:figures shows every project's (each under its name)
 //
 // Everything else is a file in the tree and opens in the core's viewers and editors: review forms
 // are markdown, so marking one is editing it (saved with the core's conflict check).
@@ -19,89 +20,90 @@ import {
   createHttpHost,
   setTabTitles,
   Workbench,
-  type FolderGate,
   type Host,
   type TabViewArgs,
   type TreeNode,
   type WorkbenchContext,
 } from "densk-core";
 import { useEffect, useRef } from "react";
-import { BASE, currentCheckoutId, get, meta, type ProjectRef } from "./api";
-import { PawtracePage, pageTitle } from "./pages";
+import { currentCheckoutId, get, isWorkspace, meta, projectBase } from "./api";
+import { PawtracePage, pagePath, pageTitle } from "./pages";
 
 export const SCHEME = "pawtrace:";
 
-/** The HTTP host, with pawtrace's pages placed in the tree: the "pawtrace" folder holds pawtrace's
- * own pages (Settings) and docs (README, docs/, playbooks/, as the server lists them; the server's
- * settings.yaml stays out of the tree and opens from the Settings page), and the project's folder
- * starts with the project's pages (Overview, Reviews, Figures) with each paper's page first inside
- * that paper's folder. A paper whose folder isn't in the tree (another checkout, no tree: map) gets
- * its page at the end of the project's folder. */
+/** The HTTP host, with pawtrace's pages placed in the tree.
+ *
+ * One project: the "pawtrace" folder holds pawtrace's own pages (Settings) and docs (README, docs/,
+ * playbooks/, as the server lists them; the server's settings.yaml stays out of the tree and opens
+ * from the Settings page), and the project's folder starts with the project's pages (Overview,
+ * Reviews, Figures) with each paper's page first inside that paper's folder. A paper whose folder
+ * isn't in the tree (another checkout, no tree: map) gets its page at the end of the project's folder.
+ *
+ * A workspace (several projects, or notes-only folders, side by side): every top folder in the
+ * server's order, all open. Each project's folder starts with its own Overview and Reviews
+ * (`pawtrace:@<slug>/…` pages) and its papers' pages; the "pawtrace" folder holds Settings and one
+ * Figures page with every project's queue and digitize form. */
 export function pawtraceHost(): Host {
-  const http = createHttpHost(BASE);
+  const http = createHttpHost();
   type Paper = { id: string; folder: string | null };
-  const papers = async (): Promise<Paper[]> => {
+  const papersOf = async (slug: string): Promise<Paper[]> => {
     try {
-      const m = await meta();
-      return (await get<{ papers: Paper[] }>(`/api/home?co=${encodeURIComponent(currentCheckoutId(m))}`)).papers;
+      const m = await meta(slug);
+      return (await get<{ papers: Paper[] }>(`${projectBase(slug)}/api/home?co=${encodeURIComponent(currentCheckoutId(m))}`)).papers;
     } catch {
       return []; // the server isn't reachable yet: the pages still open and say so
     }
   };
-  const own: TreeNode = { name: "pawtrace", path: `${SCHEME}pages`, dir: [{ name: "Settings", path: `${SCHEME}settings` }] };
-  const projectPages: TreeNode[] = [
-    { name: "Overview", path: `${SCHEME}overview` },
-    { name: "Reviews and intakes", path: `${SCHEME}reviews` },
-    { name: "Figures and digitize", path: `${SCHEME}figures` },
+  const settingsPage: TreeNode = { name: "Settings", path: `${SCHEME}settings` };
+  const figuresPage: TreeNode = { name: "Figures and digitize", path: `${SCHEME}figures` };
+  const projectPages = (slug: string, figures: boolean): TreeNode[] => [
+    { name: "Overview", path: pagePath(slug, "overview") },
+    { name: "Reviews and intakes", path: pagePath(slug, "reviews") },
+    ...(figures ? [{ name: "Figures and digitize", path: pagePath(slug, "figures") }] : []),
   ];
-  const paperPage = (p: Paper): TreeNode => ({ name: "Paper page", path: `${SCHEME}paper/${p.id}` });
   /** `node` with each paper's page put first in its folder; `placed` collects the papers placed. */
-  const place = (node: TreeNode, byFolder: Map<string, Paper>, placed: Set<string>): TreeNode => {
+  const place = (slug: string, node: TreeNode, byFolder: Map<string, Paper>, placed: Set<string>): TreeNode => {
     if (!node.dir) return node;
     const hit = byFolder.get(node.path);
-    const dir = node.dir.map((n) => place(n, byFolder, placed));
+    const dir = node.dir.map((n) => place(slug, n, byFolder, placed));
     if (hit) placed.add(hit.id);
-    return { ...node, dir: hit ? [paperPage(hit), ...dir] : dir };
+    return { ...node, dir: hit ? [{ name: "Paper page", path: pagePath(slug, `paper/${hit.id}`) }, ...dir] : dir };
   };
-  const projects = async (): Promise<ProjectRef[]> => {
-    try {
-      return (await meta()).projects ?? [];
-    } catch {
-      return [];
+  /** A project's folder, open: its pages, its files with each paper's page placed, then the papers not placed. */
+  const projectFolder = (slug: string, node: TreeNode | undefined, papers: Paper[], figures: boolean): TreeNode => {
+    const byFolder = new Map(papers.filter((p) => p.folder).map((p) => [p.folder!, p]));
+    const placed = new Set<string>();
+    const dir = (node?.dir ?? []).map((n) => place(slug, n, byFolder, placed));
+    const loose = papers.filter((p) => !placed.has(p.id)).map((p) => ({ name: p.id, path: pagePath(slug, `paper/${p.id}`) }));
+    return { name: node?.name ?? "project", path: node?.path ?? `${SCHEME}project`, open: true, dir: [...projectPages(slug, figures), ...dir, ...loose] };
+  };
+  const notSettings = (n: TreeNode) => n.path !== "pawtrace/settings.yaml";
+  const build = async (): Promise<TreeNode[]> => {
+    const root = await meta().catch(() => null);
+    if (!root || !isWorkspace(root)) {
+      const [ps, served] = await Promise.all([papersOf(""), http.tree()]);
+      const docs = (served.find((n) => n.path === "pawtrace")?.dir ?? []).filter(notSettings);
+      const mine: TreeNode = { name: "pawtrace", path: `${SCHEME}pages`, open: true, dir: [settingsPage, ...docs] };
+      const [project, ...others] = served.filter((n) => n.path !== "pawtrace");
+      return [mine, projectFolder("", project, ps, true), ...others];
     }
+    const projects = (root.entries ?? []).filter((e) => e.kind === "project" && e.slug);
+    const [served, ...papers] = await Promise.all([http.tree(), ...projects.map((e) => papersOf(e.slug!))]);
+    const nodes = (served as TreeNode[]).map((n): TreeNode => {
+      if (n.path === "pawtrace") return { ...n, open: true, dir: [settingsPage, figuresPage, ...(n.dir ?? []).filter(notSettings)] };
+      const i = projects.findIndex((e) => e.tree === n.path);
+      return i >= 0 ? projectFolder(projects[i]!.slug!, n, papers[i] as Paper[], false) : { ...n, open: true };
+    });
+    if (!nodes.some((n) => n.path === "pawtrace")) nodes.unshift({ name: "pawtrace", path: `${SCHEME}pages`, open: true, dir: [settingsPage, figuresPage] });
+    return nodes;
   };
-  const flat = (nodes: TreeNode[]): string[] => nodes.flatMap((n) => (n.dir ? flat(n.dir) : [n.path]));
-  const pagePaths = async () => [
-    ...flat([own]),
-    ...flat(projectPages),
-    ...(await papers()).map((p) => `${SCHEME}paper/${p.id}`),
-  ];
+  const pagesIn = (nodes: TreeNode[]): string[] => nodes.flatMap((n) => (n.dir ? pagesIn(n.dir) : n.path.startsWith(SCHEME) ? [n.path] : []));
   return {
     ...http,
-    tree: async () => {
-      const [ps, served] = await Promise.all([papers(), http.tree()]);
-      const byFolder = new Map(ps.filter((p) => p.folder).map((p) => [p.folder!, p]));
-      const placed = new Set<string>();
-      const docs = (served.find((n) => n.path === "pawtrace")?.dir ?? []).filter((n) => n.path !== "pawtrace/settings.yaml");
-      const mine: TreeNode = { ...own, dir: [...(own.dir ?? []), ...docs] };
-      const rest = served.filter((n) => n.path !== "pawtrace").map((n) => place(n, byFolder, placed));
-      const loose = ps.filter((p) => !placed.has(p.id)).map((p) => ({ name: p.id, path: `${SCHEME}paper/${p.id}` }));
-      const [project, ...others] = rest;
-      // pawtrace's own folder and the project's folder start open.
-      const here: TreeNode = project
-        ? { ...project, open: true, dir: [...projectPages, ...(project.dir ?? []), ...loose] }
-        : { name: "project", path: `${SCHEME}project`, open: true, dir: [...projectPages, ...loose] };
-      const all = await projects();
-      if (all.length < 2) return [{ ...mine, open: true }, here, ...others];
-      // Several projects on this server: every project's folder at the top, in the server's order; the
-      // others are shut folders that switch this window to that project (useProjectFolder).
-      const slug = (await meta()).slug;
-      const rows = all.map((p) => (p.slug === slug ? here : { name: p.name, path: `${SCHEME}project/${p.slug}`, dir: [] }));
-      return [...rows, { ...mine, open: true }, ...others];
-    },
+    tree: build,
     find: async (query, signal) => {
       const q = query.toLowerCase().split(/\s+/).filter(Boolean);
-      const mine = (await pagePaths()).filter((p) => q.every((w) => p.toLowerCase().includes(w) || pageTitle(p).toLowerCase().includes(w)));
+      const mine = pagesIn(await build()).filter((p) => q.every((w) => p.toLowerCase().includes(w) || pageTitle(p).toLowerCase().includes(w)));
       const files = (await http.find?.(query, signal)) ?? [];
       return [...mine, ...files];
     },
@@ -109,22 +111,6 @@ export function pawtraceHost(): Host {
 }
 
 setTabTitles((path) => (path.startsWith(SCHEME) ? pageTitle(path) : undefined));
-
-/** Another project's folder in the sidebar: shut; a click loads that project in this window. */
-function useProjectFolder(node: TreeNode): FolderGate | null {
-  const prefix = `${SCHEME}project/`;
-  if (!node.path.startsWith(prefix)) return null;
-  const slug = node.path.slice(prefix.length);
-  return {
-    open: false,
-    onClosedClick: () => {
-      void meta().then((m) => {
-        const to = m.projects?.find((p) => p.slug === slug);
-        if (to) location.assign(to.url);
-      });
-    },
-  };
-}
 
 /** pawtrace's pages; everything else falls through to the core's viewers. */
 function usePawtraceTab({ path, onOpen }: TabViewArgs) {
@@ -160,7 +146,6 @@ export function App() {
     <Workbench
       labels={{ untitled: "pawtrace", pick: "Pick a page or a file from the sidebar.", loading: "Loading the project…" }}
       useTabView={usePawtraceTab}
-      useFolder={useProjectFolder}
       useExtension={usePawtrace}
     />
   );

@@ -1,8 +1,8 @@
 // pawtrace's pages, each a tab in the workbench (paths in App.tsx). They read pawtrace serve's JSON
 // views (docs/api.md) and open files in the core's viewers through `onOpen(treePath, true)`.
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ApiError, post, setCheckout, useApi, useCheckout, useMeta, type Meta } from "./api";
+import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { ApiError, isWorkspace, meta, ProjectCtx, setCheckout, useApi, useCheckout, useMeta, usePost, type Meta } from "./api";
 import { newTabButtonMode, setNewTabButtonMode, setSidebarButtonMode, sidebarButtonMode } from "densk-core";
 
 type OpenFile = (path: string, inNewTab?: boolean) => void;
@@ -12,9 +12,35 @@ type Rights = { license: string; access: string; ai_tools: string; redistribute:
 
 const SCHEME = "pawtrace:";
 
+/** A page path's project (`pawtrace:@<slug>/<page>`; "" = the server's first project), page route and query. */
+export function splitPage(path: string): { slug: string; route: string; query: string | undefined } {
+  let route = path.slice(SCHEME.length);
+  let slug = "";
+  if (route.startsWith("@")) {
+    const i = route.indexOf("/");
+    slug = decodeURIComponent(route.slice(1, i < 0 ? undefined : i));
+    route = i < 0 ? "" : route.slice(i + 1);
+  }
+  const [r, query] = route.split("?");
+  return { slug, route: r ?? "", query };
+}
+/** A page of one project (`slug` ""= the server's first project). */
+export const pagePath = (slug: string, page: string) => SCHEME + (slug ? `@${encodeURIComponent(slug)}/` : "") + page;
+/** Paths to pages of this page's project. */
+function usePagePath() {
+  const slug = useContext(ProjectCtx);
+  return (page: string) => pagePath(slug, page);
+}
+
 export function pageTitle(path: string): string {
-  const [route, query] = path.slice(SCHEME.length).split("?");
-  const [kind, ...rest] = (route ?? "").split("/");
+  const { slug } = splitPage(path);
+  const title = pageTitleOf(path);
+  return slug ? `${title} · ${slug}` : title;
+}
+
+function pageTitleOf(path: string): string {
+  const { route, query } = splitPage(path);
+  const [kind, ...rest] = route.split("/");
   if (kind === "overview") return "Overview";
   if (kind === "paper") return rest[0] ?? "Paper";
   if (kind === "panel") return rest.slice(1).join("/") || "Panel";
@@ -27,8 +53,8 @@ export function pageTitle(path: string): string {
 }
 
 export function PawtracePage({ path, onOpen }: { path: string; onOpen: OpenFile }) {
-  const [route, query] = path.slice(SCHEME.length).split("?");
-  const [kind, ...rest] = (route ?? "").split("/");
+  const { slug, route, query } = splitPage(path);
+  const [kind, ...rest] = route.split("/");
   const params = useMemo(() => new URLSearchParams(query ?? ""), [query]);
   let page: ReactNode;
   if (kind === "overview" || kind === "pages") page = <Overview onOpen={onOpen} />;
@@ -36,11 +62,37 @@ export function PawtracePage({ path, onOpen }: { path: string; onOpen: OpenFile 
   else if (kind === "panel" && rest.length >= 2) page = <PanelPage paper={rest[0]!} panel={rest.slice(1).join("/")} onOpen={onOpen} />;
   else if (kind === "settings") page = <Settings onOpen={onOpen} />;
   else if (kind === "reviews") page = <Reviews onOpen={onOpen} />;
-  else if (kind === "figures") page = <Figures onOpen={onOpen} prefill={null} />;
+  else if (kind === "figures") page = slug ? <Figures onOpen={onOpen} prefill={null} /> : <AllFigures onOpen={onOpen} />;
   else if (kind === "digitize" && rest[0]) return <DigitizeSession id={rest[0]} />;
   else if (kind === "digitize") page = <Figures onOpen={onOpen} prefill={params} />;
   else page = <p className="pt-muted">No pawtrace page at {path}.</p>;
-  return <div className="pt-page">{page}</div>;
+  return (
+    <ProjectCtx.Provider value={slug}>
+      <div className="pt-page">{page}</div>
+    </ProjectCtx.Provider>
+  );
+}
+
+/** The Figures page of the server's first project, or with several projects every project's, each
+ *  under its own heading (its queue, references, figure images and digitize form). */
+function AllFigures({ onOpen }: { onOpen: OpenFile }) {
+  const [root, setRoot] = useState<Meta | null>(null);
+  useEffect(() => {
+    void meta().then(setRoot, () => setRoot(null));
+  }, []);
+  const projects = (root?.entries ?? []).filter((e) => e.kind === "project" && e.slug);
+  if (!root || !isWorkspace(root) || projects.length < 2) return <Figures onOpen={onOpen} prefill={null} />;
+  return (
+    <>
+      {projects.map((p, i) => (
+        <ProjectCtx.Provider key={p.slug} value={p.slug!}>
+          <section className="pt-project">
+            <Figures onOpen={onOpen} prefill={null} title={p.name} intro={i === 0} />
+          </section>
+        </ProjectCtx.Provider>
+      ))}
+    </>
+  );
 }
 
 // -- shared bits ---------------------------------------------------------------------------------
@@ -54,7 +106,7 @@ function CheckoutPicker({ m }: { m: Meta | null }) {
   const { label } = useCheckout(m);
   if (!m || m.checkouts.length < 2) return null;
   return (
-    <select className="pt-select" value={label} onChange={(e) => setCheckout(e.target.value)} data-tip="Which checkout to read">
+    <select className="pt-select" value={label} onChange={(e) => setCheckout(m, e.target.value)} data-tip="Which checkout to read">
       {m.checkouts.map((c) => (
         <option key={c.id} value={c.label}>
           {c.label}
@@ -118,8 +170,9 @@ function FileLink({ file, onOpen, children }: { file: FileRef | undefined; onOpe
 }
 
 function PageLink({ to, onOpen, children }: { to: string; onOpen: OpenFile; children: ReactNode }) {
+  const page = usePagePath();
   return (
-    <a href="#" className="pt-link" onClick={(e) => (e.preventDefault(), onOpen(SCHEME + to, true))}>
+    <a href="#" className="pt-link" onClick={(e) => (e.preventDefault(), onOpen(page(to), true))}>
       {children}
     </a>
   );
@@ -144,6 +197,7 @@ type NoteRow = { root: number; rel: string; title: string; kind: string; counts:
 
 function Overview({ onOpen }: { onOpen: OpenFile }) {
   const { m, co } = useProject();
+  const page = usePagePath();
   const home = useApi<Home>(m ? `/api/home?co=${co}` : null);
   const notes = useApi<{ notes: NoteRow[] }>("/api/notes");
   const h = home.data;
@@ -180,7 +234,7 @@ function Overview({ onOpen }: { onOpen: OpenFile }) {
               </thead>
               <tbody>
                 {h.papers.map((p) => (
-                  <tr key={p.id} className="pt-click" onClick={() => onOpen(`${SCHEME}paper/${p.id}`, true)}>
+                  <tr key={p.id} className="pt-click" onClick={() => onOpen(page(`paper/${p.id}`), true)}>
                     <td>
                       <strong>{p.id}</strong>
                       <div className="pt-muted">
@@ -562,6 +616,7 @@ function Paper({ id, onOpen }: { id: string; onOpen: OpenFile }) {
 function PanelCard({ p, x, onOpen, co, reload }: { p: PaperView; x: PanelView; onOpen: OpenFile; co: string; reload: () => void }) {
   const [reveal, setReveal] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
+  const post = usePost();
   const rep = x.report;
   const draw = async () => {
     setBusy("Drawing…");
@@ -771,6 +826,7 @@ function CopyCommand({ command }: { command: string }) {
 function StartButton({ start, co, by, onOpen, label }: { start: StartBody; co: string; by: string | null; onOpen: OpenFile; label: string }) {
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const post = usePost();
   const go = async () => {
     setBusy(true);
     setMsg(null);
@@ -872,16 +928,17 @@ function ReviewWaiting({ review, co, by, onOpen }: { review: ReviewQueue; co: st
   );
 }
 
-function Figures({ onOpen, prefill }: { onOpen: OpenFile; prefill: URLSearchParams | null }) {
+function Figures({ onOpen, prefill, title, intro = true }: { onOpen: OpenFile; prefill: URLSearchParams | null; title?: string; intro?: boolean }) {
   const { m, co } = useProject();
+  const page = usePagePath();
   const res = useApi<FiguresView>(m ? `/api/figures?co=${co}` : null);
   const f = res.data;
   return (
     <>
       <Header
-        title={prefill ? "Digitize" : "Figures"}
+        title={prefill ? "Digitize" : (title ?? "Figures")}
         m={m}
-        sub="The references each panel checks against and how each was made, the figure images in the notes folders, and digitize. Nothing leaves this machine and no model is called."
+        sub={intro ? "The references each panel checks against and how each was made, the figure images in the notes folders, and digitize. Nothing leaves this machine and no model is called." : undefined}
       />
       <Problem error={res.error} />
       {f && (
@@ -951,7 +1008,7 @@ function Figures({ onOpen, prefill }: { onOpen: OpenFile; prefill: URLSearchPara
                                   const img = r.provenance?.image ? f.figures.find((x) => x.name === r.provenance!.image) : undefined;
                                   const q = new URLSearchParams({ mode: "review", panel: r.panel, reference: r.reference ?? "" });
                                   if (img?.file?.tree) q.set("image", img.file.tree);
-                                  onOpen(`${SCHEME}digitize?${q}`, true);
+                                  onOpen(page(`digitize?${q}`), true);
                                 }}
                               >
                                 Review…
@@ -994,6 +1051,7 @@ function Figures({ onOpen, prefill }: { onOpen: OpenFile; prefill: URLSearchPara
 }
 
 function DigitizeForm({ f, co, m, onOpen, prefill }: { f: FiguresView; co: string; m: Meta | null; onOpen: OpenFile; prefill: URLSearchParams | null }) {
+  const post = usePost();
   const panels = [...new Set(f.references.filter((r) => !r.error).map((r) => r.panel))];
   const initialImage = prefill?.get("image") ?? "";
   const [mode, setMode] = useState(prefill?.get("mode") === "review" ? "review" : "new");
@@ -1138,6 +1196,7 @@ const SETTING_LABEL: Record<string, string> = {
 
 function Settings({ onOpen }: { onOpen: OpenFile }) {
   const { data, error, reload } = useApi<SettingsView>("/api/settings");
+  const post = usePost();
   const [draft, setDraft] = useState<SettingsValues | null>(null);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);

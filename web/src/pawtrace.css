@@ -6,6 +6,7 @@
 .pt-page h2 { font-size: 1.12em; margin: 26px 0 10px; color: var(--strong); font-weight: 600; }
 .pt-page h3 { font-size: 1em; margin: 12px 0 6px; color: var(--strong); }
 .pt-header { margin-bottom: 8px; }
+.pt-project + .pt-project { margin-top: 40px; padding-top: 18px; border-top: 1px solid var(--border-strong); }
 .pt-sub { color: var(--muted); margin-top: 4px; }
 .pt-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .pt-gap { gap: 8px; margin-bottom: 8px; }
