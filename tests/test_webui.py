@@ -1204,3 +1204,25 @@ def test_serve_notes_go_to_their_project(env, tmp_path):
     args.project = [str(env.root), str(env.root)]
     with pytest.raises(nts.NotesError, match="given twice"):
         build_configs(args)
+
+
+def test_two_projects_settings_reach_both(env, tmp_path):
+    cfg_file = tmp_path / "cfg" / "pawtrace" / "ui.yaml"
+    root2 = make_project(tmp_path / "b", env.notes / "fig.png")
+    (root2 / "pawtrace.yaml").write_text("pawtrace: 1\nname: u\nprofile: minimal\n")
+    st1 = UiState(UiConfig(project=env.root, settings=cfg_file, state_dir=tmp_path / "st"))
+    st2 = UiState(UiConfig(project=root2, settings=cfg_file, state_dir=tmp_path / "st"), share_with=st1)
+    srv = UiServer([st1, st2])
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        got = _json(_req(srv, "GET", "/p/u/api/settings", token=srv.token))
+        values = {**got["values"], "by": "Me", "hide": ["*.pyc"], "branches": True, "notes": [str(env.notes)]}
+        out = _json(_req(srv, "POST", "/p/u/api/settings", token=srv.token, body={"values": values, "version": "new"}))
+        assert yaml.safe_load(cfg_file.read_text())["projects"] == {"u": {"notes": [str(env.notes)]}}
+        # machine-wide values apply to both projects at once; the notes are only u's
+        assert (st1.cfg.by, st2.cfg.by, st1.cfg.hide, st2.cfg.hide) == ("Me", "Me", ["*.pyc"], ["*.pyc"])
+        assert sorted(out["pending"]) == ["branches", "notes"]
+        assert _json(_req(srv, "GET", "/api/settings", token=srv.token))["pending"] == ["branches"]
+    finally:
+        srv.shutdown()
+        srv.server_close()

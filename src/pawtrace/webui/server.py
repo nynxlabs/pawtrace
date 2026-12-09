@@ -176,6 +176,7 @@ class UiState:
         self.slug = ""
         self.base = ""
         self.projects: list[dict[str, Any]] = []
+        self.peers: list[UiState] = [self]  # every project's state in the server, this one included
         self.popen = popen or subprocess.Popen
         bad = [o for o in cfg.frame_ancestors if not ORIGIN_RE.match(o)]
         if bad:
@@ -810,6 +811,7 @@ class UiServer(ThreadingHTTPServer):
                    for slug, st in self.states.items()]
         for slug, st in self.states.items():
             st.slug, st.base, st.projects = slug, "" if st is self.state else f"/p/{slug}", listing
+            st.peers = list(self.states.values())
         self.token = token or new_token()
         super().__init__(("127.0.0.1", port), _Handler)
 

@@ -165,7 +165,17 @@ def save(state: "UiState", body: Any) -> dict[str, Any]:
         Path(sp.root).mkdir(parents=True, exist_ok=True)
     before = _values(_read(state)[0], name)
     sp.write(sp.label, text, current if exists else None)
-    state.settings_saved = getattr(state, "settings_saved", set()) | {k for k in values if values[k] != before[k]}
+    changed = {k for k in values if values[k] != before[k]}
+    # the file is the whole server's: machine-wide values reach every project it serves; notes are this one's
+    for st in getattr(state, "peers", None) or [state]:
+        mine = changed if st is state else changed - {"notes"}
+        st.settings_saved = getattr(st, "settings_saved", set()) | mine
+        _apply(st, _project(data, st.project_name), values)
+    return view(state)
+
+
+def _apply(state: "UiState", per: dict[str, Any], values: dict[str, Any]) -> None:
+    """Put the saved values that need no restart into one project's running config."""
     for k in ("edit_cmd", "by"):  # a per-project value in the file still wins over the machine-wide one
         setattr(state.cfg, k, per.get(k) if isinstance(per.get(k), str) and per.get(k) else values[k] or None)
     hide = [str(x) for x in per["hide"]] if isinstance(per.get("hide"), list) else values["hide"]
@@ -174,4 +184,3 @@ def save(state: "UiState", body: Any) -> dict[str, Any]:
         hub = getattr(state, "hub", None)
         if hub is not None:
             hub.publish("change", {"paths": [], "tree": True})  # open apps refetch the tree
-    return view(state)
