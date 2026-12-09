@@ -1089,3 +1089,118 @@ def test_compare_step_writes_panels_only_where_the_server_may(env, tmp_path):
     assert st.panel_writable(in_notes) and not st.panel_writable(panel)  # checkouts: only with write_checkout
     assert UiState(UiConfig(project=env.root, notes=[str(env.notes)], write_checkout=True, state_dir=tmp_path / "s2")).panel_writable(panel)
     assert not UiState(UiConfig(project=env.root, notes=[str(env.notes)], read_only=True, state_dir=tmp_path / "s3")).panel_writable(in_notes)
+
+
+# ---------------------------------------------------------------------------
+# Several projects in one server (/p/<slug>/)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def two(env, tmp_path):
+    """A server over the env project (``t``, first) and a second one (``u``, paper ``other``) with
+    its own notes folder; torn down on exit."""
+    notes2 = tmp_path / "b" / "notes"
+    notes2.mkdir(parents=True)
+    write_png(notes2 / "fig2.png", 3, 2)
+    root2 = make_project(tmp_path / "b", notes2 / "fig2.png")
+    (root2 / "pawtrace.yaml").write_text("pawtrace: 1\nname: u\nprofile: minimal\n")
+    (root2 / "papers" / "demo").rename(root2 / "papers" / "other")
+    st1 = UiState(UiConfig(project=env.root, notes=[str(env.notes)], state_dir=tmp_path / "state"))
+    st2 = UiState(UiConfig(project=root2, notes=[str(notes2)], state_dir=tmp_path / "state"), share_with=st1)
+    srv = UiServer([st1, st2], port=0)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield SimpleNamespace(srv=srv, st1=st1, st2=st2, root2=root2, notes2=notes2)
+    srv.shutdown()
+    srv.server_close()
+
+
+def test_two_projects_each_under_its_prefix(two):
+    srv = two.srv
+    m1 = _json(_req(srv, "GET", "/api/meta", token=srv.token))
+    m2 = _json(_req(srv, "GET", "/p/u/api/meta", token=srv.token))
+    assert (m1["project"], m1["slug"], m1["base"]) == ("t", "t", "")
+    assert (m2["project"], m2["slug"], m2["base"]) == ("u", "u", "/p/u")
+    assert m1["projects"] == m2["projects"] == [{"name": "t", "slug": "t", "url": "/"}, {"name": "u", "slug": "u", "url": "/p/u/"}]
+    # the first project is also reachable under its prefix
+    assert _json(_req(srv, "GET", "/p/t/api/meta", token=srv.token))["project"] == "t"
+    # each project's own views: papers, notes, figures
+    assert [p["id"] for p in _json(_req(srv, "GET", "/api/home?co=0", token=srv.token))["papers"]] == ["demo"]
+    assert [p["id"] for p in _json(_req(srv, "GET", "/p/u/api/home?co=0", token=srv.token))["papers"]] == ["other"]
+    f2 = _json(_req(srv, "GET", "/p/u/api/figures?co=0", token=srv.token))
+    assert [f["rel"] for f in f2["figures"]] == ["fig2.png"]
+    assert {r["panel"].split("/")[0] for r in f2["references"]} == {"other"}
+    assert _json(_req(srv, "GET", "/p/u/api/review?co=0", token=srv.token))
+    # file keys are shared, so the image URL a prefixed view hands out loads without the prefix
+    st, h, _ = _req(srv, "GET", f2["figures"][0]["url"], token=srv.token)
+    assert (st, h["content-type"]) == (200, "image/png")
+    # the tree is the project's own
+    assert _json(_req(srv, "GET", "/p/u/api/tree", token=srv.token))[-1]["name"] == "u"
+
+
+def test_two_projects_guards_and_unknown(two):
+    srv = two.srv
+    assert _req(srv, "GET", "/p/u/api/meta")[0] == 403
+    assert _req(srv, "GET", "/p/u/api/meta", token=srv.token, host="evil.example")[0] == 403
+    assert _req(srv, "GET", "/p/nope/api/meta")[0] == 403  # no token: nothing said about which projects exist
+    assert _req(srv, "GET", "/p/nope/api/meta", token=srv.token)[0] == 404
+    assert _req(srv, "POST", "/p/nope/api/overlay", token=srv.token, body={})[0] == 404
+    status, h, _ = _req(srv, "GET", "/p/nope/")
+    assert (status, h["location"]) == (303, "/")
+    assert _req(srv, "GET", "/p/nope/", host="evil.example")[0] == 403
+
+
+def test_two_projects_pages_and_token_redirects(two):
+    srv = two.srv
+    status, h, body = _req(srv, "GET", "/p/u/")
+    assert status == 200 and b"<" in body and "content-security-policy" in h
+    status, h, _ = _req(srv, "GET", f"/p/u/?t={srv.token}")
+    assert (status, h["location"]) == (303, "/p/u/") and "HttpOnly" in h["set-cookie"]
+    # the first project's pages have one address, /
+    status, h, _ = _req(srv, "GET", f"/p/t/?t={srv.token}")
+    assert (status, h["location"]) == (303, "/")
+    status, h, _ = _req(srv, "GET", "/p/t/some/page?x=1")
+    assert (status, h["location"]) == (303, "/some/page?x=1")
+
+
+def test_two_projects_digitize_sessions_listed_per_project(two):
+    srv = two.srv
+    sid = _json(_req(srv, "POST", "/p/u/api/digitize/start", token=srv.token, body={
+        "co": "0", "mode": "new", "image": {"root": 0, "rel": "fig2.png"}, "out": "papers/other/digitization/new.json",
+    }))["id"]
+    assert [s["id"] for s in _json(_req(srv, "GET", "/p/u/api/figures?co=0", token=srv.token))["sessions"]] == [sid]
+    assert _json(_req(srv, "GET", "/api/figures?co=0", token=srv.token))["sessions"] == []
+    # the session's own pages need no prefix (shared), and its output landed in project u
+    assert _json(_req(srv, "GET", f"/dz/{sid}/api/session", token=srv.token))["mode"] == "new"
+    assert str(two.root2.resolve()) in _json(_req(srv, "GET", "/p/u/api/figures?co=0", token=srv.token))["sessions"][0]["out"]
+
+
+def test_two_projects_with_one_name_are_refused(env, tmp_path):
+    root2 = make_project(tmp_path / "b", env.notes / "fig.png")  # also named t
+    st1 = UiState(UiConfig(project=env.root, state_dir=tmp_path / "state"))
+    st2 = UiState(UiConfig(project=root2, state_dir=tmp_path / "state"), share_with=st1)
+    with pytest.raises(nts.NotesError, match="two projects named"):
+        UiServer([st1, st2], port=0)
+
+
+def test_serve_notes_go_to_their_project(env, tmp_path):
+    from pawtrace.webui.command import build_configs
+
+    root2 = make_project(tmp_path / "b", env.notes / "fig.png")
+    (root2 / "pawtrace.yaml").write_text("pawtrace: 1\nname: u\nprofile: minimal\n")
+    inside2 = root2 / "papers"
+    args = SimpleNamespace(project=[str(env.root), str(root2)], notes=[str(inside2), f"t={env.notes}"], config=str(tmp_path / "none.yaml"),
+                           edit_cmd=None, theme=None, by=None, read_only=False, write_checkout=False, frame_ancestor=None, frontend=None)
+    c1, c2 = build_configs(args)
+    assert (c1.notes, c2.notes) == ([str(env.notes)], [str(inside2)])
+    # a plain folder outside every project can't be placed
+    args.notes = [str(env.notes)]
+    with pytest.raises(nts.NotesError, match="NAME=DIR"):
+        build_configs(args)
+    # one project: every --notes is its own, as before
+    args.project, args.notes = [str(env.root)], [str(env.notes)]
+    (c,) = build_configs(args)
+    assert c.notes == [str(env.notes)]
+    args.project = [str(env.root), str(env.root)]
+    with pytest.raises(nts.NotesError, match="given twice"):
+        build_configs(args)

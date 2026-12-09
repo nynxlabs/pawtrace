@@ -220,7 +220,12 @@ overlay PNG, or a digitization.
 ```bash
 uv run pawtrace serve                                   # the project around the current folder
 uv run pawtrace serve ../myproject --notes ~/notes/myproject --edit-cmd 'myeditor {path}' --url-file /run/user/1000/pawtrace.url
+uv run pawtrace serve ../projA ../projB --notes projA=~/notes/a --notes projB=~/notes/b   # several projects, one server
 ```
+
+With several projects, each is served under `/p/<name>/` (the first also at `/`), and the front
+end's sidebar lists every project and switches between them ([docs/api.md](docs/api.md) § Several
+projects).
 
 - **views:** the overview (stages, items, gaps, questions, gates and rights per paper), each
   paper (spec items, ledger, questions, panels with gate verdicts and overlays), intake and

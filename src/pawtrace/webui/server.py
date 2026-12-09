@@ -13,6 +13,12 @@ JSON-only POSTs. It serves two kinds of things (``docs/api.md``):
 It writes only when asked: a file through the host interface (where the space allows it),
 an overlay PNG (``pawtrace overlay``), or a digitization (``pawtrace digitize``, mounted
 under ``/dz/<id>/``). No model calls, no uploads, nothing leaves the machine.
+
+One server can serve several projects (``pawtrace serve projA projB``): each has its own
+:class:`UiState`, reached under ``/p/<slug>/`` (``/p/<slug>/api/…``, the front end at
+``/p/<slug>/``), and the first one is also served without a prefix, so a one-project client
+never sees the difference. The opaque ``/f/`` file keys, the digitize sessions under ``/dz/`` and
+the plotting lock are shared by every project's state, so those URLs need no prefix.
 """
 from __future__ import annotations
 
@@ -43,6 +49,7 @@ from .state import StateError, StateStore
 from .theme import Theme
 
 ORIGIN_RE = re.compile(r"^https?://[A-Za-z0-9.\-\[\]:]+$")
+PROJECT_RE = re.compile(r"^/p/([^/]+)(/.*)?$")  # /p/<slug>/…: one of several projects
 FILE_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 # Data routes need the token; every other path is the front end's static files.
 DATA_PREFIXES = ("/api/", "/api", "/f/", "/dz/")
@@ -147,18 +154,28 @@ class UiConfig:
 
 
 class UiState:
-    """What one ``pawtrace serve`` session knows: the project's checkouts, notes folders, open digitize sessions."""
+    """What one ``pawtrace serve`` session knows about one project: its checkouts, notes folders,
+    open digitize sessions. ``share_with``: another project's state in the same server, whose file
+    keys, digitize sessions and plotting lock this one uses too."""
 
-    def __init__(self, cfg: UiConfig, *, popen: Callable[..., Any] | None = None):
+    def __init__(self, cfg: UiConfig, *, popen: Callable[..., Any] | None = None, share_with: "UiState | None" = None):
         self.cfg = cfg
         self.root = Project.find(cfg.project).root
         self.roots = nts.make_roots(cfg.notes)
         self.theme = Theme(cfg.theme)
-        self.files = dv.Files()
         self.checkouts = dv.checkouts(self.root)
-        self.digitize: dict[str, Any] = {}  # id -> digitize Session
-        self.dz_locks: dict[str, threading.Lock] = {}  # id -> that session's save lock
-        self.lock = threading.Lock()  # digitize sessions + overlay (matplotlib isn't thread-safe)
+        if share_with is None:
+            self.files = dv.Files()
+            self.digitize: dict[str, Any] = {}  # id -> digitize Session (every project's)
+            self.dz_locks: dict[str, threading.Lock] = {}  # id -> that session's save lock
+            self.lock = threading.Lock()  # digitize sessions + overlay (matplotlib isn't thread-safe)
+        else:
+            self.files, self.digitize, self.dz_locks, self.lock = share_with.files, share_with.digitize, share_with.dz_locks, share_with.lock
+        self.dz_mine: set[str] = set()  # the digitize sessions started for this project
+        # set by UiServer: this project's prefix ("" for the first) and every project it serves
+        self.slug = ""
+        self.base = ""
+        self.projects: list[dict[str, Any]] = []
         self.popen = popen or subprocess.Popen
         bad = [o for o in cfg.frame_ancestors if not ORIGIN_RE.match(o)]
         if bad:
@@ -289,6 +306,9 @@ class UiState:
             "spaces": [{**sp.to_json(), "tree": self.tree().slug_of.get(sp.id)} for sp in self.spaces()],
             "frame_ancestors": list(self.ancestors),
             "by": self.cfg.by,
+            "slug": self.slug,
+            "base": self.base,
+            "projects": self.projects,
         }
 
     def note(self, rid: Any, rel: Any) -> dict[str, Any]:
@@ -390,12 +410,15 @@ class UiState:
         with self.lock:
             self.digitize[sid] = sess
             self.dz_locks[sid] = threading.Lock()
+            self.dz_mine.add(sid)
         return {"id": sid, "title": sess.title, "out": str(sess.out), "note": sess.note}
 
     def digitize_list(self) -> list[dict[str, Any]]:
+        """This project's open digitize sessions (the dict holds every project's)."""
         with self.lock:
+            self.dz_mine &= self.digitize.keys()
             return [{"id": k, "title": s.title, "out": str(s.out), "mode": s.mode, "saves": len(s.saves)}
-                    for k, s in self.digitize.items()]
+                    for k, s in self.digitize.items() if k in self.dz_mine]
 
 
 def _int_or_none(v: Any) -> int | None:
@@ -416,16 +439,52 @@ def _image_refs(text: str) -> list[str]:
 
 class _Handler(GuardedHandler):
     server: "UiServer"
+    st: UiState  # the project this request is for (_pick)
+    prefix = ""  # its /p/<slug> prefix as the request named it ("" for none)
+
+    def _pick(self) -> bool:
+        """Route ``/p/<slug>/…`` to that project's state, with ``self.path`` rewritten to what follows
+        the prefix; any other path goes to the first project. False (and answered): no such project."""
+        self.st, self.prefix = self.server.state, ""
+        u = urlparse(self.path)
+        m = PROJECT_RE.match(u.path)
+        if not m:
+            return True
+        rest = (m.group(2) or "/") + (f"?{u.query}" if u.query else "")
+        st = self.server.states.get(unquote(m.group(1)))
+        if st is None:
+            if urlparse(rest).path.startswith(DATA_PREFIXES):
+                if self.allowed(self.get_token() if self.command in ("GET", "HEAD") else self.headers.get(TOKEN_HEADER)):
+                    self.send_json({"error": "unknown project"}, 404)
+            elif self.host_ok():  # a page of a project this server doesn't serve (any more): the first one's
+                self._redirect("/")
+            else:
+                self.send_bytes(403, b"bad host", "text/plain")
+            return False
+        self.st, self.prefix, self.path = st, f"/p/{m.group(1)}", rest
+        return True
+
+    def _redirect(self, location: str, status: int = 303, cookie: bool = False) -> None:
+        self.send_response(status)
+        if cookie:
+            self.send_header("Set-Cookie", self.token_cookie_header())
+        self.send_header("Location", location)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     # -- GET -------------------------------------------------------------------
     def do_GET(self) -> None:  # noqa: N802
+        if not self._pick():
+            return
         path = urlparse(self.path).path
         if not path.startswith(DATA_PREFIXES):
             self._app(path)
             return
         if not self.allowed(self.get_token()):
             return
-        st = self.server.state
+        st = self.st
         q = self.query()
         try:
             if path.startswith("/f/"):
@@ -513,7 +572,7 @@ class _Handler(GuardedHandler):
             self.send_json({"error": f"{type(exc).__name__}: {exc}"}, 500)
 
     def _read_file(self, tree_path: str) -> None:
-        sp, rel = self.server.state.tree().split(tree_path)
+        sp, rel = self.st.tree().split(tree_path)
         if sp.kind == "settings" and not (sp.root / rel).is_file():
             # no config yet: offer the commented example; saving it creates the file (x-version new)
             from .command import SETTINGS_EXAMPLE
@@ -537,7 +596,7 @@ class _Handler(GuardedHandler):
 
     def _events(self) -> None:
         """Server-sent events until the client goes away: ``change`` batches and ``theme`` snapshots."""
-        hub = self.server.state.hub
+        hub = self.st.hub
         q = hub.subscribe()
         self.close_connection = True
         try:
@@ -568,27 +627,25 @@ class _Handler(GuardedHandler):
             return
         if path == "/app" or path.startswith("/app/"):  # the old address
             self.send_response(308)
-            self.send_header("Location", "/" + path[len("/app/"):] if path.startswith("/app/") else "/")
+            self.send_header("Location", self.prefix + ("/" + path[len("/app/"):] if path.startswith("/app/") else "/"))
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        # A page load with ?t=<token>: keep the token in an HttpOnly cookie and drop it from the URL.
         q = self.query()
+        # The first project's pages live at / (one address, so the front end keeps one set of tabs for it).
+        prefix = "" if self.st is self.server.state else self.prefix
+        # A page load with ?t=<token>: keep the token in an HttpOnly cookie and drop it from the URL.
         if q.get("t"):
             if not secrets.compare_digest(q["t"], self.server.token):
                 self.send_bytes(403, b"bad token", "text/plain")
                 return
             rest = {k: v for k, v in q.items() if k != "t"}
-            loc = path + ("?" + urlencode(rest) if rest else "")
-            self.send_response(303)
-            self.send_header("Set-Cookie", self.token_cookie_header())
-            self.send_header("Location", loc)
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            self._redirect(prefix + path + ("?" + urlencode(rest) if rest else ""), cookie=True)
             return
-        base = self.server.state.frontend.resolve()
+        if prefix != self.prefix:
+            self._redirect(prefix + path + ("?" + urlencode(q) if q else ""))
+            return
+        base = self.st.frontend.resolve()
         rel = unquote(path.lstrip("/")) or "index.html"
         target = (base / rel).resolve()
         if (target != base and base not in target.parents) or any(part.startswith(".") for part in Path(rel).parts):
@@ -603,7 +660,7 @@ class _Handler(GuardedHandler):
         self.send_bytes(200, target.read_bytes(), ctype, {"Content-Security-Policy": APP_CSP})
 
     def _file(self, key: str) -> None:
-        p = self.server.state.files.get(key.split("?", 1)[0])
+        p = self.st.files.get(key.split("?", 1)[0])
         if p is None or not p.is_file():
             self.send_bytes(404, b"not found", "text/plain")
             return
@@ -616,8 +673,8 @@ class _Handler(GuardedHandler):
     def _dz(self, path: str) -> tuple[str, Any, str] | None:
         rest = path[len("/dz/"):]
         sid, _, sub = rest.partition("/")
-        with self.server.state.lock:
-            sess = self.server.state.digitize.get(sid)
+        with self.st.lock:
+            sess = self.st.digitize.get(sid)
         if sess is None:
             self.send_bytes(404, b"no such digitize session", "text/plain")
             return None
@@ -627,18 +684,18 @@ class _Handler(GuardedHandler):
         from ..digitize.server import route_get
 
         got = self._dz(path)
-        if got and not route_get(self, got[1], got[2], self.server.state.ancestors):
+        if got and not route_get(self, got[1], got[2], self.st.ancestors):
             self.send_bytes(404, b"not found", "text/plain")
 
     # -- POST ------------------------------------------------------------------
     def do_POST(self) -> None:  # noqa: N802
-        if not self.allowed(self.headers.get(TOKEN_HEADER)):
+        if not self._pick() or not self.allowed(self.headers.get(TOKEN_HEADER)):
             return
         body = self.read_json()
         if body is None:
             return
         path = urlparse(self.path).path
-        st = self.server.state
+        st = self.st
         try:
             if path.startswith("/dz/"):
                 from ..digitize.server import route_post
@@ -652,6 +709,7 @@ class _Handler(GuardedHandler):
                     with st.lock:
                         st.digitize.pop(sid, None)
                         st.dz_locks.pop(sid, None)
+                        st.dz_mine.discard(sid)
 
                 with st.lock:
                     lock = st.dz_locks.get(sid) or threading.Lock()
@@ -684,12 +742,12 @@ class _Handler(GuardedHandler):
 
     def do_PUT(self) -> None:  # noqa: N802
         """``PUT /api/file?path=P``: densk's save, against ``x-base-version`` (or ``new``)."""
-        if not self.allowed(self.headers.get(TOKEN_HEADER)):
+        if not self._pick() or not self.allowed(self.headers.get(TOKEN_HEADER)):
             return
         if urlparse(self.path).path != "/api/file":
             self.send_bytes(404, b"not found", "text/plain")
             return
-        st = self.server.state
+        st = self.st
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -729,10 +787,29 @@ class _Handler(GuardedHandler):
 
 
 class UiServer(ThreadingHTTPServer):
+    """``states``: one project's state, or several (the first is also served at /; build each later
+    one with ``share_with=`` the first). Each is reached under ``/p/<slug>/``, slug = its project's
+    name made URL-safe."""
+
     daemon_threads = True
 
-    def __init__(self, state: UiState, port: int = 0, token: str | None = None):
-        self.state = state
+    def __init__(self, states: UiState | list[UiState], port: int = 0, token: str | None = None):
+        states = [states] if isinstance(states, UiState) else list(states)
+        if not states:
+            raise ValueError("no project to serve")
+        self.states: dict[str, UiState] = {}
+        for st in states:
+            slug = slugify_entry(st.project_name)
+            if slug in self.states:
+                raise nts.NotesError(f"two projects named {st.project_name!r}: give each its own name: in {CONFIG_NAME}")
+            if st.files is not states[0].files:
+                raise ValueError("build every project's UiState after the first with share_with=")
+            self.states[slug] = st
+        self.state = states[0]
+        listing = [{"name": st.project_name, "slug": slug, "url": "/" if st is self.state else f"/p/{slug}/"}
+                   for slug, st in self.states.items()]
+        for slug, st in self.states.items():
+            st.slug, st.base, st.projects = slug, "" if st is self.state else f"/p/{slug}", listing
         self.token = token or new_token()
         super().__init__(("127.0.0.1", port), _Handler)
 

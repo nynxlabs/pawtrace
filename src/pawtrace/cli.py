@@ -918,8 +918,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_tui)
 
     s = sub.add_parser("serve", help="local JSON API for a front end: pawtrace views, files, digitize (loopback, token)")
-    s.add_argument("project", nargs="?", help=f"project dir (default: nearest {CONFIG_NAME} upward)")
-    s.add_argument("--notes", action="append", metavar="DIR", help="a notes folder to serve (intake/review forms, figure images); repeatable")
+    s.add_argument("project", nargs="*", help=f"project dir(s) (default: nearest {CONFIG_NAME} upward); with several, each is served under /p/<name>/ and the first also at /")
+    s.add_argument("--notes", action="append", metavar="[NAME=]DIR", help="a notes folder to serve (intake/review forms, figure images); repeatable. With several projects it goes to the one whose folder holds DIR, or to project NAME")
     s.add_argument("--edit-cmd", help="command that opens a file in your editor (POST /api/files/open); {path} is the file's absolute path")
     s.add_argument("--read-only", action="store_true", help="no file writes at all (notes folders are writable by default)")
     s.add_argument("--write-checkout", action="store_true", help="let the API write files inside the project checkouts too (generated files stay read-only)")
