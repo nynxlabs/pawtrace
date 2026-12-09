@@ -23,7 +23,9 @@ stage later, in its own paper folder).
    An older paper: `pawtrace stage start <paper>`.
 2. Install the commit guard once per repo: `pawtrace guard --install`.
 3. Work through the workflow: intake, gaps, build, run, check. Never open the authors' code,
-   its README, a mirror or a summary of it. Runs are stamped `stage: paper-only`.
+   its README, a mirror or a summary of it. Runs are stamped `stage: paper-only`. A ledger entry
+   with `source: authors-code` is a lint error here; a paper that already rests on the code
+   starts at `code` instead (`pawtrace stage start <paper> --stage code --reason …`).
 4. Freeze when you've done what the paper allows: commit everything, then
    `pawtrace stage freeze <paper> --name first-pass`. That commits the snapshot
    (`stages/paper-only--first-pass.yaml`: a hash of every item, entry, question and gate, the
@@ -47,7 +49,10 @@ stage later, in its own paper folder).
    `contradicts_paper: "paper: tau = 10 ms (Table 1); code: tau = 12 ms (model.py)"`.
 5. New run configs get new names (`from_code:`); frozen configs and every panel's gates stay as
    they were, so the scores compare. `pawtrace lint` refuses changes to frozen content.
-6. Run, check, and freeze: `pawtrace stage freeze <paper> --name final`.
+6. Run, check, and freeze: `pawtrace stage freeze <paper> --name final`. A score is each panel's
+   default config on its first listed seed; `--config` / `--seed` pick others, so one stage can
+   have two snapshots (e.g. `--name informed --config code_informed`, then `--name as-run
+   --config code_as_run`: gap-fills from the code, then also the code's departures from the paper).
 
 ## The authors stage
 

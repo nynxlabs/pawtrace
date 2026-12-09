@@ -328,14 +328,19 @@ pawtrace stage report smith2024                    # paper-only/first-pass 13/31
   `contradicts_paper:`; new run configs get new names; gates never change between stages.
   Snapshots of the stage that's still open can follow each other (a first pass, a best effort).
 - **Scores** are the required gates passed, summed over the paper's panels (a panel with no run
-  in a stage still counts its gates), judged by re-checking each stage's latest run on the
-  current gates. `stage report` reads every branch's snapshots through their tags.
+  in a stage still counts its gates), judged by re-checking the stage's latest run of each
+  panel's default config on its first listed seed against the current gates (`freeze --config`
+  / `--seed` pick others; `--unstamped-runs` counts runs from before stages existed, for a
+  backfill). `stage report` reads every branch's snapshots through their tags.
 - **The lock.** `pawtrace code open` (or `pawtrace code declare` for code read some other way)
   records an exposure in `stages/exposures.yaml`, in the worktree's git folder, and for
   `$PAWTRACE_ACTOR` in pawtrace's state folder. While a branch is in `paper-only`, any of those
   makes `run`, `import`, `check`, `stage freeze` and `lint` refuse that paper, and the guard
   refuses commits to its files; deleting the record or `current.yaml` doesn't lift it (git
-  history keeps it). `code open` refuses in `paper-only` and when the policy says `off-limits`.
+  history keeps it). `code open` refuses in `paper-only` and when the policy says `off-limits`,
+  and a paper-only stage can't hold `source: authors-code` entries. The hook lives in the hooks
+  folder every worktree shares; it finds pawtrace through `$PAWTRACE_PYTHON`, the interpreter it
+  was installed from, or `PATH`.
 - **What it can't see:** code read without `code open` until someone declares it, and an agent
   that moves to a fresh worktree without `$PAWTRACE_ACTOR` set. A harness closes that gap by
   setting `PAWTRACE_ACTOR` and refusing direct clones of the authors' URLs.
