@@ -27,6 +27,7 @@ panel-claims and author-questions modules). Scope and design notes: `docs/design
 | status | `pawtrace status --write` | a generated status page — never hand-edited |
 | playbooks | `pawtrace playbook <stage>` | step-by-step instructions per stage that a person or an agent can follow alone |
 | paper rights | `rights:` in `papers/<paper>/spec.yaml` | the paper's license, access terms, and what the project may do with its content; lint errors without it and when the rules don't allow what the project does |
+| replication stages | `papers/<paper>/stages/`, `pawtrace stage`, `pawtrace code`, `pawtrace guard` | paper-only → code → authors: each stage frozen (committed + tagged) and scored on the same gates, later stages add entries that point back instead of editing; a clean-room lock refuses paper-only writes from a context that has read the authors' code |
 
 Optional modules (extract, sensitivity, preregistration, source log, dependency graph,
 seed stats, paper tables, …) are listed by `pawtrace modules` and turned on in
@@ -293,6 +294,53 @@ uv run pawtrace questions --write                                 # QUESTIONS.md
   grouped by paper and panel as markdown you can paste into an email (default: the open
   ones; `--all`, `--status`). It's a template: what to ask is up to you. The
   `## author questions` section of `SPEC.md` uses the same renderer.
+
+## Replication stages and the clean-room lock
+
+A replication goes through stages, each scored on the same gates, and the gaps between the
+scores are the finding: how far the paper alone gets you, what the authors' code adds, what only
+the authors could answer.
+
+```
+paper-only   built from the paper by someone who has never seen the authors' code
+code         + the authors' published code (where its license and your rules allow)
+authors      + the authors' answers, only for what the first two couldn't settle
+```
+
+```bash
+pawtrace add-paper smith2024                       # starts in paper-only (stages/current.yaml)
+pawtrace guard --install                           # pre-commit guard for the lock and frozen files
+# … intake, gaps, build, run, check: runs are stamped stage: paper-only
+pawtrace stage freeze smith2024 --name first-pass  # commits stages/paper-only--first-pass.yaml, tags pawtrace/smith2024/paper-only/first-pass
+git switch -c smith2024-code pawtrace/smith2024/paper-only/first-pass
+pawtrace stage open smith2024 --stage code         # builds on the paper-only snapshot
+pawtrace code open smith2024                       # fetches the code outside the repo, records the exposure
+# … new ledger entries (stage: code, revises: [...], contradicts_paper: "...") and new configs
+pawtrace stage freeze smith2024 --name final
+pawtrace stage report smith2024                    # paper-only/first-pass 13/31 → code/final 22/31, and what each changed
+```
+
+- **Frozen is immutable.** A snapshot holds a hash of every spec item, ledger entry, author
+  question (what was asked; answers can come later), panel gate config and run config, the
+  commit and its score; its tag is on the commit that adds it. Once a later stage builds on it,
+  `pawtrace lint` errors on any change to what it froze. Later stages add items and entries
+  (`stage: code`) that point back with `revises:` and record disagreements with
+  `contradicts_paper:`; new run configs get new names; gates never change between stages.
+  Snapshots of the stage that's still open can follow each other (a first pass, a best effort).
+- **Scores** are the required gates passed, summed over the paper's panels (a panel with no run
+  in a stage still counts its gates), judged by re-checking each stage's latest run on the
+  current gates. `stage report` reads every branch's snapshots through their tags.
+- **The lock.** `pawtrace code open` (or `pawtrace code declare` for code read some other way)
+  records an exposure in `stages/exposures.yaml`, in the worktree's git folder, and for
+  `$PAWTRACE_ACTOR` in pawtrace's state folder. While a branch is in `paper-only`, any of those
+  makes `run`, `import`, `check`, `stage freeze` and `lint` refuse that paper, and the guard
+  refuses commits to its files; deleting the record or `current.yaml` doesn't lift it (git
+  history keeps it). `code open` refuses in `paper-only` and when the policy says `off-limits`.
+- **What it can't see:** code read without `code open` until someone declares it, and an agent
+  that moves to a fresh worktree without `$PAWTRACE_ACTOR` set. A harness closes that gap by
+  setting `PAWTRACE_ACTOR` and refusing direct clones of the authors' URLs.
+
+`pawtrace playbook replication` has the whole workflow.
 
 ## Quick start
 

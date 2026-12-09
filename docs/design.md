@@ -153,6 +153,28 @@ of pawtrace. Full contract: `checkpoints.md`.
 | proof | `pawtrace resume-check`: straight vs SIGKILLed-and-resumed, identical by default | a resume that drifts is worse than none; the check is cheap on a short run |
 | concurrency | one process per lane (file lock); journal lines with `O_APPEND` | parallel jobs share a store; a resume can't race a run that's still going |
 
+## Replication stages and the clean-room lock (dec 9 2026)
+
+Each replication goes paper-only → code → authors, scored separately; the gaps between the
+scores are what a reproducibility study reports. An agent told to read a paper's code while its
+paper-only work was still open cloned the code within two minutes, so the lock is a check in the
+tool, not a rule in a doc.
+
+| question | default | why |
+| --- | --- | --- |
+| name | "replication stages" (`pawtrace stage`, `replication.py`); the workflow's intake … audit keep "stages" in the TUI | the two cut across each other: a paper-only stage goes through the whole workflow |
+| where the stage lives | `papers/<paper>/stages/current.yaml`, per branch; written by `stage start` / `stage open` (and `add-paper`) | a branch is one line of work; parallel paper-only and code branches each know their stage |
+| freeze | a snapshot file with hashes of every item, entry, question core (id, question, why, items, panels) and panel (gates hash, config hashes), the content commit and the score; the tool commits only that file and tags the commit `pawtrace/<paper>/<stage>/<name>`; the record carries its own hash | the tag makes it findable from every branch and the hash makes a hand edit visible |
+| what's immutable | everything in the snapshots the current stage builds on (`base:` and its bases), checked by lint and the guard; the stage still open can be snapshotted again (first pass, best effort) | later stages must leave the measurement alone; the open stage is still work in progress |
+| later changes | new items and entries with `stage:`, `revises: [<entry>]` back to a frozen entry, `contradicts_paper: "<both sides>"`; new config names | the report can then say what each stage closed and where the code and paper disagree |
+| gates across stages | never change once frozen (lint error) | scores compare only under the same gates |
+| scores | required gates passed, summed over panels; each panel's latest meaningful run in the stage, re-checked on the current gates; a panel with no run counts its gates as not passed; runs from before stages existed belong to the first stage of a branch | a constant denominator, and the same judge for every stage |
+| run records | stamped `stage` / `stage_base` when recorded | a record knows what information produced it |
+| skipping / deferring | `stage open --reason` records `skipped:`; `stage start --stage code --reason` records `deferred:` | no code → paper-only then authors; a model that *is* the authors' code starts at code |
+| exposure | `code open` (fetches into `$PAWTRACE_CODE_DIR`, outside the repo) or `code declare`; recorded in tracked `exposures.yaml` (append-only), the worktree's git dir, and `$PAWTRACE_STATE_DIR` per `$PAWTRACE_ACTOR` | tracked: every descendant branch carries it and history keeps it; the git-dir marker covers the time before a commit; the actor marker follows an agent across worktrees |
+| what the lock refuses | in `paper-only` with any exposure: `run`, `import`, `check` (saving), `stage freeze`, `stage start`, lint (error), commits through `guard --install`; `code open` refuses in `paper-only` and for `off-limits` code | every way paper-only results get recorded or committed |
+| what it can't see | code read without telling pawtrace; an agent with no `PAWTRACE_ACTOR` moving to a fresh worktree | a tool can only lock what it's told; the harness has to refuse direct clones |
+
 ## Not built yet
 
 13 of the 18 optional modules (extract, seed-stats, preregistration, panel-claims and
