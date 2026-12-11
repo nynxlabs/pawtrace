@@ -169,7 +169,7 @@ class Checkpoint:
         """What a run record keeps about this checkpoint."""
         m = self.manifest
         return {"lane": self.lane, "id": self.id, "step": self.step, "created_at": m.get("created_at"),
-                "bytes": m.get("bytes"), "save_s": m.get("save_s"), "key_sha256": m.get("key_sha256"),
+                "bytes": m.get("bytes"), "save_s": m.get("save_s"), "commit_s": m.get("commit_s"), "key_sha256": m.get("key_sha256"),
                 "session": m.get("session")}
 
 
@@ -196,6 +196,7 @@ class Pending:
 
     def _commit(self, meta: dict[str, Any] | None) -> Checkpoint:
         lane = self.lane
+        t_commit = time.monotonic()
         files: dict[str, dict[str, Any]] = {}
         total = 0
         for p in sorted(x for x in self.path.rglob("*") if x.is_file()):
@@ -214,7 +215,11 @@ class Pending:
             "format": FORMAT, "lane": lane.name, "id": cid, "seq": seq, "step": self.step,
             "created_at": _now(), "key": lane.key, "key_sha256": key_hash(lane.key),
             "meta": dict(meta or {}), "files": files, "bytes": total,
-            "save_s": round(time.monotonic() - self.t0, 3), "session": lane.store.session, "pid": os.getpid(),
+            # save_s: opened to committed, whatever the caller did in between (a stepped model
+            # that saves at the end of its next step simulates that step here); commit_s: our part
+            # only (hash, fsync, rename)
+            "save_s": round(time.monotonic() - self.t0, 3), "commit_s": round(time.monotonic() - t_commit, 3),
+            "session": lane.store.session, "pid": os.getpid(),
         }
         mpath = self.path / MANIFEST
         mpath.write_text(json.dumps(manifest, indent=1, sort_keys=True, default=str) + "\n")
@@ -408,7 +413,7 @@ class Lane:
         self._last_step = ck.step
         self._last_t = time.monotonic()
         self.store._event("save", self.name, id=ck.id, step=ck.step, bytes=ck.manifest["bytes"],
-                          save_s=ck.manifest["save_s"])
+                          save_s=ck.manifest["save_s"], commit_s=ck.manifest.get("commit_s"))
         for old in self.checkpoints()[:-self.keep]:
             shutil.rmtree(old.path, ignore_errors=True)
 
@@ -495,10 +500,12 @@ def provenance(store: Checkpoints, session: str) -> dict[str, Any]:
         if ev["event"] == "resume":
             resumed.append({k: ev.get(k) for k in ("lane", "id", "step", "made_at", "made_by", "key_sha256")})
         elif ev["event"] == "save":
-            s = saved.setdefault(ev["lane"], {"count": 0, "bytes_last": None, "save_s_max": 0.0, "last": None})
+            s = saved.setdefault(ev["lane"], {"count": 0, "bytes_last": None, "save_s_max": 0.0, "commit_s_max": 0.0,
+                                                 "last": None})
             s["count"] += 1
             s["bytes_last"] = ev.get("bytes")
             s["save_s_max"] = max(s["save_s_max"], float(ev.get("save_s") or 0.0))
+            s["commit_s_max"] = max(s["commit_s_max"], float(ev.get("commit_s") or 0.0))
             s["last"] = {"id": ev.get("id"), "step": ev.get("step")}
         elif ev["event"] == "finish":
             finished.append(ev["lane"])

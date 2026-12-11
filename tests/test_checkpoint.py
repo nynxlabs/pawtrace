@@ -645,3 +645,19 @@ def test_set_values_keep_the_scratch_placeholder_as_text():
     got = _parse_sets(["run_dir={scratch}/runs", "dirs=[{scratch}/a, b]", "n=3", "m={a: 1}", "plain={scratch}"])
     assert got == {"run_dir": "{scratch}/runs", "dirs": ["{scratch}/a", "b"], "n": 3, "m": {"a": 1},
                    "plain": "{scratch}"}
+
+
+def test_save_s_counts_the_callers_work_and_commit_s_only_ours(tmp_path, monkeypatch):
+    import time as _time
+
+    clock = iter([100.0, 107.0, 107.25, 107.5, 107.5, 107.5, 107.5])
+    store = Checkpoints(tmp_path, session="s", every_s=None)
+    lane = store.lane("toy", key={})
+    monkeypatch.setattr(ckpt.time, "monotonic", lambda: next(clock, 107.5))
+    pending = lane.begin(1)                       # t0 = 100: the caller then works 7 s (a model step)
+    (pending.path / "x.bin").write_bytes(b"x")
+    ck = pending.commit()                         # commit starts at 107, ends at 107.25
+    monkeypatch.setattr(ckpt.time, "monotonic", _time.monotonic)
+    assert ck.manifest["save_s"] > ck.manifest["commit_s"] >= 0
+    assert ck.manifest["save_s"] >= 7.0
+    assert provenance(store, "s")["saved"]["toy"]["commit_s_max"] == ck.manifest["commit_s"]
