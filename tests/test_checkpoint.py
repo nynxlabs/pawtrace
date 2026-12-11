@@ -637,3 +637,11 @@ def test_resume_check_fails_when_resumed_run_is_nondeterministic(tmp_path, monke
     assert rep["resumed_from"], rep
     assert rep["compare"]["identical"] is False
     assert rep["compare"]["series"]["y"]["identical"] is False
+
+
+def test_set_values_keep_the_scratch_placeholder_as_text():
+    from pawtrace.cli import _parse_sets
+
+    got = _parse_sets(["run_dir={scratch}/runs", "dirs=[{scratch}/a, b]", "n=3", "m={a: 1}", "plain={scratch}"])
+    assert got == {"run_dir": "{scratch}/runs", "dirs": ["{scratch}/a", "b"], "n": 3, "m": {"a": 1},
+                   "plain": "{scratch}"}

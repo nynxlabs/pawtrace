@@ -45,13 +45,29 @@ def _project(args: argparse.Namespace) -> Project:
     return Project.find(args.project) if args.project else Project.find()
 
 
+_SCRATCH = "{scratch}"
+_SCRATCH_TOKEN = "__pawtrace_scratch__"
+
+
+def _unprotect(v: Any) -> Any:
+    if isinstance(v, str):
+        return v.replace(_SCRATCH_TOKEN, _SCRATCH)
+    if isinstance(v, dict):
+        return {_unprotect(k): _unprotect(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_unprotect(x) for x in v]
+    return v
+
+
 def _parse_sets(pairs: list[str]) -> dict[str, Any]:
+    """``FIELD=VALUE`` pairs, each VALUE read as YAML. The ``{scratch}`` placeholder (resume-check)
+    stays text wherever it appears: bare, YAML would read ``{scratch}/runs`` as a mapping."""
     out: dict[str, Any] = {}
     for p in pairs or []:
         if "=" not in p:
             raise CliError(f"--set needs FIELD=VALUE, got {p!r}")
         k, v = p.split("=", 1)
-        out[k] = yaml.safe_load(v)
+        out[k] = _unprotect(yaml.safe_load(v.replace(_SCRATCH, _SCRATCH_TOKEN)))
     return out
 
 
