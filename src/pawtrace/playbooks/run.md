@@ -14,6 +14,14 @@
   plumbing work at all?) can still run: list its config under `run.wiring_only: [smoke]`. Its
   record says `wiring_only: true` and `verdict: not meaningful`, and status, seed-stats and
   final runs leave it out. Don't put a real config there to get around the check.
+- **Long runs checkpoint.** A panel that runs for hours saves its state through
+  `pawtrace.checkpoint` (a store per run, a lane per independent job, atomic commits, the
+  newest 3 kept). Run the same `pawtrace run` again after a stop and it resumes from the newest
+  checkpoint; `--fresh` starts over; checkpoints saved at another commit are refused unless
+  `--resume-stale`. The record lists what was saved and where the run resumed (`checkpoints`,
+  `resumed: true`). `pawtrace resume-check <panel> --kill-after-saves N --kill-delay-s S`
+  runs the panel straight, then killed and resumed, and compares the results (identical by
+  default). Details: `docs/checkpoints.md` in the pawtrace repo.
 - `pawtrace import <panel> <artifact.json ...>` — record artifacts produced elsewhere
   (e.g. by an existing training script) through the panel's `import:` mapping; keyed by
   the file's content hash.
@@ -28,3 +36,5 @@
 - Record, don't overwrite: re-checking appends to the record's `checks` list. No `.bak`
   copies.
 - Heavy runs go through the machine's queue (e.g. a batch queue or a low-priority job slice) with a timeout.
+- A run longer than you'd want to repeat after a stop checkpoints (every ~10 min of wall time),
+  and passes `pawtrace resume-check` on a short version before the long run starts.

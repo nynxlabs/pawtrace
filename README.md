@@ -18,6 +18,7 @@ panel-claims and author-questions modules). Scope and design notes: `docs/design
 | spec + ledger | `papers/<paper>/spec.yaml`, `ledger.yaml` | every detail the paper states (with its section) or leaves out; the code-use policy; how each gap was filled, with source and reason; deviations proposed → tested → adopted |
 | panel contract | `papers/<paper>/panels/<panel>.yaml` | names your function `fn(config, seed) -> data`, with a `paper_only` and an `adopted` config |
 | run records | `runs/<paper>/<panel>/<id>.json` (gitignored) | one JSON per run, keyed by commit + config hash + seed |
+| checkpoints | `pawtrace.checkpoint`, `pawtrace resume-check` | a long run saves its state as it goes and `pawtrace run` resumes it after a stop; the record says where it resumed; `resume-check` proves a killed-and-resumed run matches an unbroken one ([docs/checkpoints.md](docs/checkpoints.md)) |
 | gates | `metrics:` + `gates:` in the panel YAML | a shared library of ops and checks; each panel's gates are config with explicit tolerances and a `why` |
 | digitization formats | `references:` in the panel YAML | `curves-json`, `wpd-json`, `wpd-csv`, `engauge-csv`, `table-csv` and `json-table` (bars/tables) |
 | digitizer | `pawtrace digitize` | trace a figure by hand in a local web page, or check and fix an existing digitization (`--review`); saves curves-json with provenance |

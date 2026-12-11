@@ -134,6 +134,25 @@ Agents may draft figure digitizations; a person signs each one off before gates 
 | config values | `run.sources: {key: source}`, checked only for configs that have the key | a parameter read off a figure is as unchecked as a threshold |
 | enforcement | lint warns; `prereg freeze` refuses (no override); `ai_tools: never` + an agent-made value is a lint error, and `digitize --agent` refuses those papers | a warning while working, a hard stop at the point results get judged |
 
+## Checkpoints for long runs (dec 10 2026)
+
+A stopped 13 h job that kept its state only in RAM had to start over; checkpoints became part
+of pawtrace. Full contract: `checkpoints.md`.
+
+| question | default | why |
+| --- | --- | --- |
+| who decides what's in a checkpoint | the panel (files in a staging folder; `Checkpointable` for its pieces) | pawtrace can't know a model's state; it owns the bookkeeping, never the content |
+| how a panel finds its store | `checkpoint.for_run()`: `PAWTRACE_CHECKPOINTS` from `pawtrace run`, else the panel's own default folder | the contract stays `fn(config, seed)`; the environment reaches child processes too |
+| where | `runs/<paper>/<panel>/checkpoints/<config hash>-s<seed>/<lane>/` | per run, beside its records, gitignored; not under the commit, so a resume survives an unrelated restart |
+| atomic | staging folder, sha256 manifest, fsync, rename | a kill at any instant leaves a whole checkpoint or none; a corrupt one is skipped for the one before |
+| how many | the newest 3 (`keep`) | a bad newest one still leaves a good one; disk stays bounded |
+| how often | every 10 min of wall time (`every_s`), or every N steps | the work lost to a stop is bounded in time, whatever a step costs |
+| validity | a lane `key` (settings, seed, code); a mismatch raises `KeyMismatch` | resuming under other code or settings would mix two runs in one result |
+| resume across project commits | refused unless `--resume-stale`, then noted in the record | provenance stays honest: the record says the run spans two commits |
+| after the run | deleted (`--keep-checkpoints` keeps them); the record keeps ids, steps, sizes, times | checkpoints are a means; the record is the evidence |
+| proof | `pawtrace resume-check`: straight vs SIGKILLed-and-resumed, identical by default | a resume that drifts is worse than none; the check is cheap on a short run |
+| concurrency | one process per lane (file lock); journal lines with `O_APPEND` | parallel jobs share a store; a resume can't race a run that's still going |
+
 ## Not built yet
 
 13 of the 18 optional modules (extract, seed-stats, preregistration, panel-claims and
