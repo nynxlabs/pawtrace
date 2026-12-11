@@ -56,6 +56,8 @@ def my_panel(config, seed):
 
 ```text
 <root>/journal.jsonl
+<root>/run.json                      under `pawtrace run`: the code the checkpoints were made with
+<root>/run.lock                      under `pawtrace run`: one run at a time
 <root>/<lane>/0007-k1499/            a committed checkpoint: the panel's files + manifest.json
 <root>/<lane>/.staging-k1999-...     a save in progress (deleted when the lane next opens, if its writer died)
 <root>/<lane>/.lock
@@ -80,10 +82,17 @@ child processes the panel starts see it too):
 - **Resume by default.** Run the same command again after a stop and the panel continues from
   its newest checkpoint.
 - `--fresh` deletes the saved checkpoints and starts over (the panel also sees
-  `PAWTRACE_CHECKPOINTS_FRESH=1`, to drop its own partial outputs).
-- **Same code only.** Saved checkpoints remember the project's commit (and uncommitted diff).
-  After a commit, `pawtrace run` refuses to resume them (exit 2) unless `--resume-stale`, and
-  the record then says `stale_resume`. The lane key covers the model's own code.
+  `PAWTRACE_CHECKPOINTS_FRESH=1`, to drop its own partial outputs; a lane opened under it drops
+  checkpoints from earlier sessions only, so one opened twice in the same run keeps its own).
+- **One run at a time** per panel, config and seed: a second `pawtrace run` of the same one
+  exits 2 while the first holds `run.lock`.
+- **Same code only.** Saved checkpoints remember the git state (commit and uncommitted diff) of
+  the repos the panel's code is imported from: its `run.pythonpath` folders and the entry
+  file's folder, not the project's data files. With other code, `pawtrace run` refuses to resume
+  them (exit 2) unless `--resume-stale`, and the record then says `stale_resume`. `run.json`
+  keeps the code the checkpoints were first made with until they're deleted, so a run resumed
+  with `--resume-stale` stays stale on later resumes too. A lane's key can add what else must
+  match (the model's settings, its own code's hash).
 - **The record says what happened.** A run that saved or resumed gets
   `"checkpoints": {"resumed": [{lane, id, step, made_at, made_by}], "saved": {lane: {count,
   bytes_last, save_s_max, last}}, "finished": [...], "session", "dir"}` and `"resumed": true`
@@ -109,7 +118,7 @@ Three processes, each calling the panel as `pawtrace run` would:
 Every series of the straight and resumed results is compared: identical by default, or within
 `--rtol` / `--atol` for a model that can't be bit-exact (say why in the panel). The report,
 with the kill point, where it resumed and per-series differences, goes to
-`runs/<paper>/<panel>/resume-checks/<stamp>-s<seed>/report.json`; exit 0 on a pass, 1 on a
+`runs/<paper>/<panel>/resume-checks/<stamp>-<id>-s<seed>/report.json`; exit 0 on a pass, 1 on a
 difference or when nothing resumed.
 
 A panel that writes outputs outside the checkpoint store must send each lineage to its own

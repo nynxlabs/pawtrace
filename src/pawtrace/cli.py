@@ -23,7 +23,7 @@ from . import rights as rts
 from .data import PanelData
 from .gates import CHECKS, OPS, GateConfigError
 from .panel import Panel, PanelError
-from .project import CONFIG_NAME, Project, ProjectError
+from .project import CONFIG_NAME, Project, ProjectError, git_top
 from .runs import WIRING_VERDICT, RunStore, config_hash, git_state, last_report, latest_verdict
 from .spec import Paper
 
@@ -344,12 +344,30 @@ def cmd_panels(args: argparse.Namespace) -> int:
     return 0
 
 
+def _code_state(panel: Panel) -> dict[str, Any]:
+    """The git state of the repos a panel's code is imported from (its run.pythonpath, and the
+    entry file's folder): what saved checkpoints must match to be resumed."""
+    run = panel.cfg.get("run") or {}
+    dirs = [panel.project.path(p) for p in run.get("pythonpath") or ["."]]
+    entry = str(run.get("entry") or "").partition(":")[0]
+    if entry.endswith(".py"):
+        dirs.append(panel.project.path(entry).parent)
+    repos: dict[str, Any] = {}
+    for d in dirs:
+        top = git_top(d)
+        key = str(top) if top else str(Path(d).resolve())
+        if key not in repos:
+            repos[key] = git_state(top) if top else {"commit": None, "dirty": None}
+    return {"repos": repos}
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     proj = _project(args)
     panel = Panel.load(proj, args.panel)
     store = RunStore(proj.runs_dir)
     seeds = args.seed or panel.seeds()
     git = git_state(proj.root)
+    code = _code_state(panel)
     man = _extract().load_manifest(proj.paper_dir(panel.paper))
     extraction = man.get("extraction") if man else None
     name = args.config or panel.default_config_name()
@@ -376,16 +394,16 @@ def cmd_run(args: argparse.Namespace) -> int:
         planned.update(overrides)
         ck_root = store.dir_for(panel.id) / "checkpoints" / f"{config_hash(planned)}-s{seed}{'w' if wiring else ''}"
         try:
-            with ckpt.run_scope(ck_root, git=git, fresh=args.fresh, allow_stale=args.resume_stale,
+            with ckpt.run_scope(ck_root, code=code, fresh=args.fresh, allow_stale=args.resume_stale,
                                 keep=args.keep_checkpoints, info={"panel": panel.id, "config_name": name, "seed": seed}) as scope:
                 data, config = panel.run(args.config, seed, overrides)
+                rec = store.record_run(panel.id, data, seed=seed, config_name=name, config=config, git=git,
+                                       elapsed_s=time.time() - t0, extraction=extraction, wiring_only=wiring,
+                                       checkpoints=scope.provenance())
+                if not args.keep_checkpoints:   # the run is recorded: its checkpoints have done their job
+                    shutil.rmtree(ck_root, ignore_errors=True)
         except ckpt.CheckpointError as exc:
             raise CliError(f"{panel.id} seed {seed}: {exc}") from None
-        rec = store.record_run(panel.id, data, seed=seed, config_name=name, config=config, git=git,
-                               elapsed_s=time.time() - t0, extraction=extraction, wiring_only=wiring,
-                               checkpoints=scope.provenance())
-        if not args.keep_checkpoints:   # the run is recorded: its checkpoints have done their job
-            shutil.rmtree(ck_root, ignore_errors=True)
         rep = panel.check(data)
         store.add_check(rec, rep)
         row = {"run": rec["id"], "seed": seed, "report": rep.to_json()}
@@ -419,9 +437,12 @@ def cmd_resume_check(args: argparse.Namespace) -> int:
                            + "\n  ".join(blockers))
     if args.kill_after_saves < 1:
         raise CliError("--kill-after-saves must be at least 1")
-    rep = resume_check(proj, panel, config_name=args.config, seed=args.seed, overrides=overrides,
-                       kill_after_saves=args.kill_after_saves, kill_delay_s=args.kill_delay_s, rtol=args.rtol,
-                       atol=args.atol, timeout_s=args.timeout_s, keep=args.keep)
+    try:
+        rep = resume_check(proj, panel, config_name=args.config, seed=args.seed, overrides=overrides,
+                           kill_after_saves=args.kill_after_saves, kill_delay_s=args.kill_delay_s, rtol=args.rtol,
+                           atol=args.atol, timeout_s=args.timeout_s, keep=args.keep)
+    except (RuntimeError, TimeoutError) as exc:   # a child failed, ended early or ran too long
+        raise CliError(f"{panel.id} seed {args.seed}: resume-check couldn't finish: {exc}") from None
     cmp = rep["compare"]
     lines = [f"{panel.id} seed {args.seed}: straight {rep['straight_s']:.1f} s; killed after "
              f"{rep['kill']['saves_before_kill']} checkpoint(s) (+{args.kill_delay_s:g} s), resumed from "

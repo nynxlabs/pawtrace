@@ -518,8 +518,49 @@ def test_stale_checkpoints_refused_then_resumed_with_flag(tmp_path, monkeypatch,
     rec = run_record(root)
     assert rec["resumed"] is True
     stale = rec["checkpoints"]["stale_resume"]
-    assert stale["checkpoints_from"]["commit"] != rec["git"]["commit"]
-    assert stale["now"]["commit"] == rec["git"]["commit"]
+    (then,) = stale["checkpoints_from"]["repos"].values()
+    (now,) = stale["now"]["repos"].values()
+    assert then["commit"] != rec["git"]["commit"]
+    assert now["commit"] == rec["git"]["commit"]
+
+
+def test_stale_resume_stays_stale_on_the_next_resume(tmp_path, monkeypatch, capsys):
+    root = make_toy_project(tmp_path, "stale2")
+    monkeypatch.setenv("TOY_FAIL_AT", "3")
+    with pytest.raises(RuntimeError):
+        cli.main(["run", "p1", "--project", str(root)])
+    _git(root, "commit", "--allow-empty", "-q", "-m", "a later commit")
+    monkeypatch.setenv("TOY_FAIL_AT", "6")   # resumed with the old checkpoints, stops again
+    with pytest.raises(RuntimeError):
+        cli.main(["run", "p1", "--project", str(root), "--resume-stale"])
+    monkeypatch.delenv("TOY_FAIL_AT")
+    code, _, err = call(capsys, "run", "p1", "--project", str(root))   # same commit as the last try
+    assert code == 2 and "--resume-stale" in err
+    code, _, err = call(capsys, "run", "p1", "--project", str(root), "--resume-stale")
+    assert code == 0, err
+    assert "stale_resume" in run_record(root)["checkpoints"]
+
+
+def test_run_scope_holds_one_run_at_a_time(tmp_path):
+    code = {"repos": {"r": {"commit": "a"}}}
+    with ckpt.run_scope(tmp_path / "ck", code=code):
+        with pytest.raises(CheckpointError, match="another run"):
+            with ckpt.run_scope(tmp_path / "ck", code=code):
+                pass
+    with ckpt.run_scope(tmp_path / "ck", code=code):   # free again once the first is done
+        pass
+
+
+def test_fresh_lane_reopened_in_the_same_session_keeps_its_own(tmp_path):
+    old = Checkpoints(tmp_path, every_s=None, session="before")
+    with old.lane("l", key=1) as lane:
+        _save(lane, 1)
+    store = Checkpoints(tmp_path, every_s=None, fresh=True, session="now")
+    with store.lane("l", key=1) as lane:
+        assert lane.latest() is None          # the earlier session's checkpoint is gone
+        _save(lane, 2)
+    with store.lane("l", key=1) as lane:      # a retried worker in the same fresh run
+        assert lane.latest().step == 2
 
 
 # ---------------------------------------------------------------------------

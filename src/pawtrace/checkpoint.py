@@ -276,8 +276,12 @@ class Lane:
         self._last_step: int | None = None
         self.saved: list[Checkpoint] = []
         self.resumed_from: Checkpoint | None = None
-        if store.fresh:
-            self.clear()
+        if store.fresh:   # start over: drop what earlier sessions saved (this session's own stay)
+            old = [ck for ck in self.checkpoints() if ck.manifest.get("session") != store.session]
+            for ck in old:
+                shutil.rmtree(ck.path, ignore_errors=True)
+            if old:
+                store._event("clear", self.name, dropped=[ck.id for ck in old], why="fresh")
 
     # -- reading
     def checkpoints(self) -> list[Checkpoint]:
@@ -311,9 +315,9 @@ class Lane:
 
     def latest(self) -> Checkpoint | None:
         """The newest intact checkpoint, or None. Raises ``KeyMismatch`` if it was made for another key."""
-        if self.store.fresh:
-            return None
         for ck in reversed(self.checkpoints()):
+            if self.store.fresh and ck.manifest.get("session") != self.store.session:
+                continue
             problems = self.verify(ck)
             if problems:
                 self.store._event("skip", self.name, id=ck.id, step=ck.step, problems=problems[:5])
@@ -367,10 +371,12 @@ class Lane:
             for ck in self.checkpoints():
                 shutil.rmtree(ck.path, ignore_errors=True)
         self.store._event("finish", self.name, saved=len(self.saved), kept=keep_files)
+        if not keep_files:   # unlink the lock while still holding it, so no one locks a file on its way out
+            with contextlib.suppress(OSError):
+                (self.path / ".lock").unlink()
         self.close()
         if not keep_files:
             with contextlib.suppress(OSError):
-                (self.path / ".lock").unlink()
                 self.path.rmdir()
 
     def clear(self) -> None:
@@ -526,34 +532,73 @@ class RunScope:
         return out
 
 
+def _code_key(code: dict[str, Any]) -> dict[str, Any]:
+    return {top: (g.get("commit"), g.get("diff_sha256")) for top, g in (code.get("repos") or {}).items()}
+
+
 def _same_code(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    return (a.get("commit"), a.get("diff_sha256")) == (b.get("commit"), b.get("diff_sha256"))
+    return _code_key(a) == _code_key(b)
+
+
+def _code_diff(a: dict[str, Any], b: dict[str, Any]) -> str:
+    ka, kb = _code_key(a), _code_key(b)
+    out = []
+    for top in sorted(set(ka) | set(kb)):
+        x, y = ka.get(top), kb.get(top)
+        if x == y:
+            continue
+        def fmt(v):
+            if v is None:
+                return "absent"
+            return f"{(v[0] or 'no commit')[:12]}{' + uncommitted ' + v[1][:8] if v[1] else ''}"
+        out.append(f"{top}: {fmt(x)} then, {fmt(y)} now")
+    return "; ".join(out) or "unknown"
 
 
 @contextlib.contextmanager
-def run_scope(root: str | Path, *, git: dict[str, Any], fresh: bool = False, allow_stale: bool = False,
+def run_scope(root: str | Path, *, code: dict[str, Any], fresh: bool = False, allow_stale: bool = False,
               keep: bool = False, info: dict[str, Any] | None = None) -> Iterator[RunScope]:
     """Point ``for_run()`` (and child processes, through the environment) at ``root`` while a
-    panel runs. Saved checkpoints from another commit of the project raise ``StaleCheckpoints``
-    unless ``fresh`` (deleted) or ``allow_stale`` (resumed, and the record says so)."""
+    panel runs, holding ``root/run.lock`` so one run at a time uses it.
+
+    ``code`` is the state of the repos the panel's code comes from (``{"repos": {top: git
+    state}}``). Saved checkpoints made with other code raise ``StaleCheckpoints`` unless
+    ``fresh`` (deleted) or ``allow_stale`` (resumed, and the record says so). ``run.json`` keeps
+    the code the checkpoints were first made with until the store is emptied, so a stale
+    resume stays stale on later runs."""
     root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    lockf = (root / "run.lock").open("a+")
+    try:
+        fcntl.flock(lockf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        lockf.close()
+        raise CheckpointError(f"another run is using the checkpoints in {root} (same panel, config and seed)") from None
+    try:
+        yield from _run_scope(root, code, fresh, allow_stale, keep, info)
+    finally:
+        lockf.close()
+
+
+def _run_scope(root: Path, code: dict[str, Any], fresh: bool, allow_stale: bool, keep: bool,
+               info: dict[str, Any] | None) -> Iterator[RunScope]:
     session = uuid.uuid4().hex[:12]
     store = Checkpoints(root, session=session)
     run_file = root / "run.json"
     stale = None
+    origin = code
     if fresh:
         store.clear()
     elif store.has_checkpoints() and run_file.exists():
         old = json.loads(run_file.read_text())
-        if not _same_code(old.get("git") or {}, git):
-            stale = {"checkpoints_from": old.get("git"), "now": git}
+        origin = old.get("code") or {}
+        if not _same_code(origin, code):
+            stale = {"checkpoints_from": origin, "now": code}
             if not allow_stale:
                 raise StaleCheckpoints(
-                    f"checkpoints in {root} were saved at another commit of the project "
-                    f"({(old.get('git') or {}).get('commit')} vs now {git.get('commit')}"
-                    f"{', with other uncommitted changes' if (old.get('git') or {}).get('commit') == git.get('commit') else ''}). "
+                    f"checkpoints in {root} were saved with other code ({_code_diff(origin, code)}). "
                     "Pass --fresh to start over, or --resume-stale to resume anyway (the run record notes it).")
-    write_json(run_file, {**(info or {}), "git": git, "session": session, "started_at": _now()})
+    write_json(run_file, {**(info or {}), "code": origin, "code_now": code, "session": session, "started_at": _now()})
     names = (ENV_DIR, ENV_FRESH, ENV_SESSION, ENV_KEEP)
     saved_env = {k: os.environ.get(k) for k in names}
     os.environ[ENV_DIR] = str(root)

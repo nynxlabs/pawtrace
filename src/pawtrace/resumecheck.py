@@ -15,7 +15,7 @@ given. A panel that writes outside the checkpoint store (its own result files) m
 a per-lineage folder, or the resumed run would find the straight run's output: write
 ``{scratch}`` in a ``--set`` value and each lineage gets its own folder there.
 
-The report goes to ``runs/<paper>/<panel>/resume-checks/<stamp>-s<seed>/report.json``.
+The report goes to ``runs/<paper>/<panel>/resume-checks/<stamp>-<id>-s<seed>/report.json``.
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -108,6 +109,9 @@ def _run_to_end(cmd: list[str], env: dict, log: Path, timeout_s: float | None) -
         proc = subprocess.Popen(cmd, env=env, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             code = proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            _kill_group(proc)
+            raise RuntimeError(f"child ran past --timeout-s {timeout_s:g}; killed; log {log}") from None
         except BaseException:
             _kill_group(proc)
             raise
@@ -166,7 +170,7 @@ def resume_check(project: Any, panel: Any, *, config_name: str | None, seed: int
                  timeout_s: float | None = None, keep: bool = False, out_root: Path | None = None) -> dict[str, Any]:
     from .runs import RunStore  # noqa: PLC0415
 
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:6]
     base = Path(out_root) if out_root else RunStore(project.runs_dir).dir_for(panel.id) / "resume-checks" / f"{stamp}-s{seed}"
     base.mkdir(parents=True, exist_ok=True)
     lin = {name: base / name for name in ("straight", "resumed")}
