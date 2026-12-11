@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import time
 from importlib import resources
@@ -15,6 +16,7 @@ from typing import Any
 import yaml
 
 from . import __version__
+from . import checkpoint as ckpt
 from . import modules as mod
 from . import provenance as pv
 from . import rights as rts
@@ -22,7 +24,7 @@ from .data import PanelData
 from .gates import CHECKS, OPS, GateConfigError
 from .panel import Panel, PanelError
 from .project import CONFIG_NAME, Project, ProjectError
-from .runs import WIRING_VERDICT, RunStore, git_state, last_report, latest_verdict
+from .runs import WIRING_VERDICT, RunStore, config_hash, git_state, last_report, latest_verdict
 from .spec import Paper
 
 STAGES = ("intake", "foundations", "gaps", "build", "run", "check", "audit")
@@ -370,9 +372,20 @@ def cmd_run(args: argparse.Namespace) -> int:
     worst = 0
     for seed in seeds:
         t0 = time.time()
-        data, config = panel.run(args.config, seed, overrides)
+        planned = dict(panel.configs().get(name, {}) if name else {})
+        planned.update(overrides)
+        ck_root = store.dir_for(panel.id) / "checkpoints" / f"{config_hash(planned)}-s{seed}{'w' if wiring else ''}"
+        try:
+            with ckpt.run_scope(ck_root, git=git, fresh=args.fresh, allow_stale=args.resume_stale,
+                                keep=args.keep_checkpoints, info={"panel": panel.id, "config_name": name, "seed": seed}) as scope:
+                data, config = panel.run(args.config, seed, overrides)
+        except ckpt.CheckpointError as exc:
+            raise CliError(f"{panel.id} seed {seed}: {exc}") from None
         rec = store.record_run(panel.id, data, seed=seed, config_name=name, config=config, git=git,
-                               elapsed_s=time.time() - t0, extraction=extraction, wiring_only=wiring)
+                               elapsed_s=time.time() - t0, extraction=extraction, wiring_only=wiring,
+                               checkpoints=scope.provenance())
+        if not args.keep_checkpoints:   # the run is recorded: its checkpoints have done their job
+            shutil.rmtree(ck_root, ignore_errors=True)
         rep = panel.check(data)
         store.add_check(rec, rep)
         row = {"run": rec["id"], "seed": seed, "report": rep.to_json()}
@@ -386,6 +399,46 @@ def cmd_run(args: argparse.Namespace) -> int:
         text += f"\nconfig {name} is a wiring check (run.wiring_only): the verdict is not meaningful"
     _emit(args, {"panel": panel.id, "runs": out}, text)
     return worst
+
+
+def cmd_resume_check(args: argparse.Namespace) -> int:
+    from .resumecheck import resume_check  # noqa: PLC0415
+
+    proj = _project(args)
+    panel = Panel.load(proj, args.panel)
+    name = args.config or panel.default_config_name()
+    if name is not None and name not in panel.configs():
+        raise PanelError(f"{panel.id}: no config {name!r} (have: {', '.join(panel.configs()) or 'none'})")
+    overrides = _parse_sets(args.set)
+    if not (name is not None and name in pv.wiring_configs(panel)):
+        config = dict(panel.configs().get(name, {}) if name else {})
+        config.update(overrides)
+        blockers = pv.run_blockers(panel, config)
+        if blockers:
+            raise CliError(f"{panel.id}: this config rests on figure values no person has checked (see `pawtrace run`):\n  "
+                           + "\n  ".join(blockers))
+    if args.kill_after_saves < 1:
+        raise CliError("--kill-after-saves must be at least 1")
+    rep = resume_check(proj, panel, config_name=args.config, seed=args.seed, overrides=overrides,
+                       kill_after_saves=args.kill_after_saves, kill_delay_s=args.kill_delay_s, rtol=args.rtol,
+                       atol=args.atol, timeout_s=args.timeout_s, keep=args.keep)
+    cmp = rep["compare"]
+    lines = [f"{panel.id} seed {args.seed}: straight {rep['straight_s']:.1f} s; killed after "
+             f"{rep['kill']['saves_before_kill']} checkpoint(s) (+{args.kill_delay_s:g} s), resumed from "
+             + (", ".join(f"{r['lane']}@{r['step']}" for r in rep["resumed_from"]) or "nothing")
+             + f" in {rep['resumed_s']:.1f} s"]
+    for sname, row in cmp["series"].items():
+        if "missing_in" in row:
+            lines.append(f"  {sname:<28} missing in the {row['missing_in']} run")
+            continue
+        d = max((row[p]["max_abs_diff"] for p in ("y", "yerr") if isinstance(row.get(p), dict) and "max_abs_diff" in row[p]), default=0.0)
+        lines.append(f"  {sname:<28} {'identical' if row['identical'] else ('within tolerance' if row['within_tolerance'] else 'DIFFERS')}"
+                     + ("" if row["identical"] else f" (max |diff| {d:.3g})"))
+    if rep.get("problem"):
+        lines.append(f"problem: {rep['problem']}")
+    lines.append(("PASS" if rep["passed"] else "FAIL") + f": report {rep['dir']}/report.json")
+    _emit(args, rep, "\n".join(lines))
+    return 0 if rep["passed"] else 1
 
 
 def cmd_import(args: argparse.Namespace) -> int:
@@ -802,7 +855,24 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--config", help="named config under run.configs (default: run.default_config / adopted)")
     s.add_argument("--seed", type=int, action="append", help="repeatable (default: run.seeds)")
     s.add_argument("--set", action="append", default=[], metavar="FIELD=VALUE", help="config override (repeatable)")
+    s.add_argument("--fresh", action="store_true", help="start over: delete this run's saved checkpoints instead of resuming from them")
+    s.add_argument("--resume-stale", action="store_true", help="resume from checkpoints saved at another commit of the project (the record notes it)")
+    s.add_argument("--keep-checkpoints", action="store_true", help="keep the checkpoints after the run is recorded (default: deleted)")
     s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("resume-check", parents=[common], help="run a panel straight, then killed after a checkpoint and resumed; check both give the same result")
+    s.add_argument("panel")
+    s.add_argument("--config", help="named config (default: run.default_config / adopted)")
+    s.add_argument("--seed", type=int, default=0)
+    s.add_argument("--set", action="append", default=[], metavar="FIELD=VALUE",
+                   help="config override (repeatable); {scratch} in a value becomes a per-run folder")
+    s.add_argument("--kill-after-saves", type=int, default=1, help="SIGKILL the second run after this many checkpoints (default 1)")
+    s.add_argument("--kill-delay-s", type=float, default=0.0, help="wait this long after that checkpoint first, so the kill lands mid-step")
+    s.add_argument("--rtol", type=float, default=0.0, help="relative tolerance (default 0: identical)")
+    s.add_argument("--atol", type=float, default=0.0, help="absolute tolerance (default 0: identical)")
+    s.add_argument("--timeout-s", type=float, default=None, help="cap on each of the three runs")
+    s.add_argument("--keep", action="store_true", help="keep the checkpoints and scratch folders")
+    s.set_defaults(fn=cmd_resume_check)
 
     s = sub.add_parser("import", parents=[common], help="record saved artifacts as runs (through the panel's import mapping)")
     s.add_argument("panel")

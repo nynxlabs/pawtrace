@@ -5,7 +5,8 @@ say what produced it::
 
     {"id", "panel", "source": "run" | "import", "seed", "config_name", "config",
      "config_hash", "git": {"commit", "dirty", "diff_sha256"}, "created_at",
-     "imported_from"?, "extraction"?, "wiring_only"?, "verdict"?, "data": PanelData JSON,
+     "imported_from"?, "extraction"?, "wiring_only"?, "verdict"?, "checkpoints"?, "resumed"?,
+     "data": PanelData JSON,
      "checks": [{"at", "gates_hash", "report"}]}
 
 ``wiring_only`` marks a run of a config listed in the panel's ``run.wiring_only``: it checks the
@@ -149,6 +150,7 @@ class RunStore:
         elapsed_s: float | None = None,
         extraction: str | None = None,
         wiring_only: bool = False,
+        checkpoints: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         ch = config_hash(config)
         rec = {
@@ -167,6 +169,9 @@ class RunStore:
         }
         if extraction:   # the paper extraction (source/manifest.json) in place when this ran
             rec["extraction"] = extraction
+        if checkpoints:  # pawtrace.checkpoint: what the panel saved, and where it resumed from
+            rec["checkpoints"] = checkpoints
+            rec["resumed"] = bool(checkpoints.get("resumed"))
         if wiring_only:  # run.wiring_only: a wiring check; its gate verdict means nothing
             rec["wiring_only"] = True
             rec["verdict"] = WIRING_VERDICT
