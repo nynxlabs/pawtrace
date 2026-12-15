@@ -372,6 +372,7 @@ class Hub:
         self.theme_rev_fn = theme_rev_fn
         self.theme_snapshot_fn = theme_snapshot_fn
         self.clients: set[queue.Queue] = set()
+        self.rev = 0  # bumped by every publish: views built before it may be out of date
         self.lock = threading.Lock()
         self.thread: threading.Thread | None = None
         self.stop = threading.Event()
@@ -391,6 +392,7 @@ class Hub:
 
     def publish(self, event: str, data: Any) -> None:
         with self.lock:
+            self.rev += 1
             clients = list(self.clients)
         for q in clients:
             try:

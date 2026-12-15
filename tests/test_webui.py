@@ -1372,9 +1372,13 @@ class _Counter:
         self.trees = 0
         run, init = subprocess.run, fa.Tree.__init__
 
+        self.git_here = 0  # on the thread that installed the counter (a request's)
+        me = threading.get_ident()
+
         def counted_run(argv, *a, **kw):
             if argv and argv[0] == "git":
                 self.git += 1
+                self.git_here += threading.get_ident() == me
             return run(argv, *a, **kw)
 
         def counted_init(tree, *a, **kw):
@@ -1421,7 +1425,7 @@ def test_layout_refreshes_in_the_background_after_its_ttl(git_env, monkeypatch):
     now[0] = srvmod.LAYOUT_TTL_S + 1
     n = _Counter(monkeypatch)
     assert len(st.meta()["checkouts"]) == 2  # past it: still answered from the old one, at once…
-    assert n.git == 0 or st._refreshing  # …while a background thread asks git
+    assert n.git_here == 0  # …while a background thread asks git
     deadline = time.time() + TIMEOUT
     while len(st.meta()["checkouts"]) != 3 and time.time() < deadline:
         time.sleep(0.02)
@@ -1469,6 +1473,34 @@ def test_identical_view_requests_in_flight_share_one_build(start, monkeypatch):
     assert not srv.flight.calls
     _json(_req(srv, "GET", "/api/figures?co=0", token=srv.token))  # a later request builds afresh
     assert len(calls) == 2
+
+
+def test_a_view_request_after_a_write_builds_afresh(start, monkeypatch):
+    # a refetch after a save must not join a build that started before the save landed
+    from pawtrace.webui import data as dvmod
+
+    srv = start()
+    real = dvmod.review_queue
+    gate = threading.Event()
+    calls = []
+
+    def slow_review(*a, **kw):
+        calls.append(1)
+        if len(calls) == 1:
+            gate.wait(TIMEOUT)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(dvmod, "review_queue", slow_review)
+    first = threading.Thread(target=lambda: _req(srv, "GET", "/api/review?co=0", token=srv.token))
+    first.start()
+    deadline = time.time() + TIMEOUT
+    while not srv.flight.calls and time.time() < deadline:
+        time.sleep(0.01)
+    _json(_req(srv, "POST", "/api/state", token=srv.token, body={"key": "k", "value": 1}))
+    _json(_req(srv, "GET", "/api/review?co=0", token=srv.token))  # doesn't wait for the first build
+    assert len(calls) == 2
+    gate.set()
+    first.join(TIMEOUT)
 
 
 def test_single_flight_hands_an_error_to_every_waiter():

@@ -226,6 +226,7 @@ class UiState:
         self.clock = time.monotonic
         self._layout: Layout | None = None
         self._layout_lock = threading.Lock()
+        self._rebuild_lock = threading.Lock()
         self._refreshing = False
         if share_with is None:
             self.files = dv.Files()
@@ -270,7 +271,12 @@ class UiState:
         with self._layout_lock:
             lay = self._layout
         if lay is None or _config_stamps(lay.checkouts) != lay.configs:
-            return self._store(self._build_layout())
+            with self._rebuild_lock:  # requests that see the change together share one rebuild
+                with self._layout_lock:
+                    lay = self._layout
+                if lay is None or _config_stamps(lay.checkouts) != lay.configs:
+                    lay = self._store(self._build_layout())
+            return lay
         if self.clock() - lay.at > LAYOUT_TTL_S:
             self._refresh_in_background()
         return lay
@@ -278,7 +284,8 @@ class UiState:
     def _build_layout(self) -> Layout:
         at = self.clock()
         checkouts = dv.checkouts(self.root)
-        return Layout(checkouts, self._build_spaces(checkouts), _config_stamps(checkouts), at)
+        configs = _config_stamps(checkouts)  # before reading them: an edit during the build shows as a change next time
+        return Layout(checkouts, self._build_spaces(checkouts), configs, at)
 
     def _store(self, lay: Layout) -> Layout:
         with self._layout_lock:
@@ -311,7 +318,9 @@ class UiState:
     def tree(self, own: bool = True) -> fa.Tree:
         """The project's file tree; ``own=False`` leaves out pawtrace's own folder (a workspace shows that once).
         Built once per layout and ``hide`` setting."""
-        lay = self.layout()
+        return self._tree_of(self.layout(), own)
+
+    def _tree_of(self, lay: Layout, own: bool) -> fa.Tree:
         key = (own, tuple(self.cfg.hide))
         t = lay.trees.get(key)
         if t is None:
@@ -423,7 +432,7 @@ class UiState:
     def meta(self) -> dict[str, Any]:
         """What a front end needs to start: from the kept layout, so it costs no git calls or file walks."""
         lay = self.layout()
-        tree = self.tree()
+        tree = self._tree_of(lay, True)
         return {
             "version": __version__,
             "project": self.project_name,
@@ -708,7 +717,8 @@ class _Handler(GuardedHandler):
             elif path == "/api/events":
                 self._events()
             elif path in SHARED_VIEWS:
-                key = (id(st), path, tuple(sorted((k, v) for k, v in q.items() if k != "t")))
+                # a request after a write or a file change never joins a build that started before it
+                key = (id(st), path, tuple(sorted((k, v) for k, v in q.items() if k != "t")), self.server.generation())
                 self.send_json(self.server.flight.run(key, lambda: _view(st, path, q)))
             elif path == "/api/note":
                 self.send_json(st.note(q.get("root"), q.get("rel")))
@@ -840,6 +850,13 @@ class _Handler(GuardedHandler):
 
     # -- POST ------------------------------------------------------------------
     def do_POST(self) -> None:  # noqa: N802
+        self.server.wrote()
+        try:
+            self._post()
+        finally:
+            self.server.wrote()
+
+    def _post(self) -> None:
         if not self._pick() or not self.allowed(self.headers.get(TOKEN_HEADER)):
             return
         body = self.read_json()
@@ -893,6 +910,13 @@ class _Handler(GuardedHandler):
 
     def do_PUT(self) -> None:  # noqa: N802
         """``PUT /api/file?path=P``: densk's save, against ``x-base-version`` (or ``new``)."""
+        self.server.wrote()
+        try:
+            self._put()
+        finally:
+            self.server.wrote()
+
+    def _put(self) -> None:
         if not self._pick() or not self.allowed(self.headers.get(TOKEN_HEADER)):
             return
         if urlparse(self.path).path != "/api/file":
@@ -979,7 +1003,19 @@ class UiServer(ThreadingHTTPServer):
             self.hub = fa.Hub(self.workspace_tree, lambda: fa.theme_rev(first.theme.path), lambda: fa.theme_snapshot(first.theme.path))
         self.token = token or new_token()
         self.flight = SingleFlight()
+        self.writes = 0  # bumped before and after every POST and PUT (generation())
+        self.writes_lock = threading.Lock()
         super().__init__(("127.0.0.1", port), _Handler)
+
+    def wrote(self) -> None:
+        with self.writes_lock:
+            self.writes += 1
+
+    def generation(self) -> tuple[int, ...]:
+        """Changes on every write through this server and every file change a watcher saw: the shared
+        views' key, so a refetch after either builds afresh instead of joining an older build."""
+        hubs = [self.hub, *(st.hub for st in self.states.values())]
+        return (self.writes, *(h.rev for h in hubs if h is not None))
 
     def workspace_tree(self) -> fa.WorkspaceTree:
         """Every entry's files side by side (:class:`fileapi.WorkspaceTree`), built fresh like each project's tree.

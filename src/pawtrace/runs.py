@@ -99,10 +99,11 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
-# Run records without their ``data``, per file, while the file is unchanged: (mtime_ns, size, inode) -> header.
-# Records are big (the panel's data) and a panel can have hundreds, so reading every one to find the
-# latest verdict made each overview take seconds; a record that changes on disk is read again.
-_HEADERS: dict[Path, tuple[tuple[int, int, int], dict[str, Any]]] = {}
+# Run records without their ``data``, per panel folder and file, while the file is unchanged:
+# folder -> {file: ((mtime_ns, size, inode), header)}. Records are big (the panel's data) and a panel can
+# have hundreds, so reading every one to find the latest verdict made each overview take seconds; a record
+# that changes on disk is read again, and a folder's entry holds only the files there at its last read.
+_HEADERS: dict[Path, dict[Path, tuple[tuple[int, int, int], dict[str, Any]]]] = {}
 _HEADERS_LOCK = threading.Lock()
 
 
@@ -146,22 +147,22 @@ class RunStore:
         d = self.dir_for(panel_id)
         if not d.is_dir():
             return []
-        out = []
+        with _HEADERS_LOCK:
+            old = _HEADERS.get(d, {})
+        seen: dict[Path, tuple[tuple[int, int, int], dict[str, Any]]] = {}
         for p in d.glob("*.json"):
             try:
                 st = p.stat()
             except OSError:  # removed while we looked
                 continue
             key = (st.st_mtime_ns, st.st_size, st.st_ino)
-            with _HEADERS_LOCK:
-                hit = _HEADERS.get(p)
+            hit = old.get(p)
             if hit is None or hit[0] != key:
-                head = {k: v for k, v in json.loads(p.read_text()).items() if k != "data"}
-                hit = (key, head)
-                with _HEADERS_LOCK:
-                    _HEADERS[p] = hit
-            out.append(hit[1])
-        return sorted(out, key=lambda r: (r.get("created_at") or "", r["id"]))
+                hit = (key, {k: v for k, v in json.loads(p.read_text()).items() if k != "data"})
+            seen[p] = hit
+        with _HEADERS_LOCK:
+            _HEADERS[d] = seen
+        return sorted((h for _, h in seen.values()), key=lambda r: (r.get("created_at") or "", r["id"]))
 
     def latest(self, panel_id: str) -> dict[str, Any] | None:
         recs = self.list(panel_id)
