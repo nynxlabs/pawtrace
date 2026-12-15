@@ -168,9 +168,16 @@ never written.
 
 `co` is a checkout id from `/api/meta` (default `"0"`).
 
+The server keeps a project's layout (its git checkouts and the folders the file tree serves) between
+requests: a changed `pawtrace.yaml` rebuilds it at once, and after 10 s it's rebuilt in the background
+(a new worktree shows up then), so `/api/meta` and the file routes never wait on git. The views that
+read the whole project (`home`, `paper`, `figures`, `review`, `notes`, `settings`) are built fresh, but
+identical requests in flight share one build, and run records are read once while they're unchanged.
+
 | Method | Path | Returns / does |
 |---|---|---|
 | GET | `/`, `/assets/…`, `/pdfjs/…` | the front end's files (no token; host check; strict CSP; unknown extensionless paths get `index.html`; `/app/…` redirects here) |
+| GET | `/api/health` | `{ok: true, version}`: the server is up. No project work, so it answers at once while a view is being built (the desktop app's reachability probe) |
 | GET | `/api/meta` | `{version, project, checkouts: [{id, label, branch, head, path}], notes: [{id, label, path}], spaces, can_edit, frame_ancestors, by, slug, base, projects: [{name, slug}], entries: [{kind, name, slug, tree}]}` (§ Several projects) |
 | GET | `/api/home?co=` | `{project, profile, modules_on, papers: [{id, title, year, stages: [{name, state, note}], items, items_by_status, candidates, open_items, open_questions, panels: {n, pass, fail, unchecked}, rights: {license, access, ai_tools, redistribute, open_version, copy_url}, folder}]}`; `folder` is the paper's folder in the file tree (null when the tree doesn't show it) |
 | GET | `/api/settings` | the Settings page's view of the user config (`ui.yaml`): `{values: {edit_cmd, theme, by, read_only, write_checkout, branches, frame_ancestors, hide, notes}, running, pending, overrides, version, exists, comments, writable, project, file}`; `notes` is this project's `projects.<name>.notes`; `running` is what serve runs with now (flags included); `pending` names saved keys that need a restart; 404 without a settings file, 400 when it doesn't parse |

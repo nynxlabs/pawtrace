@@ -1337,3 +1337,164 @@ def test_workspace_own_folder_with_a_real_repo_folder(tmp_path):
     paths = [n["path"] for n in t.nodes()[0]["dir"]]
     assert paths.count("pawtrace/repo") == 1  # pawtrace's docs win the name; never two rows with one path
     assert t.split("pawtrace/repo/README.md")[0].kind == "docs"
+
+
+# ---------------------------------------------------------------------------
+# Cost per request: meta and the file routes never wait on git, slow views are shared
+# ---------------------------------------------------------------------------
+
+
+def _git(*args, cwd):
+    import subprocess
+
+    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+
+@pytest.fixture
+def git_env(env):
+    """``env`` with the project in a git repo that has a second worktree (two checkouts)."""
+    _git("init", "-q", "-b", "main", cwd=env.root)
+    _git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "add", "-A", cwd=env.root)
+    _git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "init", cwd=env.root)
+    _git("worktree", "add", "-q", "-b", "side", str(env.tmp / "side"), cwd=env.root)
+    return env
+
+
+class _Counter:
+    """Counts git subprocesses and file-tree builds while it's installed."""
+
+    def __init__(self, monkeypatch):
+        import subprocess
+
+        from pawtrace.webui import fileapi as fa
+
+        self.git = 0
+        self.trees = 0
+        run, init = subprocess.run, fa.Tree.__init__
+
+        def counted_run(argv, *a, **kw):
+            if argv and argv[0] == "git":
+                self.git += 1
+            return run(argv, *a, **kw)
+
+        def counted_init(tree, *a, **kw):
+            self.trees += 1
+            init(tree, *a, **kw)
+
+        monkeypatch.setattr(subprocess, "run", counted_run)
+        monkeypatch.setattr(fa.Tree, "__init__", counted_init)
+
+
+def test_meta_and_file_routes_cost_no_git_or_tree_builds_per_request(git_env, monkeypatch):
+    # the desktop app's reachability probe and every page load ask for meta; with many worktrees,
+    # rebuilding checkouts, spaces and trees from git each time took seconds on a busy server
+    st = UiState(UiConfig(project=git_env.root, notes=[str(git_env.notes)], state_dir=git_env.tmp / "state"))
+    first = st.meta()
+    assert [c["label"] for c in first["checkouts"]] == ["main", "side"]
+    n = _Counter(monkeypatch)
+    for _ in range(5):
+        assert st.meta() == first
+        st.tree()
+        st.spaces()
+        st.file_ref(git_env.root / "papers" / "demo" / "spec.yaml", "0")
+    assert (n.git, n.trees) == (0, 0)
+
+
+def test_layout_rebuilds_at_once_when_a_config_changes(git_env):
+    st = UiState(UiConfig(project=git_env.root, notes=[str(git_env.notes)], state_dir=git_env.tmp / "state"))
+    assert [sp["label"] for sp in st.meta()["spaces"] if sp["kind"] == "checkout"] == ["main", "side"]
+    (git_env.root / "code").mkdir()
+    (git_env.root / "pawtrace.yaml").write_text("pawtrace: 1\nname: t\nprofile: minimal\ntree:\n  code: code\n")
+    assert [sp["label"] for sp in st.meta()["spaces"] if sp["kind"] == "checkout"] == ["code"]
+
+
+def test_layout_refreshes_in_the_background_after_its_ttl(git_env, monkeypatch):
+    from pawtrace.webui import server as srvmod
+
+    st = UiState(UiConfig(project=git_env.root, notes=[str(git_env.notes)], state_dir=git_env.tmp / "state"))
+    now = [0.0]
+    st.clock = lambda: now[0]
+    st._layout = None  # rebuilt on this clock
+    assert len(st.meta()["checkouts"]) == 2
+    _git("worktree", "add", "-q", "-b", "third", str(git_env.tmp / "third"), cwd=git_env.root)
+    assert len(st.meta()["checkouts"]) == 2  # within the TTL: the kept layout
+    now[0] = srvmod.LAYOUT_TTL_S + 1
+    n = _Counter(monkeypatch)
+    assert len(st.meta()["checkouts"]) == 2  # past it: still answered from the old one, at once…
+    assert n.git == 0 or st._refreshing  # …while a background thread asks git
+    deadline = time.time() + TIMEOUT
+    while len(st.meta()["checkouts"]) != 3 and time.time() < deadline:
+        time.sleep(0.02)
+    assert [c["label"] for c in st.meta()["checkouts"]] == ["main", "side", "third"]
+
+
+def test_health_answers_without_project_work(start, monkeypatch):
+    srv = start()
+    assert _json(_req(srv, "GET", "/api/health", token=srv.token)) == {"ok": True, "version": _json(_req(srv, "GET", "/api/meta", token=srv.token))["version"]}
+    assert _req(srv, "GET", "/api/health")[0] == 403  # the token, like every data route
+    n = _Counter(monkeypatch)
+    monkeypatch.setattr(UiState, "layout", lambda self: pytest.fail("health touched the project"))
+    assert _json(_req(srv, "GET", "/api/health", token=srv.token))["ok"] is True
+    assert (n.git, n.trees) == (0, 0)
+
+
+def test_identical_view_requests_in_flight_share_one_build(start, monkeypatch):
+    from pawtrace.webui import data as dvmod
+
+    srv = start()
+    real = dvmod.figures
+    gate = threading.Event()
+    calls = []
+
+    def slow_figures(*a, **kw):
+        calls.append(1)
+        gate.wait(TIMEOUT)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(dvmod, "figures", slow_figures)
+    out: list = []
+    threads = [threading.Thread(target=lambda: out.append(_json(_req(srv, "GET", "/api/figures?co=0", token=srv.token))))
+               for _ in range(3)]
+    for t in threads:
+        t.start()
+    deadline = time.time() + TIMEOUT
+    while not srv.flight.calls and time.time() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.2)  # the other two arrive and join
+    assert _json(_req(srv, "GET", "/api/meta", token=srv.token))["project"] == "t"  # meta isn't held up meanwhile
+    gate.set()
+    for t in threads:
+        t.join(TIMEOUT)
+    assert len(calls) == 1 and len(out) == 3 and out[0] == out[1] == out[2]
+    assert not srv.flight.calls
+    _json(_req(srv, "GET", "/api/figures?co=0", token=srv.token))  # a later request builds afresh
+    assert len(calls) == 2
+
+
+def test_single_flight_hands_an_error_to_every_waiter():
+    from pawtrace.webui.server import SingleFlight
+
+    sf = SingleFlight()
+    gate = threading.Event()
+    errors = []
+
+    def boom():
+        gate.wait(TIMEOUT)
+        raise ValueError("broken panel")
+
+    def call():
+        try:
+            sf.run("k", boom)
+        except ValueError as exc:
+            errors.append(str(exc))
+
+    threads = [threading.Thread(target=call) for _ in range(2)]
+    threads[0].start()
+    while not sf.calls:
+        time.sleep(0.005)
+    threads[1].start()
+    time.sleep(0.1)
+    gate.set()
+    for t in threads:
+        t.join(TIMEOUT)
+    assert errors == ["broken panel", "broken panel"] and not sf.calls

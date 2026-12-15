@@ -34,6 +34,7 @@ import secrets
 import shlex
 import subprocess
 import threading
+import time
 from dataclasses import dataclass, field
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -71,6 +72,11 @@ def default_frontend() -> Path:
     built = Path(__file__).with_name("app")
     return built if (built / "index.html").is_file() else Path(__file__).with_name("frontend")
 FILE_TYPES = {**nts.IMAGE_EXT, ".pdf": "application/pdf"}
+# How long a project's layout (its git checkouts, the folders the tree serves) is reused before it's rebuilt
+# in the background. A changed pawtrace.yaml rebuilds it at once; a new worktree shows up within this.
+LAYOUT_TTL_S = 10.0
+# GET views that read the whole project (seconds on a big one): identical requests in flight share one computation.
+SHARED_VIEWS = frozenset({"/api/home", "/api/paper", "/api/figures", "/api/review", "/api/notes", "/api/settings"})
 
 
 def slugify_entry(name: str) -> str:
@@ -138,6 +144,58 @@ def _repo_top(d: Path) -> Path | None:
 
 
 @dataclass
+class Layout:
+    """A project's checkouts and the folders its file tree serves, built from git and the checkouts'
+    pawtrace.yaml files (dozens of git calls on a project with many worktrees), kept between requests."""
+    checkouts: list[dict[str, Any]]
+    spaces: list[Space]
+    configs: tuple[Any, ...]  # each checkout's pawtrace.yaml (path, mtime_ns, size, inode): a change rebuilds at once
+    at: float  # monotonic time it was built
+    trees: dict[tuple[bool, tuple[str, ...]], fa.Tree] = field(default_factory=dict)  # (own, hide) -> tree
+
+
+def _config_stamps(checkouts: list[dict[str, Any]]) -> tuple[Any, ...]:
+    out = []
+    for c in checkouts:
+        try:
+            st = (Path(c["path"]) / CONFIG_NAME).stat()
+            out.append((c["path"], st.st_mtime_ns, st.st_size, st.st_ino))
+        except OSError:
+            out.append((c["path"], None))
+    return tuple(out)
+
+
+class SingleFlight:
+    """Identical requests in flight share one computation: the first runs it, the rest wait for its result.
+    A page that reloads while a slow view is still being built joins that build instead of starting another."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.calls: dict[Any, dict[str, Any]] = {}
+
+    def run(self, key: Any, fn: Callable[[], Any]) -> Any:
+        with self.lock:
+            call = self.calls.get(key)
+            leader = call is None
+            if leader:
+                call = self.calls[key] = {"done": threading.Event()}
+        if leader:
+            try:
+                call["result"] = fn()
+            except BaseException as exc:  # every waiter sees the same error
+                call["error"] = exc
+            finally:
+                with self.lock:
+                    self.calls.pop(key, None)
+                call["done"].set()
+        else:
+            call["done"].wait()
+        if "error" in call:
+            raise call["error"]
+        return call["result"]
+
+
+@dataclass
 class UiConfig:
     project: Path
     notes: list[str] = field(default_factory=list)
@@ -165,7 +223,10 @@ class UiState:
         self.root = Project.find(cfg.project).root
         self.roots = nts.make_roots(cfg.notes)
         self.theme = Theme(cfg.theme)
-        self.checkouts = dv.checkouts(self.root)
+        self.clock = time.monotonic
+        self._layout: Layout | None = None
+        self._layout_lock = threading.Lock()
+        self._refreshing = False
         if share_with is None:
             self.files = dv.Files()
             self.digitize: dict[str, Any] = {}  # id -> digitize Session (every project's)
@@ -197,15 +258,73 @@ class UiState:
             self.settings = Space("settings", "settings", sp.parent, sp.name, not cfg.read_only)
         self.docs, source = fa.pawtrace_docs() if cfg.docs else ({}, False)
         self.docs_writable = source and not cfg.read_only
+        self.layout()
         self.hub = fa.Hub(self.tree, lambda: fa.theme_rev(self.theme.path), lambda: fa.theme_snapshot(self.theme.path))
 
+    # -- layout: checkouts, spaces and trees, kept between requests ---------------------------
+    def layout(self) -> Layout:
+        """The current :class:`Layout`. Built on first use and again at once when a checkout's
+        pawtrace.yaml changes; past ``LAYOUT_TTL_S`` (git's answers may be stale: a new worktree, a
+        folder that appeared) the old one is served while a background thread rebuilds it, so no
+        request waits on git."""
+        with self._layout_lock:
+            lay = self._layout
+        if lay is None or _config_stamps(lay.checkouts) != lay.configs:
+            return self._store(self._build_layout())
+        if self.clock() - lay.at > LAYOUT_TTL_S:
+            self._refresh_in_background()
+        return lay
+
+    def _build_layout(self) -> Layout:
+        at = self.clock()
+        checkouts = dv.checkouts(self.root)
+        return Layout(checkouts, self._build_spaces(checkouts), _config_stamps(checkouts), at)
+
+    def _store(self, lay: Layout) -> Layout:
+        with self._layout_lock:
+            if self._layout is None or self._layout.at <= lay.at:  # never replace a newer build
+                self._layout = lay
+            return self._layout
+
+    def _refresh_in_background(self) -> None:
+        with self._layout_lock:
+            if self._refreshing:
+                return
+            self._refreshing = True
+
+        def run() -> None:
+            try:
+                self._store(self._build_layout())
+            except Exception:  # noqa: BLE001 - keep serving the old layout; the next request tries again
+                pass
+            finally:
+                with self._layout_lock:
+                    self._refreshing = False
+
+        threading.Thread(target=run, daemon=True, name="pawtrace-layout").start()
+
+    @property
+    def checkouts(self) -> list[dict[str, Any]]:
+        """The project's checkouts (:func:`data.checkouts`), from the current layout."""
+        return self.layout().checkouts
+
     def tree(self, own: bool = True) -> fa.Tree:
-        """The project's file tree; ``own=False`` leaves out pawtrace's own folder (a workspace shows that once)."""
-        return fa.Tree(self.spaces(), self.project_name, self.settings if own else None, self.docs if own else {},
-                       self.docs_writable, self.cfg.hide)
+        """The project's file tree; ``own=False`` leaves out pawtrace's own folder (a workspace shows that once).
+        Built once per layout and ``hide`` setting."""
+        lay = self.layout()
+        key = (own, tuple(self.cfg.hide))
+        t = lay.trees.get(key)
+        if t is None:
+            t = lay.trees[key] = fa.Tree(lay.spaces, self.project_name, self.settings if own else None,
+                                         self.docs if own else {}, self.docs_writable, self.cfg.hide)
+        return t
 
     # -- spaces (host interface) -------------------------------------------------
     def spaces(self) -> list[Space]:
+        """The folders the file API serves, in tree order (from the current :class:`Layout`)."""
+        return list(self.layout().spaces)
+
+    def _build_spaces(self, checkouts: list[dict[str, Any]]) -> list[Space]:
         """The folders the file API serves, in tree order.
 
         A project whose ``pawtrace.yaml`` has a ``tree:`` map shows those folders for the
@@ -219,7 +338,7 @@ class UiState:
             has_tree = bool(tree_entries(Project.load(self.root / CONFIG_NAME)))
         except ProjectError:
             has_tree = False
-        for c in self.checkouts:
+        for c in checkouts:
             try:
                 proj = Project.load(Path(c["path"]) / CONFIG_NAME)
             except ProjectError:
@@ -302,14 +421,16 @@ class UiState:
 
     # -- views ------------------------------------------------------------------
     def meta(self) -> dict[str, Any]:
-        self.checkouts = dv.checkouts(self.root)
+        """What a front end needs to start: from the kept layout, so it costs no git calls or file walks."""
+        lay = self.layout()
+        tree = self.tree()
         return {
             "version": __version__,
-            "project": Project.load(self.root / CONFIG_NAME).name,
-            "checkouts": self.checkouts,
+            "project": self.project_name,
+            "checkouts": lay.checkouts,
             "notes": [{"id": r.id, "label": r.label, "path": str(r.path)} for r in self.roots],
             "can_edit": bool(self.cfg.edit_cmd),
-            "spaces": [{**sp.to_json(), "tree": self.tree().slug_of.get(sp.id)} for sp in self.spaces()],
+            "spaces": [{**sp.to_json(), "tree": tree.slug_of.get(sp.id)} for sp in lay.spaces],
             "frame_ancestors": list(self.ancestors),
             "by": self.cfg.by,
             "slug": self.slug,
@@ -454,6 +575,49 @@ def folder_space(path: str | Path, read_only: bool = False, name: str | None = N
     return Space(f"folder:{fa.slugify(label)}", "notes", p, label, not read_only)
 
 
+def _view(st: UiState, path: str, q: dict[str, str]) -> dict[str, Any]:
+    """One of the ``SHARED_VIEWS``: built from the project's files, shared by identical requests in flight."""
+    if path == "/api/home":
+        co = q.get("co") or "0"
+        proj = st.project(co)
+        home = dv.home(proj)
+        for p in home["papers"]:  # where the paper's folder is in the file tree (None: not shown)
+            p["folder"] = (st.file_ref(proj.paper_dir(p["id"]), co) or {}).get("tree")
+        return home
+    if path == "/api/settings":
+        from . import settings as us
+
+        return us.view(st)
+    if path == "/api/paper":
+        co = q.get("co") or "0"
+        view = dv.paper_view(st.project(co), q.get("id", ""), st.files)
+        for pn in view["panels"]:
+            pn["overlay_file"] = st.file_ref(Path(pn["overlay_path"]), co) if pn.get("overlay_path") else None
+        return view
+    if path == "/api/notes":
+        notes = nts.list_notes(st.roots)
+        tree = st.tree()
+        for n in notes:
+            n["file"] = {"space": f"notes:{n['root']}", "path": n["rel"], "tree": tree.path_of(f"notes:{n['root']}", n["rel"])}
+        return {"notes": notes, "roots": [{"id": r.id, "label": r.label} for r in st.roots]}
+    if path == "/api/figures":
+        co = q.get("co") or "0"
+        figs = dv.figures(st.project(co), st.roots, st.files, by=st.cfg.by)
+        for r in figs["references"]:
+            r["file"] = st.file_ref(Path(r["abspath"]), co) if r.get("abspath") else None
+        tree = st.tree()
+        for f in figs["figures"]:
+            f["file"] = {"space": f"notes:{f['root']}", "path": f["rel"], "tree": tree.path_of(f"notes:{f['root']}", f["rel"])}
+        for r in figs["readmes"]:
+            r["file"] = {"space": f"notes:{r['root']}", "path": r["rel"], "tree": tree.path_of(f"notes:{r['root']}", r["rel"])}
+        return {**figs, "sessions": st.digitize_list()}
+    if path == "/api/review":
+        rq = dv.review_queue(st.project(q.get("co") or "0"), by=st.cfg.by)
+        rq.pop("states")
+        return rq
+    raise BadRequest("not found", 404)
+
+
 class _Handler(GuardedHandler):
     server: "UiServer"
     st: UiState  # the project this request is for (_pick)
@@ -526,6 +690,8 @@ class _Handler(GuardedHandler):
                 self.send_json({"key": key, "value": st.state.get(key)} if key else {"state": st.state.get()})
             elif path.startswith("/dz/"):
                 self._dz_get(path)
+            elif path == "/api/health":  # "is the server up": no project work, so it answers while views are busy
+                self.send_json({"ok": True, "version": __version__})
             elif path == "/api/meta":
                 self.send_json(st.meta())
             elif path == "/api/theme":
@@ -541,46 +707,11 @@ class _Handler(GuardedHandler):
                 self.send_json(fa.find(self._tree(), q.get("q", ""), int(q.get("limit") or 50)))
             elif path == "/api/events":
                 self._events()
-            elif path == "/api/home":
-                co = q.get("co") or "0"
-                proj = st.project(co)
-                home = dv.home(proj)
-                for p in home["papers"]:  # where the paper's folder is in the file tree (None: not shown)
-                    p["folder"] = (st.file_ref(proj.paper_dir(p["id"]), co) or {}).get("tree")
-                self.send_json(home)
-            elif path == "/api/settings":
-                from . import settings as us
-
-                self.send_json(us.view(st))
-            elif path == "/api/paper":
-                co = q.get("co") or "0"
-                view = dv.paper_view(st.project(co), q.get("id", ""), st.files)
-                for pn in view["panels"]:
-                    pn["overlay_file"] = st.file_ref(Path(pn["overlay_path"]), co) if pn.get("overlay_path") else None
-                self.send_json(view)
-            elif path == "/api/notes":
-                notes = nts.list_notes(st.roots)
-                tree = st.tree()
-                for n in notes:
-                    n["file"] = {"space": f"notes:{n['root']}", "path": n["rel"], "tree": tree.path_of(f"notes:{n['root']}", n["rel"])}
-                self.send_json({"notes": notes, "roots": [{"id": r.id, "label": r.label} for r in st.roots]})
+            elif path in SHARED_VIEWS:
+                key = (id(st), path, tuple(sorted((k, v) for k, v in q.items() if k != "t")))
+                self.send_json(self.server.flight.run(key, lambda: _view(st, path, q)))
             elif path == "/api/note":
                 self.send_json(st.note(q.get("root"), q.get("rel")))
-            elif path == "/api/figures":
-                co = q.get("co") or "0"
-                figs = dv.figures(st.project(co), st.roots, st.files, by=st.cfg.by)
-                for r in figs["references"]:
-                    r["file"] = st.file_ref(Path(r["abspath"]), co) if r.get("abspath") else None
-                tree = st.tree()
-                for f in figs["figures"]:
-                    f["file"] = {"space": f"notes:{f['root']}", "path": f["rel"], "tree": tree.path_of(f"notes:{f['root']}", f["rel"])}
-                for r in figs["readmes"]:
-                    r["file"] = {"space": f"notes:{r['root']}", "path": r["rel"], "tree": tree.path_of(f"notes:{r['root']}", r["rel"])}
-                self.send_json({**figs, "sessions": st.digitize_list()})
-            elif path == "/api/review":
-                rq = dv.review_queue(st.project(q.get("co") or "0"), by=st.cfg.by)
-                rq.pop("states")
-                self.send_json(rq)
             elif path == "/api/stamp":
                 self.send_json({"stamp": dv.stamp(st.project(q.get("co")), st.roots), "theme": fa.theme_rev(st.theme.path)})
             else:
@@ -847,6 +978,7 @@ class UiServer(ThreadingHTTPServer):
             first = self.state
             self.hub = fa.Hub(self.workspace_tree, lambda: fa.theme_rev(first.theme.path), lambda: fa.theme_snapshot(first.theme.path))
         self.token = token or new_token()
+        self.flight = SingleFlight()
         super().__init__(("127.0.0.1", port), _Handler)
 
     def workspace_tree(self) -> fa.WorkspaceTree:
