@@ -24,11 +24,13 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .data import PanelData
+from . import yamlio
 from .gates import GateReport
 from .project import git_top
 
@@ -48,10 +50,8 @@ def meaningful(records: list[dict[str, Any]], wiring: Any = ()) -> list[dict[str
 
 def wiring_names(project: Any, panel_id: str) -> list[str]:
     """``run.wiring_only`` of a panel, read straight from its YAML ([] when it can't be read)."""
-    import yaml  # noqa: PLC0415
-
     try:
-        cfg = yaml.safe_load(project.panel_path(panel_id).read_text()) or {}
+        cfg = yamlio.safe_load(project.panel_path(panel_id).read_text()) or {}
         raw = (cfg.get("run") or {}).get("wiring_only") or []
     except Exception:  # noqa: BLE001 - a broken panel shows elsewhere
         return []
@@ -59,8 +59,8 @@ def wiring_names(project: Any, panel_id: str) -> list[str]:
 
 
 def latest_verdict(store: "RunStore", project: Any, panel_id: str) -> dict[str, Any] | None:
-    """The newest record whose verdict counts (wiring checks skipped)."""
-    recs = meaningful(store.list(panel_id), wiring_names(project, panel_id))
+    """The newest record whose verdict counts (wiring checks skipped), without its ``data`` (:meth:`RunStore.headers`)."""
+    recs = meaningful(store.headers(panel_id), wiring_names(project, panel_id))
     return recs[-1] if recs else None
 
 
@@ -99,6 +99,13 @@ def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
+# Run records without their ``data``, per file, while the file is unchanged: (mtime_ns, size, inode) -> header.
+# Records are big (the panel's data) and a panel can have hundreds, so reading every one to find the
+# latest verdict made each overview take seconds; a record that changes on disk is read again.
+_HEADERS: dict[Path, tuple[tuple[int, int, int], dict[str, Any]]] = {}
+_HEADERS_LOCK = threading.Lock()
+
+
 class RunStore:
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -132,6 +139,29 @@ class RunStore:
             return []
         recs = [json.loads(p.read_text()) for p in d.glob("*.json")]
         return sorted(recs, key=lambda r: (r.get("created_at") or "", r["id"]))
+
+    def headers(self, panel_id: str) -> list[dict[str, Any]]:
+        """:meth:`list` without each record's ``data``: what verdicts and counts need. Each file is
+        parsed once and reused while its mtime, size and inode stay the same. Treat them as read-only."""
+        d = self.dir_for(panel_id)
+        if not d.is_dir():
+            return []
+        out = []
+        for p in d.glob("*.json"):
+            try:
+                st = p.stat()
+            except OSError:  # removed while we looked
+                continue
+            key = (st.st_mtime_ns, st.st_size, st.st_ino)
+            with _HEADERS_LOCK:
+                hit = _HEADERS.get(p)
+            if hit is None or hit[0] != key:
+                head = {k: v for k, v in json.loads(p.read_text()).items() if k != "data"}
+                hit = (key, head)
+                with _HEADERS_LOCK:
+                    _HEADERS[p] = hit
+            out.append(hit[1])
+        return sorted(out, key=lambda r: (r.get("created_at") or "", r["id"]))
 
     def latest(self, panel_id: str) -> dict[str, Any] | None:
         recs = self.list(panel_id)

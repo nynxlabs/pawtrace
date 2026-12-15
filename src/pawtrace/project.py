@@ -23,6 +23,7 @@ from typing import Any
 import yaml
 
 from . import modules as mod
+from . import yamlio
 
 CONFIG_NAME = "pawtrace.yaml"
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -87,7 +88,7 @@ class Project:
     @classmethod
     def load(cls, path: str | Path) -> "Project":
         path = Path(path)
-        cfg = yaml.safe_load(path.read_text()) or {}
+        cfg = yamlio.safe_load(path.read_text()) or {}
         if not isinstance(cfg, dict):
             raise ProjectError(f"{path}: expected a mapping")
         return cls(path.parent, cfg)

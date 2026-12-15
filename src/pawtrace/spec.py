@@ -35,9 +35,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from . import rights as rts
+from . import yamlio
 
 ITEM_KINDS = ("equation", "parameter", "protocol", "architecture", "data", "panel", "claim", "foundation", "other")
 ITEM_STATUS = ("stated", "missing", "ambiguous", "contradicted")
@@ -51,7 +50,7 @@ CODE_USE = ("allowed", "reference-only", "off-limits")
 def load_yaml(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
-    obj = yaml.safe_load(path.read_text()) or {}
+    obj = yamlio.safe_load(path.read_text()) or {}
     if not isinstance(obj, dict):
         raise ValueError(f"{path}: expected a mapping")
     return obj

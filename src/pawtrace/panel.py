@@ -32,9 +32,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import yaml
 
-from . import formats
+from . import formats, yamlio
 from .data import PanelData, Series, coerce_panel_data, sort_and_bin
 from .gates import GateReport, evaluate, gates_hash, validate
 from .project import Project
@@ -64,7 +63,7 @@ class Panel:
     def load(cls, project: Project, ref: str) -> "Panel":
         pid = project.resolve_panel_id(ref)
         path = project.panel_path(pid)
-        cfg = yaml.safe_load(path.read_text()) or {}
+        cfg = yamlio.safe_load(path.read_text()) or {}
         if not isinstance(cfg, dict):
             raise PanelError(f"{path}: expected a mapping")
         return cls(pid, cfg, path, project)

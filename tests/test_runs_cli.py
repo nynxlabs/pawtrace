@@ -679,3 +679,24 @@ def test_git_state_skips_a_repo_that_ignores_the_project(tmp_path):
         d.mkdir(parents=True)
         (d / "pawtrace.yaml").write_text("pawtrace: 1\nname: p\nprofile: minimal\n")
         assert git_state(d)["commit"] == want
+
+
+def test_run_headers_are_parsed_once_while_the_file_is_unchanged(tmp_path, monkeypatch):
+    # the overview's latest verdicts read every record of every panel: parse each once, drop its data
+    import pawtrace.runs as runs
+
+    store = RunStore(tmp_path / "runs")
+    for i in range(3):
+        store.save({"id": f"r{i}", "panel": "p/a", "created_at": f"2026-01-0{i + 1}", "data": {"big": list(range(100))},
+                    "checks": [{"report": {"pass": i == 2}}]})
+    heads = store.headers("p/a")
+    assert [h["id"] for h in heads] == ["r0", "r1", "r2"] and all("data" not in h for h in heads)
+    loads = []
+    real = runs.json.loads
+    monkeypatch.setattr(runs.json, "loads", lambda s, *a, **kw: loads.append(1) or real(s, *a, **kw))
+    assert store.headers("p/a") == heads and loads == []
+    rec = store.load("p/a", "r1")
+    loads.clear()
+    store.add_check(rec, type("R", (), {"gates_hash": "g", "to_json": lambda self: {"pass": True}})())
+    assert store.headers("p/a")[1]["checks"][-1]["report"] == {"pass": True} and len(loads) == 1
+    assert store.list("p/a")[0]["data"] == {"big": list(range(100))}  # list() still has everything
