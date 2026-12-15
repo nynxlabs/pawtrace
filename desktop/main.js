@@ -81,10 +81,15 @@ async function waiting(message) {
   await win.webContents.executeJavaScript(`document.getElementById("msg").textContent = ${JSON.stringify(message)}`).catch(() => {});
 }
 
+// Whether the server answers: /api/health does no project work, so a server busy building a big view
+// still answers at once (servers before it: /api/meta). The timeout only catches a server that's gone.
+const PROBE_TIMEOUT_MS = 10000;
 async function reachable(s) {
+  const probe = (route) =>
+    fetch(`${s.origin}${route}`, { headers: { "X-Pawtrace-Token": s.token }, signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
   try {
-    const r = await fetch(`${s.origin}/api/meta`, { headers: { "X-Pawtrace-Token": s.token }, signal: AbortSignal.timeout(4000) });
-    return r.ok;
+    const r = await probe("/api/health");
+    return r.ok || (r.status === 404 && (await probe("/api/meta")).ok);
   } catch {
     return false;
   }
