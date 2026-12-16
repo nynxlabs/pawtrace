@@ -539,7 +539,8 @@ def cmd_import(args: argparse.Namespace) -> int:
         out.append(row)
     if not args.config and not args.role and panel.configs():
         warnings.append(f"no --config: stage scores count {'these imports' if len(out) > 1 else 'this import'} as "
-                        f"{panel.id}'s default config only while no named record of it is on the seed "
+                        f"{panel.id}'s scored config only until the panel has a named import, and any later "
+                        f"unnamed import on the seed replaces {'them' if len(out) > 1 else 'it'} "
                         f"(name it: --config {panel.default_config_name()})")
     warnings += hl.missing_sensitivities(proj, panel.paper, panel.id)
     def fmt(r: dict[str, Any]) -> str:

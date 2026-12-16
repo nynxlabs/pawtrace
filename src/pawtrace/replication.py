@@ -318,10 +318,12 @@ def _on_seed(r: dict[str, Any], seed: int) -> bool:
 
 
 def _pick(recs: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Of the candidate records on one seed, the one that stands for the scored config: the newest
-    named one (a run, or an import with ``--config``), else the newest unnamed import."""
-    named = [r for r in recs if r.get("source") != "import" or r.get("config_name") is not None]
-    return (named or recs)[-1] if recs else None
+    """The newest candidate record on one seed (the candidates are already matched on config)."""
+    return recs[-1] if recs else None
+
+
+def _named_import(r: dict[str, Any]) -> bool:
+    return r.get("source") == "import" and r.get("config_name") is not None
 
 
 def _verdict(rep: dict[str, Any]) -> dict[str, Any]:
@@ -346,7 +348,9 @@ def _sensitivity_rows(panel: Panel, recs: list[dict[str, Any]], mode: str, want_
         row: dict[str, Any] = {"label": label}
         if mode == "mean" and len(seeds) > 1:
             chosen = [by_seed[k] for k in seeds]
-            combined, _, _ = hl.combine([PanelData.from_json(r["data"]) for r in chosen])
+            combined, _, left_out = hl.combine([PanelData.from_json(r["data"]) for r in chosen])
+            if left_out:  # not in every seed (or not on one x): its gates show as skipped, and why
+                row["left_out"] = left_out
             rep = panel.check(combined, partial=True).to_json()
             per = [panel.check_record(r).to_json() for r in chosen]
             row.update({"combine": "mean", "seed_set": hl.seed_set(chosen),
@@ -373,8 +377,8 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
     stage, of one config: ``config``, else the panel's default (``run.default_config`` else
     ``adopted``, so a deviation under test doesn't count); a panel without that config falls back to
     its default. A run counts when its config name matches; an import when it names that config
-    (``pawtrace import --config``) or names none (records from before ``--config``), a named record
-    on a seed winning over an unnamed one.
+    (``pawtrace import --config``). Imports that name none (from before ``--config``) count too, as
+    they always did, until the panel has a named import in the stage; then they stop counting.
 
     Which seeds (:mod:`pawtrace.headline`): ``run.headline: first-seed`` (the default) scores the
     record on ``seed``, else the first listed seed (``run.seeds[0]``), so the score doesn't depend
@@ -405,11 +409,14 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
         row["config"] = default
         all_recs = [r for r in meaningful(store.list(pid), wiring_names(project, pid))
                     if _stage_of_record(r) == stage or (legacy and not _stage_of_record(r))]
+        heads = [r for r in all_recs if not is_sensitivity(r)]
+        # unnamed imports (from before `import --config`) count as before, until the panel has a
+        # named import in this stage; from then on only named records do, panel-wide
+        legacy_imports = not any(_named_import(r) for r in heads)
         cands = [
-            r for r in all_recs
-            if not is_sensitivity(r)
-            and (default is None or r.get("config_name") == default
-                 or (r.get("source") == "import" and r.get("config_name") is None))
+            r for r in heads
+            if default is None or r.get("config_name") == default
+            or (legacy_imports and r.get("source") == "import" and r.get("config_name") is None)
         ]
         n_required = sum(1 for g in (panel.gate_cfg().get("gates") or {}).values() if (g or {}).get("required", True))
         if mode == "mean":

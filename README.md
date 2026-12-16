@@ -344,8 +344,8 @@ one record: importing it again under another config, role or label is refused.
   panel's default config on its first listed seed against the current gates (`freeze --config`
   / `--seed` pick others; `--unstamped-runs` counts runs from before stages existed, for a
   backfill). `stage report` reads every branch's snapshots through their tags. An import counts
-  for the config it names (`import --config`); one that names none (an import from before
-  `--config`) counts only while no named record of the scored config is on that seed.
+  for the config it names (`import --config`); imports that name none (from before `--config`)
+  count as they always did until the panel has a named import, then stop counting.
 - **A mean over seeds.** When the paper's numbers rest on several runs, list them all and say how
   they combine: `run.seeds: "0-15"` with `run.headline: mean` scores the mean over every listed
   seed (one record per seed; `freeze` refuses while any is missing), each series averaged and the

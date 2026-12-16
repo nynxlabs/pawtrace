@@ -14,8 +14,8 @@ labelled sensitivity reading, not the panel's result: status, the app's verdicts
 (the headline) skip it, ``stage report`` lists it beside the headline, and its gates are only those
 whose series it holds (it may cover part of the panel, one scenario say). Records without a role
 are the headline's. An import's ``config_name`` is the run config it stands for (``pawtrace import
---config``); stage scores match on it, and an import without one counts as the scored config only
-while no named record of that config is on the seed (records from before ``--config`` existed).
+--config``); stage scores match on it, and imports without one (from before ``--config``) count as
+the scored config only until the panel has a named import.
 
 ``wiring_only`` marks a run of a config listed in the panel's ``run.wiring_only``: it checks the
 plumbing, and its gate verdict means nothing (status, seed-stats and final runs skip it).
@@ -260,6 +260,8 @@ class RunStore:
         if existing.exists():
             old = json.loads(existing.read_text())
             want = {"config_name": config_name, "role": role, "label": label}
+            if info.get("seed") is not None:
+                want["seed"] = info["seed"]
             have = {k: old.get(k) for k in want}
             if want != have:
                 raise ValueError(f"{source} is already imported as {rid} with "

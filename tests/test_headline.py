@@ -133,12 +133,24 @@ def test_an_import_of_another_config_cant_become_the_headline(staged, tmp_path, 
     assert jcall(capsys, staged, "import", "p1", str(other), "--config", "paper_only")[0] == 1   # newer, seed 0
     p1 = rp.score(proj, "demo", "paper-only", legacy=True)["panels"]["demo/p1"]
     assert p1["config"] == "adopted" and p1["pass"] is True
-    # an unnamed import (from before --config) doesn't displace a named one either
+    # once the panel has a named import, unnamed ones (from before --config) stop counting, on every seed
     unnamed = panel_json(tmp_path / "unnamed.panel.json", a=0.5, seed=0)
     code, data = jcall(capsys, staged, "import", "p1", str(unnamed))
     assert any("no --config" in w for w in data["warnings"])
     p1 = rp.score(proj, "demo", "paper-only", legacy=True)["panels"]["demo/p1"]
     assert p1["config"] == "adopted" and p1["pass"] is True
+    assert jcall(capsys, staged, "import", "p1", str(panel_json(tmp_path / "u1.panel.json", a=2.0, seed=1)))[0] == 0
+    one = rp.score(proj, "demo", "paper-only", legacy=True, seed=1)["panels"]["demo/p1"]
+    assert one.get("run") is None
+
+
+def test_runs_and_unnamed_imports_keep_the_old_newest_rule(staged, tmp_path, capsys):
+    """Before any named import, the newest of a run and an unnamed import scores, as it always did."""
+    proj = Project.find(staged)
+    assert jcall(capsys, staged, "run", "p1")[0] == 0                         # adopted, passes
+    assert jcall(capsys, staged, "import", "p1", str(panel_json(tmp_path / "u.panel.json", a=0.5, seed=0)))[0] == 1
+    p1 = rp.score(proj, "demo", "paper-only", legacy=True)["panels"]["demo/p1"]
+    assert p1["config"] is None and p1["pass"] is False
 
 
 def test_unnamed_imports_still_score_as_before(staged, tmp_path, capsys):
@@ -158,6 +170,11 @@ def test_import_without_a_mapping_reads_the_seed_from_meta_or_the_flag(staged, t
     g = panel_json(tmp_path / "b.panel.json", a=2.0, seed=1)
     code, data = jcall(capsys, staged, "import", "p1", str(g), "--seed", "7")
     assert data["imported"][0]["seed"] == 7
+    code, data = jcall(capsys, staged, "import", "p1", str(g), "--seed", "8")   # same file, another seed
+    assert code == 2 and "already imported" in data["error"]
+    edit_yaml(staged, PANEL, lambda o: o["run"].update(seeds=[2, 0, 2]))
+    from pawtrace.panel import Panel
+    assert Panel.load(Project.find(staged), "p1").seeds() == [2, 0]
 
 
 # -- a mean-over-seeds headline ---------------------------------------------------------------
@@ -219,6 +236,12 @@ def test_sensitivity_readings_follow_the_mean_headline(staged, tmp_path, capsys)
     (s,) = p1["sensitivity"]
     assert s["combine"] == "mean" and s["seed_set"]["seeds"] == [0, 1]
     assert s["metrics"]["m"] == pytest.approx(5.0) and s["pass"] is True and s["seeds_passing"] == 1
+    # a series one seed lacks is left out of the mean, and says so
+    f = tmp_path / "low2.panel.json"
+    f.write_text(json.dumps(PanelData(series={"w": Series.from_y([1.0])}, meta={"seed": 2}).to_json()))
+    jcall(capsys, staged, "import", "p1", str(f), "--role", "sensitivity", "--label", "low a")
+    (s,) = rp.score(proj, "demo", "paper-only", legacy=True)["panels"]["demo/p1"]["sensitivity"]
+    assert s["left_out"] == ["y", "w"] and s["skipped"] == ["g"]
 
 
 def test_combine_leaves_out_series_that_dont_line_up():

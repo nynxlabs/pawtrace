@@ -143,7 +143,7 @@ class Panel:
             from .prereg import parse_seeds
 
             return parse_seeds(raw)
-        return [int(s) for s in (raw if isinstance(raw, list) else [raw])]
+        return list(dict.fromkeys(int(s) for s in (raw if isinstance(raw, list) else [raw])))  # each seed once
 
     def headline(self) -> str:
         """How a stage score reads this panel's seeds (``run.headline``): ``first-seed`` (default)
