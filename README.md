@@ -320,6 +320,18 @@ pawtrace stage freeze smith2024 --name final
 pawtrace stage report smith2024                    # paper-only/first-pass 13/31 → code/final 22/31, and what each changed
 ```
 
+Importing runs made elsewhere (no `import:` mapping, or a `*.panel.json` file: PanelData JSON
+whose `meta.seed` / `meta.config` / `meta.commit` fill the record; `--seed` overrides):
+
+```bash
+pawtrace import smith2024/fig2 runs/seed*.panel.json --config adopted                  # the headline's records
+pawtrace import smith2024/fig2 low/seed*.panel.json --role sensitivity --label "low drive"  # beside it
+```
+
+`import` warns when a record lacks an output the panel declares (`outputs:`), when it names no
+config, and when an adopted ledger entry's sensitivity reading still has no record. One file is
+one record: importing it again under another config, role or label is refused.
+
 - **Frozen is immutable.** A snapshot holds a hash of every spec item, ledger entry, author
   question (what was asked; answers can come later), panel gate config and run config, the
   commit and its score; its tag is on the commit that adds it. Once a later stage builds on it,
@@ -331,7 +343,27 @@ pawtrace stage report smith2024                    # paper-only/first-pass 13/31
   in a stage still counts its gates), judged by re-checking the stage's latest run of each
   panel's default config on its first listed seed against the current gates (`freeze --config`
   / `--seed` pick others; `--unstamped-runs` counts runs from before stages existed, for a
-  backfill). `stage report` reads every branch's snapshots through their tags.
+  backfill). `stage report` reads every branch's snapshots through their tags. An import counts
+  for the config it names (`import --config`); one that names none (an import from before
+  `--config`) counts only while no named record of the scored config is on that seed.
+- **A mean over seeds.** When the paper's numbers rest on several runs, list them all and say how
+  they combine: `run.seeds: "0-15"` with `run.headline: mean` scores the mean over every listed
+  seed (one record per seed; `freeze` refuses while any is missing), each series averaged and the
+  gates judged on the mean. The snapshot records the seed set (seeds, record ids, a hash over
+  their data, which lint checks against the records), how many seeds pass on their own, and the
+  spread: mean, sd, min and max of every scalar metric and of every series up to 64 points.
+  `--seed` still freezes one seed. Lint warns when a panel's seeds disagree with the ledger entry
+  that says how many repeats there are (`run.seeds_from: <entry>`, else an adopted entry on one of
+  the panel's items named like `*.repeats` / `*.seeds`), and when several seeds are listed without
+  `run.headline`.
+- **Sensitivity readings** sit beside the headline, never in it:
+  `pawtrace import <panel> files… --role sensitivity --label "s2 low drive 0.212 nA"`. Status, the
+  app, seed-stats' config groups and stage scores skip them; `stage report` lists each label per
+  snapshot, checked on the gates of the series it holds (a record of one scenario of a
+  three-scenario panel is checked on that scenario's gates; the rest show as not checked), as a
+  mean over its seeds when the panel's headline is a mean. A ledger entry that adopts a
+  sensitivity check names it (`sensitivity: [{panel, label}]`), and `import` and `lint` warn
+  while no record carries that label.
 - **The lock.** `pawtrace code open` (or `pawtrace code declare` for code read some other way)
   records an exposure in `stages/exposures.yaml`, in the worktree's git folder, and for
   `$PAWTRACE_ACTOR` in pawtrace's state folder. While a branch is in `paper-only`, any of those

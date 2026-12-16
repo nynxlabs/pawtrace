@@ -54,6 +54,21 @@ stage later, in its own paper folder).
    have two snapshots (e.g. `--name informed --config code_informed`, then `--name as-run
    --config code_as_run`: gap-fills from the code, then also the code's departures from the paper).
 
+## What a score stands on
+
+- **Seeds.** Before any freeze, check the panel's `run.seeds` against the ledger's repeats entry
+  (lint warns when they differ). When the paper's numbers rest on several runs, list every seed
+  you ran and set `run.headline: mean`: the score is then the mean over those seeds, and the
+  snapshot keeps the seed set, the spread and how many seeds pass alone. Don't freeze a one-seed
+  headline when you ran sixteen; and a mean needs every listed seed recorded (freeze refuses).
+- **Which config.** Import the headline's records with `--config <name>`, so no other import on
+  the same seed (a variant, a rerun) can take its place.
+- **Sensitivity checks.** A reading that varies something to see if the result holds (another
+  drive level, another error form) is not the headline: import it with `--role sensitivity
+  --label "<what it varies>"`. It may hold part of the panel (one scenario); it's checked only on
+  the gates of the series it holds and listed beside the headline in `stage report`. The ledger
+  entry that adopts it says so: `sensitivity: [{panel: <panel>, label: "<label>"}]`.
+
 ## The authors stage
 
 Same as the code stage, from the code snapshot: `pawtrace stage open <paper> --stage authors`,
