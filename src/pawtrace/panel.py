@@ -10,10 +10,15 @@ Panel YAML keys (see ``docs/panel-format.md``)::
     panel / title / claim / spec_items
     outputs:     {name: {kind, x, y}}                 # what the function returns
     run:         {entry: "pkg.mod:fn" | "path.py:fn", pythonpath: [...],
-                  configs: {paper_only: {...}, adopted: {...}}, default_config, seeds,
+                  configs: {paper_only: {...}, adopted: {...}}, default_config,
+                  seeds: [0, 1] | "0-15",
+                  headline: first-seed | mean,             # how stage scores combine the seeds
+                  seeds_from: <ledger entry id>,           # the entry that says how many repeats (lint)
                   wiring_only: [config names whose verdicts mean nothing],
                   sources: {config key: source}}      # config values read off a figure
-    import:      {format: json-fields, series: {name: {y: field, x?: field}}, seed, config, commit}
+    import:      {format: json-fields | panel-json, series: {name: {y: field, x?: field}}, seed, config, commit}
+                 # no import: mapping (or a *.panel.json file): the file is PanelData JSON, and
+                 # seed / config / commit default to its meta.seed / meta.config / meta.commit
     references:  {name: {path, format, series, bin_near_duplicates, transform, status, figure?, source}}
                  # source: text | {from: figure, figure, method: digitize|by-eye, by: human|agent}
                  # (pawtrace.provenance; gates take the same source: for thresholds read off a figure)
@@ -42,6 +47,9 @@ from .provenance import lint_panel
 
 class PanelError(RuntimeError):
     pass
+
+
+HEADLINES = ("first-seed", "mean")
 
 
 @dataclass
@@ -128,7 +136,19 @@ class Panel:
         return "adopted" if "adopted" in cfgs else (next(iter(cfgs)) if cfgs else None)
 
     def seeds(self) -> list[int]:
-        return [int(s) for s in ((self.cfg.get("run") or {}).get("seeds") or [0])]
+        raw = (self.cfg.get("run") or {}).get("seeds")
+        if raw is None or raw == []:
+            return [0]
+        if isinstance(raw, str):  # "0-15" / "0-3,7"
+            from .prereg import parse_seeds
+
+            return parse_seeds(raw)
+        return [int(s) for s in (raw if isinstance(raw, list) else [raw])]
+
+    def headline(self) -> str:
+        """How a stage score reads this panel's seeds (``run.headline``): ``first-seed`` (default)
+        scores the first listed seed's record; ``mean`` scores the mean over every listed seed."""
+        return str((self.cfg.get("run") or {}).get("headline") or "first-seed")
 
     def entry(self) -> Any:
         run = self.cfg.get("run") or {}
@@ -174,10 +194,14 @@ class Panel:
         Returns (data, info) with ``info`` = {seed, config, commit} when the mapping names them.
         """
         spec = self.cfg.get("import") or {}
-        fmt = spec.get("format", "json-fields")
         path = Path(path)
+        bare = not spec or path.name.endswith(".panel.json")
+        fmt = "panel-json" if bare else spec.get("format", "json-fields")
         if fmt == "panel-json":
-            data, payload = PanelData.load(path), {}
+            payload = json.loads(path.read_text())
+            data = PanelData.from_json(payload)
+            if bare:  # no mapping: the record's seed / config / commit come from the file's meta
+                spec = {k: f"meta.{k}" for k in ("seed", "config", "commit")}
         elif fmt == "json-fields":
             payload = json.loads(path.read_text())
             series: dict[str, Series] = {}
@@ -193,7 +217,7 @@ class Panel:
             raise PanelError(f"unknown import format {fmt!r} (json-fields, panel-json)")
         info: dict[str, Any] = {}
         for key in ("seed", "config", "commit"):
-            if spec.get(key):
+            if spec.get(key) and _field(payload, spec[key]) is not None:
                 info[key] = _field(payload, spec[key])
         return data, info
 
@@ -203,8 +227,16 @@ class Panel:
         inp.update({f"ref.{k}": r.series for k, r in self.references().items()})
         return inp
 
-    def check(self, data: PanelData) -> GateReport:
-        return evaluate(self.gate_cfg(), self.inputs(data))
+    def check(self, data: PanelData, *, partial: bool = False) -> GateReport:
+        """Evaluate the gates on ``data``. ``partial``: only the gates whose run series ``data``
+        holds (a sensitivity record of part of the panel); the rest are listed as skipped."""
+        return evaluate(self.gate_cfg(), self.inputs(data), partial=partial)
+
+    def check_record(self, rec: dict[str, Any]) -> GateReport:
+        """Check a run record the way its role asks: a sensitivity record on the gates of the series it holds."""
+        from .runs import is_sensitivity
+
+        return self.check(PanelData.from_json(rec["data"]), partial=is_sensitivity(rec))
 
     def lint(self) -> list[dict[str, str]]:
         """Problems (level error/warn) a person or agent should fix before trusting results."""
@@ -236,6 +268,12 @@ class Panel:
         for name in (wo if isinstance(wo, list) else [wo]):
             if str(name) not in cfgs:
                 add("error", f"run.wiring_only names {name!r}, which isn't under run.configs")
+        if str(run.get("headline") or "first-seed") not in HEADLINES:
+            add("error", f"run.headline {run.get('headline')!r}: one of {', '.join(HEADLINES)}")
+        try:
+            self.seeds()
+        except Exception as exc:  # noqa: BLE001
+            add("error", f"run.seeds: {exc}")
         for key in (run.get("sources") or {}):
             if not any(isinstance(c, dict) and _field(c, str(key)) is not None for c in cfgs.values()):
                 add("warn", f"run.sources.{key}: no config under run.configs has it")

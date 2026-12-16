@@ -17,7 +17,9 @@ Files, all under ``papers/<paper>/stages/`` and written by the tool (never by ha
       paper, stage, name, base, frozen_at, actor?, commit, tag, note?,
       items: {id: hash}, entries: {id: hash}, questions: {id: hash},
       item_info: {id: {status, stage?}}, entry_info: {id: {item, type, source, status, stage?, revises?, contradicts_paper?}},
-      open_items: [...], panels: {panel: {gates_hash, configs: {name: hash}, run?, seed?, n_passed, n_required, pass?}},
+      open_items: [...], panels: {panel: {gates_hash, configs: {name: hash}, run?, seed?, n_passed, n_required, pass?,
+                                          headline?: mean, seeds?, seed_set?, seeds_passing?, spread?, missing_seeds?,
+                                          sensitivity?: [{label, n_passed, n_required, pass, skipped, ...}]}},
       score: {gates_passed, gates_required, panels_passed, panels_run, panels}, hash
     exposures.yaml                # who read the authors' code, what, when (append-only)
 
@@ -62,7 +64,8 @@ import yaml
 from .data import PanelData
 from .panel import Panel
 from .project import Project, git_top
-from .runs import RunStore, config_hash, meaningful, now, wiring_names
+from . import headline as hl
+from .runs import RunStore, config_hash, is_sensitivity, meaningful, now, wiring_names
 from .spec import Paper
 
 STAGE_ORDER = ("paper-only", "code", "authors")
@@ -310,18 +313,80 @@ def _stage_of_record(rec: dict[str, Any]) -> str | None:
     return rec.get("stage")
 
 
+def _on_seed(r: dict[str, Any], seed: int) -> bool:
+    return r.get("seed") is not None and int(r["seed"]) == seed
+
+
+def _pick(recs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Of the candidate records on one seed, the one that stands for the scored config: the newest
+    named one (a run, or an import with ``--config``), else the newest unnamed import."""
+    named = [r for r in recs if r.get("source") != "import" or r.get("config_name") is not None]
+    return (named or recs)[-1] if recs else None
+
+
+def _verdict(rep: dict[str, Any]) -> dict[str, Any]:
+    return {"n_passed": rep["n_passed"], "n_required": rep["n_required"], "pass": bool(rep["pass"]),
+            "failing": [g for g, r in rep["gates"].items() if r.get("required", True) and not r["pass"]]}
+
+
+def _scalars(metrics: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in (metrics or {}).items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+
+
+def _sensitivity_rows(panel: Panel, recs: list[dict[str, Any]], mode: str, want_seed: int) -> list[dict[str, Any]]:
+    """Each sensitivity label's reading, checked on the gates of the series it holds: the mean
+    over its seeds when the panel's headline is a mean, else its record on the scored seed (or its
+    lowest seed)."""
+    groups: dict[str, dict[Any, dict[str, Any]]] = {}
+    for r in recs:  # oldest first, so the newest record of a seed wins
+        groups.setdefault(str(r.get("label")), {})[r.get("seed")] = r
+    out = []
+    for label, by_seed in groups.items():
+        seeds = sorted((k for k in by_seed if k is not None), key=int)
+        row: dict[str, Any] = {"label": label}
+        if mode == "mean" and len(seeds) > 1:
+            chosen = [by_seed[k] for k in seeds]
+            combined, _, _ = hl.combine([PanelData.from_json(r["data"]) for r in chosen])
+            rep = panel.check(combined, partial=True).to_json()
+            per = [panel.check_record(r).to_json() for r in chosen]
+            row.update({"combine": "mean", "seed_set": hl.seed_set(chosen),
+                        "seeds_passing": sum(bool(x["pass"]) for x in per)})
+            row["spread"] = {"metrics": hl.metric_spread(per)}
+        else:
+            key = want_seed if want_seed in by_seed or str(want_seed) in by_seed else (seeds[0] if seeds else None)
+            r = by_seed.get(key, by_seed.get(str(key))) or list(by_seed.values())[-1]
+            rep = panel.check_record(r).to_json()
+            row.update({"run": r["id"], "seed": r.get("seed")})
+        row.update(_verdict(rep))
+        row["skipped"] = sorted(rep.get("skipped") or {})
+        row["metrics"] = _scalars(rep.get("metrics"))
+        out.append(row)
+    return out
+
+
 def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str | None = None,
           seed: int | None = None) -> dict[str, Any]:
-    """Per-panel gate score of ``stage``: the latest meaningful run of one config on one seed,
-    recorded in that stage, judged by the panel's gates now (re-evaluated on the stored data, so
-    every stage is judged by the same gates).
+    """Per-panel gate score of ``stage``: the panel's headline in that stage, judged by the
+    panel's gates now (re-evaluated on the stored data, so every stage is judged by the same gates).
 
-    ``config``: the run config to score (default: the panel's default config, ``run.default_config``
-    else ``adopted``, so a deviation under test doesn't count); a panel without that config falls
-    back to its default. ``seed``: default the panel's first listed seed (``run.seeds[0]``), so the
-    score doesn't depend on which seed ran last. ``legacy``: runs recorded before stages existed
-    (no ``stage`` stamp) count too — the first stage of a branch, or a backfill. Panels with no
-    such run still count their required gates in the denominator."""
+    Which records: meaningful ones (no wiring checks, no ``role: sensitivity``) recorded in that
+    stage, of one config: ``config``, else the panel's default (``run.default_config`` else
+    ``adopted``, so a deviation under test doesn't count); a panel without that config falls back to
+    its default. A run counts when its config name matches; an import when it names that config
+    (``pawtrace import --config``) or names none (records from before ``--config``), a named record
+    on a seed winning over an unnamed one.
+
+    Which seeds (:mod:`pawtrace.headline`): ``run.headline: first-seed`` (the default) scores the
+    record on ``seed``, else the first listed seed (``run.seeds[0]``), so the score doesn't depend
+    on which seed ran last; ``run.headline: mean`` scores the mean over every listed seed (one
+    record per seed, all needed; ``missing_seeds`` otherwise) and records the seed set (seeds,
+    record ids, a hash over their data), how many seeds pass alone, and the spread. A ``seed``
+    given here scores that one seed whatever the panel says.
+
+    ``legacy``: runs recorded before stages existed (no ``stage`` stamp) count too — the first stage
+    of a branch, or a backfill. Panels with no such run still count their required gates in the
+    denominator. Sensitivity records of the stage are listed per label under ``sensitivity``
+    (never in the totals)."""
     store = RunStore(project.runs_dir)
     panels: dict[str, Any] = {}
     tot_pass = tot_req = n_pass = n_run = 0
@@ -335,26 +400,53 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
         row["gates_hash"] = panel.check_hash()
         row["configs"] = panel_configs(panel)
         default = config if config and config in panel.configs() else panel.default_config_name()
+        mode = "first-seed" if seed is not None else panel.headline()
         want_seed = seed if seed is not None else panel.seeds()[0]
         row["config"] = default
-        row["seed"] = want_seed
-        recs = [
-            r for r in meaningful(store.list(pid), wiring_names(project, pid))
-            if (_stage_of_record(r) == stage or (legacy and not _stage_of_record(r)))
-            and (r.get("source") == "import" or default is None or r.get("config_name") == default)
-            and (r.get("seed") is None or int(r["seed"]) == want_seed)
+        all_recs = [r for r in meaningful(store.list(pid), wiring_names(project, pid))
+                    if _stage_of_record(r) == stage or (legacy and not _stage_of_record(r))]
+        cands = [
+            r for r in all_recs
+            if not is_sensitivity(r)
+            and (default is None or r.get("config_name") == default
+                 or (r.get("source") == "import" and r.get("config_name") is None))
         ]
         n_required = sum(1 for g in (panel.gate_cfg().get("gates") or {}).values() if (g or {}).get("required", True))
-        row["n_required"] = n_required
-        row["n_passed"] = 0
-        if recs:
-            rec = recs[-1]
-            rep = panel.check(PanelData.from_json(rec["data"])).to_json()
-            row.update({"run": rec["id"], "seed": rec.get("seed"), "config": rec.get("config_name"),
-                        "n_passed": rep["n_passed"], "n_required": rep["n_required"], "pass": bool(rep["pass"]),
-                        "failing": [g for g, r in rep["gates"].items() if r.get("required", True) and not r["pass"]]})
-            n_run += 1
-            n_pass += bool(rep["pass"])
+        if mode == "mean":
+            seeds = panel.seeds()
+            row.update({"headline": "mean", "seeds": seeds, "n_required": n_required, "n_passed": 0})
+            per = {s: _pick([r for r in cands if _on_seed(r, s)]) for s in seeds}
+            missing = [s for s in seeds if per[s] is None]
+            if missing and len(missing) < len(seeds):
+                row["missing_seeds"] = missing
+            elif not missing:
+                chosen = [per[s] for s in seeds]
+                combined, spread, left_out = hl.combine([PanelData.from_json(r["data"]) for r in chosen])
+                rep = panel.check(combined).to_json()
+                per_seed = [panel.check(PanelData.from_json(r["data"])).to_json() for r in chosen]
+                names = {r.get("config_name") for r in chosen}
+                row.update({"config": names.pop() if len(names) == 1 else None, "seed_set": hl.seed_set(chosen),
+                            **_verdict(rep), "seeds_passing": sum(bool(x["pass"]) for x in per_seed),
+                            "metrics": _scalars(rep.get("metrics")),
+                            "spread": {"metrics": hl.metric_spread(per_seed), "series": spread}})
+                if left_out:
+                    row["left_out"] = left_out  # series not on the same x in every seed: not combined
+                n_run += 1
+                n_pass += bool(rep["pass"])
+        else:
+            row["seed"] = want_seed
+            recs = [r for r in cands if r.get("seed") is None or int(r["seed"]) == want_seed]
+            row["n_required"] = n_required
+            row["n_passed"] = 0
+            rec = _pick(recs)
+            if rec is not None:
+                rep = panel.check(PanelData.from_json(rec["data"])).to_json()
+                row.update({"run": rec["id"], "seed": rec.get("seed"), "config": rec.get("config_name"), **_verdict(rep)})
+                n_run += 1
+                n_pass += bool(rep["pass"])
+        sens = [r for r in all_recs if is_sensitivity(r)]
+        if sens:
+            row["sensitivity"] = _sensitivity_rows(panel, sens, mode, want_seed)
         tot_pass += row["n_passed"]
         tot_req += row["n_required"]
         panels[pid] = row
@@ -620,6 +712,11 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
     p = Paper(paper, project.paper_dir(paper))
     legacy = cur.get("base") is None or unstamped
     sc = score(project, paper, st, legacy=legacy, config=config, seed=seed)
+    partial = {pid: row["missing_seeds"] for pid, row in sc["panels"].items() if row.get("missing_seeds")}
+    if partial:
+        raise StageError(f"{paper}: a mean headline needs a record on every listed seed; missing:\n  "
+                         + "\n  ".join(f"{pid}: seeds {', '.join(map(str, ms))}" for pid, ms in partial.items())
+                         + "\n(record them, list fewer seeds in run.seeds, or freeze one seed with --seed)")
     rec: dict[str, Any] = {
         "paper": paper, "stage": st, "name": name, "base": cur.get("base"),
         "frozen_at": when or now(), "actor": actor(), "commit": content_commit, "tag": tag,
@@ -701,6 +798,9 @@ def frozen_problems(project: Project, paper: str, view: Project | None = None) -
             elif (yaml.safe_load(r.stdout) or {}).get("hash") != s.get("hash"):
                 add("error", f"snapshot {sid} differs from the one its tag {s['tag']} recorded")
 
+    for msg in _seed_set_problems(cp, snaps):
+        add(*msg)
+
     stage = cur["stage"]
     try:
         chain = base_chain(cp, paper, cur.get("base"))
@@ -777,6 +877,31 @@ def frozen_problems(project: Project, paper: str, view: Project | None = None) -
     reasons = lock_reasons(project, paper)
     if reasons:
         add("error", "in the paper-only stage, but this context has read the authors' code: " + "; ".join(reasons))
+    return out
+
+
+def _seed_set_problems(project: Project, snaps: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    """A snapshot's mean headline names its seed set (record ids + a hash over their data): the
+    records must still be there and unchanged, or the frozen score no longer reproduces."""
+    store = RunStore(project.runs_dir)
+    out: list[tuple[str, str]] = []
+    cache: dict[str, dict[str, dict[str, Any]]] = {}
+    for s in snaps:
+        sid = snap_id(s)
+        for pid, row in (s.get("panels") or {}).items():
+            sets = [("headline", row.get("seed_set"))]
+            sets += [(f"sensitivity {x.get('label')!r}", x.get("seed_set")) for x in row.get("sensitivity") or []]
+            for what, ss in sets:
+                if not ss:
+                    continue
+                if pid not in cache:
+                    cache[pid] = {r["id"]: r for r in store.list(pid)}
+                have = [cache[pid].get(rid) for rid in ss.get("runs") or []]
+                gone = [rid for rid, r in zip(ss.get("runs") or [], have) if r is None]
+                if gone:
+                    out.append(("warn", f"snapshot {sid}: {pid} {what} rests on records not here: {', '.join(gone)}"))
+                elif hl.seed_set(have)["hash"] != ss.get("hash"):
+                    out.append(("error", f"snapshot {sid}: the records behind {pid}'s {what} mean changed since it was frozen"))
     return out
 
 
@@ -944,6 +1069,15 @@ def code_open(project: Project, paper: str, *, url: str | None = None, ref: str 
 # -- the report --------------------------------------------------------------------------
 
 
+def _seeds(seeds: list[Any]) -> str:
+    from .prereg import format_seeds
+
+    try:
+        return format_seeds([int(x) for x in seeds])
+    except (TypeError, ValueError):
+        return ", ".join(map(str, seeds))
+
+
 def _fmt_score(sc: dict[str, Any] | None) -> str:
     if not sc:
         return "—"
@@ -981,7 +1115,11 @@ def _panel_cell(c: dict[str, Any], pid: str) -> dict[str, Any] | None:
     row = (c.get("panels") or {}).get(pid)
     if not row:
         return None
-    return {k: row.get(k) for k in ("run", "n_passed", "n_required", "pass", "failing") if k in row}
+    cell = {k: row.get(k) for k in ("run", "n_passed", "n_required", "pass", "failing", "headline", "seeds",
+                                     "seeds_passing", "missing_seeds", "sensitivity") if k in row}
+    if row.get("seed_set"):
+        cell["runs"] = row["seed_set"].get("runs")
+    return cell
 
 
 def _diff(prev: dict[str, Any] | None, cur: dict[str, Any]) -> dict[str, Any]:
@@ -1046,12 +1184,29 @@ def render_report(rep: dict[str, Any]) -> str:
         for cell in cells:
             if not cell:
                 row.append("—")
-            elif cell.get("run") is None:
+            elif cell.get("missing_seeds"):
+                row.append(f"missing seeds {_seeds(cell['missing_seeds'])} (0/{cell.get('n_required')})")
+            elif cell.get("run") is None and not cell.get("runs"):
                 row.append(f"no run (0/{cell.get('n_required')})")
             else:
-                row.append(f"{cell['n_passed']}/{cell['n_required']}" + (" PASS" if cell.get("pass") else ""))
+                txt = f"{cell['n_passed']}/{cell['n_required']}" + (" PASS" if cell.get("pass") else "")
+                if cell.get("runs"):
+                    txt += f" (mean of {len(cell['runs'])} seeds; {cell.get('seeds_passing')} pass alone)"
+                row.append(txt)
         lines.append(f"| {pid} | " + " | ".join(row) + " |")
     lines += ["| **total** | " + " | ".join(_fmt_score(c.get("score")) for c in cols) + " |", ""]
+    sens = [(h, pid, x) for pid, cells in rep["panels"].items() for h, cell in zip(heads, cells)
+            for x in ((cell or {}).get("sensitivity") or [])]
+    if sens:
+        lines += ["## Sensitivity readings (beside the headline, not in the score)", "",
+                  "Each checked on the gates of the series it holds.", "",
+                  "| snapshot | panel | reading | seeds | gates it holds |", "|---|---|---|---|---|"]
+        for h, pid, x in sens:
+            seeds = (x.get("seed_set") or {}).get("seeds") or ([x["seed"]] if x.get("seed") is not None else [])
+            how = f"mean of {_seeds(seeds)}" if x.get("combine") == "mean" else _seeds(seeds) or "—"
+            lines.append(f"| {h} | {pid} | {x.get('label')} | {how} | {x.get('n_passed')}/{x.get('n_required')}"
+                         + (" PASS" if x.get("pass") else "") + " |")
+        lines.append("")
     lines += ["## What each stage changed", ""]
     for ch in rep["changes"]:
         lines.append(f"### {ch['of']}" + (f" (against {ch['against']})" if ch["against"] else " (first snapshot)"))

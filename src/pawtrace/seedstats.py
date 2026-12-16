@@ -127,7 +127,10 @@ def panel_stats(
         if is_wiring(rec, wiring):  # a wiring check: its verdict means nothing
             wiring.append(rec["id"])
             continue
-        name = rec.get("config_name") or (IMPORTED if rec.get("source") == "import" else "(none)")
+        if rec.get("role") == "sensitivity":  # a labelled reading: its own group, never the config's
+            name = f"sensitivity: {rec.get('label')}"
+        else:
+            name = rec.get("config_name") or (IMPORTED if rec.get("source") == "import" else "(none)")
         if config is not None and name != config:
             continue
         chk = _latest_check(rec)

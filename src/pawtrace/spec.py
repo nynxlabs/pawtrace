@@ -20,7 +20,8 @@
     entries:
       - {id, item, type: gap-fill|interpretation|deviation, value, source, reason,
          status: proposed|testing|adopted|rejected|superseded,
-         evidence: [...], tested_on: {seeds: [...], runs: [...]}, decided, history: [...]}
+         evidence: [...], tested_on: {seeds: [...], runs: [...]}, decided, history: [...],
+         sensitivity?: [{panel, label}]}   # sensitivity readings it adopts (records with role: sensitivity + that label)
     questions:                    # author questions (questions.py)
       - {id, question, why, items: [...], panels: [...], evidence: [...],
          status: open|answered-by-us|asked|answered (legacy: sent = asked), asked?, to?, answer?, answer_source?}

@@ -17,6 +17,7 @@ import yaml
 
 from . import __version__
 from . import checkpoint as ckpt
+from . import headline as hl
 from . import modules as mod
 from . import provenance as pv
 from . import replication as rp
@@ -25,6 +26,7 @@ from .data import PanelData
 from .gates import CHECKS, OPS, GateConfigError
 from .panel import Panel, PanelError
 from .project import CONFIG_NAME, Project, ProjectError, git_top
+from .runs import ROLES as RUN_ROLES
 from .runs import WIRING_VERDICT, RunStore, config_hash, git_state, last_report, latest_verdict
 from .spec import Paper
 
@@ -218,9 +220,13 @@ def cmd_lint(args: argparse.Namespace) -> int:
             problems += _extract().stale_items(p, proj.paper_dir(p), paper.spec)
         for pid in proj.panel_ids(p):
             try:
-                problems += Panel.load(proj, pid).lint()
+                panel = Panel.load(proj, pid)
+                problems += panel.lint()
+                problems += [{"level": lvl, "panel": pid, "message": msg} for lvl, msg in hl.seed_problems(panel, paper)]
             except (PanelError, ProjectError, yaml.YAMLError) as exc:
                 problems.append({"level": "error", "panel": pid, "message": str(exc)})
+        problems += [{"level": "error", "paper": p, "message": m} for m in hl.sensitivity_shape_problems(paper)]
+        problems += [{"level": "warn", "paper": p, "message": m} for m in hl.missing_sensitivities(proj, p)]
         problems += rp.frozen_problems(proj, p)
     if any(rp.is_staged(proj, p) for p in papers) and git_top(proj.root) is not None and not rp.hook_installed(proj):
         problems.append({"level": "warn", "project": proj.name,
@@ -497,24 +503,55 @@ def cmd_import(args: argparse.Namespace) -> int:
     proj = _project(args)
     panel = Panel.load(proj, args.panel)
     store = RunStore(proj.runs_dir)
+    if args.config and args.config not in panel.configs():
+        raise CliError(f"{panel.id}: no config {args.config!r} under run.configs (have: {', '.join(panel.configs()) or 'none'})")
+    if args.label and not args.role:
+        raise CliError("--label goes with --role sensitivity")
+    if args.role and not (args.label or "").strip():
+        raise CliError(f"--role {args.role} needs --label (what the reading varies, e.g. 'low drive 0.212 nA')")
     rp.assert_paper_only_clean(proj, panel.paper, "record runs")
     stage = rp.run_stage(proj, panel.paper)
+    declared = list((panel.cfg.get("outputs") or {}).keys())
     out = []
+    warnings: list[str] = []
     worst = 0
     for f in args.files:
         data, info = panel.import_artifact(f)
-        rec = store.record_import(panel.id, data, source=Path(f).resolve(), info=info, stage=stage)
+        if args.seed is not None:
+            info["seed"] = args.seed
+        try:
+            rec = store.record_import(panel.id, data, source=Path(f).resolve(), info=info, stage=stage,
+                                      config_name=args.config, role=args.role, label=args.label)
+        except ValueError as exc:
+            raise CliError(str(exc)) from None
         row: dict[str, Any] = {"run": rec["id"], "from": str(f), "seed": rec.get("seed")}
+        if args.role:
+            row.update({"role": args.role, "label": rec.get("label")})
+        dropped = [o for o in declared if o not in data.series]
+        if dropped and not args.role:  # a sensitivity reading may hold part of the panel on purpose
+            warnings.append(f"{f}: no {', '.join(dropped)} (declared under outputs:); gates on them fail, and "
+                            "the record doesn't hold what the panel says it reports")
         if not args.no_check:
-            rep = panel.check(data)
+            rep = panel.check_record(rec)
             store.add_check(rec, rep)
             row["report"] = rep.to_json()
             worst = max(worst, 0 if rep.passed else 1)
         out.append(row)
-    text = "\n".join(
-        (_fmt_report(panel.id, r["run"], r["report"]) if "report" in r else f"imported {r['from']} -> {r['run']}") for r in out
-    )
-    _emit(args, {"panel": panel.id, "imported": out}, text)
+    if not args.config and not args.role and panel.configs():
+        warnings.append(f"no --config: stage scores count {'these imports' if len(out) > 1 else 'this import'} as "
+                        f"{panel.id}'s default config only while no named record of it is on the seed "
+                        f"(name it: --config {panel.default_config_name()})")
+    warnings += hl.missing_sensitivities(proj, panel.paper, panel.id)
+    def fmt(r: dict[str, Any]) -> str:
+        head = f"[sensitivity: {r['label']}] " if r.get("role") else ""
+        if "report" not in r:
+            return f"{head}imported {r['from']} -> {r['run']}"
+        text = _fmt_report(panel.id, r["run"], r["report"])
+        if r["report"].get("skipped"):
+            text += f"\n  not checked (series not in this record): {', '.join(r['report']['skipped'])}"
+        return head + text
+    text = "\n".join(fmt(r) for r in out) + "".join(f"\nwarning: {w}" for w in warnings)
+    _emit(args, {"panel": panel.id, "imported": out, "warnings": warnings}, text)
     return worst
 
 
@@ -540,7 +577,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     out = []
     worst = 0
     for rid, data, rec in targets:
-        rep = panel.check(data)
+        rep = panel.check_record(rec) if rec is not None else panel.check(data)
         if rec is not None and not args.no_save:
             store.add_check(rec, rep)
         out.append({"run": rid, "report": rep.to_json()})
@@ -1039,6 +1076,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("panel")
     s.add_argument("files", nargs="+")
     s.add_argument("--no-check", action="store_true")
+    s.add_argument("--config", help="the run config (under run.configs) these artifacts stand for; stage scores match on it")
+    s.add_argument("--role", choices=list(RUN_ROLES), help="sensitivity: a labelled reading beside the headline, never the panel's result")
+    s.add_argument("--label", help="with --role: what the reading varies (e.g. 's2 low drive 0.212 nA')")
+    s.add_argument("--seed", type=int, help="the seed, for every file given (default: the import mapping's seed, or meta.seed)")
     s.set_defaults(fn=cmd_import)
 
     s = sub.add_parser("check", parents=[common], help="evaluate a panel's gates on a run (default: latest)")

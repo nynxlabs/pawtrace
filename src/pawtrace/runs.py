@@ -5,9 +5,17 @@ say what produced it::
 
     {"id", "panel", "source": "run" | "import", "seed", "config_name", "config",
      "config_hash", "git": {"commit", "dirty", "diff_sha256"}, "created_at",
-     "imported_from"?, "extraction"?, "wiring_only"?, "verdict"?, "checkpoints"?, "resumed"?,
+     "imported_from"?, "extraction"?, "wiring_only"?, "role"?, "label"?, "verdict"?, "checkpoints"?, "resumed"?,
      "stage"?, "stage_base"?, "data": PanelData JSON,
      "checks": [{"at", "gates_hash", "report"}]}
+
+``role: sensitivity`` (with a ``label``, e.g. "s2 low drive 0.212 nA") marks a record that is a
+labelled sensitivity reading, not the panel's result: status, the app's verdicts and stage scores
+(the headline) skip it, ``stage report`` lists it beside the headline, and its gates are only those
+whose series it holds (it may cover part of the panel, one scenario say). Records without a role
+are the headline's. An import's ``config_name`` is the run config it stands for (``pawtrace import
+--config``); stage scores match on it, and an import without one counts as the scored config only
+while no named record of that config is on the seed (records from before ``--config`` existed).
 
 ``wiring_only`` marks a run of a config listed in the panel's ``run.wiring_only``: it checks the
 plumbing, and its gate verdict means nothing (status, seed-stats and final runs skip it).
@@ -40,6 +48,16 @@ from .project import git_top
 
 
 WIRING_VERDICT = "not meaningful: a wiring check (run.wiring_only)"
+ROLES = ("sensitivity",)  # record roles; no role = the panel's result (the headline)
+
+
+def is_sensitivity(rec: dict[str, Any]) -> bool:
+    return rec.get("role") == "sensitivity"
+
+
+def headline_records(records: list[dict[str, Any]], wiring: Any = ()) -> list[dict[str, Any]]:
+    """Records that may stand for the panel's result: not wiring checks, not sensitivity readings."""
+    return [r for r in meaningful(records, wiring) if not is_sensitivity(r)]
 
 
 def is_wiring(rec: dict[str, Any], wiring: Any = ()) -> bool:
@@ -63,8 +81,9 @@ def wiring_names(project: Any, panel_id: str) -> list[str]:
 
 
 def latest_verdict(store: "RunStore", project: Any, panel_id: str) -> dict[str, Any] | None:
-    """The newest record whose verdict counts (wiring checks skipped), without its ``data`` (:meth:`RunStore.headers`)."""
-    recs = meaningful(store.headers(panel_id), wiring_names(project, panel_id))
+    """The newest record whose verdict counts (wiring checks and sensitivity readings skipped),
+    without its ``data`` (:meth:`RunStore.headers`)."""
+    recs = headline_records(store.headers(panel_id), wiring_names(project, panel_id))
     return recs[-1] if recs else None
 
 
@@ -223,12 +242,30 @@ class RunStore:
         return rec
 
     def record_import(self, panel_id: str, data: PanelData, *, source: Path, info: dict[str, Any],
-                      stage: dict[str, Any] | None = None) -> dict[str, Any]:
+                      stage: dict[str, Any] | None = None, config_name: str | None = None,
+                      role: str | None = None, label: str | None = None) -> dict[str, Any]:
+        """Record an imported artifact. ``config_name``: the run config it stands for; ``role``
+        / ``label``: a labelled sensitivity reading (not the headline). The same file twice gives
+        the same record; importing it again as something else (another role, label or config) is
+        refused rather than silently ignored."""
+        if role is not None and role not in ROLES:
+            raise ValueError(f"role {role!r}: one of {', '.join(ROLES)} (no role = the panel's result)")
+        if role and not (label and str(label).strip()):
+            raise ValueError(f"a {role} record needs a label (what it varies, e.g. 'low drive 0.212 nA')")
+        if label and not role:
+            raise ValueError("--label goes with --role sensitivity")
         sha = hashlib.sha256(Path(source).read_bytes()).hexdigest()
         rid = f"imp-{sha[:12]}"
         existing = self.path(panel_id, rid)
         if existing.exists():
-            return json.loads(existing.read_text())
+            old = json.loads(existing.read_text())
+            want = {"config_name": config_name, "role": role, "label": label}
+            have = {k: old.get(k) for k in want}
+            if want != have:
+                raise ValueError(f"{source} is already imported as {rid} with "
+                                 + ", ".join(f"{k}={v!r}" for k, v in have.items())
+                                 + "; one file is one record (remove the record first to re-import it differently)")
+            return old
         config = info.get("config")
         rec = {
             "id": rid,
@@ -237,7 +274,7 @@ class RunStore:
             "imported_from": str(source),
             "imported_sha256": sha,
             "seed": info.get("seed"),
-            "config_name": None,
+            "config_name": config_name,
             "config": config,
             "config_hash": config_hash(config) if config is not None else None,
             "git": {"commit": info.get("commit"), "dirty": None},
@@ -245,6 +282,9 @@ class RunStore:
             "data": data.to_json(),
             "checks": [],
         }
+        if role:
+            rec["role"] = role
+            rec["label"] = str(label).strip()
         if stage:
             rec.update(stage)
         self.save(rec)
