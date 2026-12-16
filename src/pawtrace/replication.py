@@ -850,7 +850,7 @@ done
 if command -v pawtrace >/dev/null 2>&1; then
   exec pawtrace guard --staged --project "$project"
 fi
-echo "pawtrace guard: can't find pawtrace (set PAWTRACE_PYTHON, or rerun \`pawtrace guard --install\`); refusing the commit" >&2
+echo "pawtrace guard: can't find pawtrace (set PAWTRACE_PYTHON, or rerun \\`pawtrace guard --install\\`); refusing the commit" >&2
 exit 1
 """
 
