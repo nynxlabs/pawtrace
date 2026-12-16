@@ -67,6 +67,7 @@ class GateReport:
     results: dict[str, GateResult]
     metrics: dict[str, Any] = field(default_factory=dict)
     gates_hash: str = ""
+    skipped: dict[str, list[str]] = field(default_factory=dict)  # gate -> the run series it needs that the data lacks
 
     @property
     def passed(self) -> bool:
@@ -86,6 +87,7 @@ class GateReport:
             "gates_hash": self.gates_hash,
             "gates": {k: r.to_json() for k, r in self.results.items()},
             "metrics": _jsonable(self.metrics),
+            **({"skipped": self.skipped} if self.skipped else {}),
         }
 
 
@@ -138,6 +140,48 @@ def validate(cfg: dict[str, Any]) -> list[str]:
     return problems
 
 
+def run_inputs(cfg: dict[str, Any]) -> dict[str, set[str]]:
+    """The ``run.<series>`` names each gate reads, directly or through its metrics."""
+    metrics = cfg.get("metrics") or {}
+    memo: dict[str, set[str]] = {}
+
+    def names(spec_refs: tuple[str, ...], args: dict[str, Any], seen: tuple[str, ...]) -> set[str]:
+        out: set[str] = set()
+        for r in spec_refs:
+            vals = args.get(r)
+            for v in (vals if isinstance(vals, list) else [vals]):
+                if not isinstance(v, str):
+                    continue
+                if v.startswith("run."):
+                    out.add(v)
+                elif v in metrics and v not in seen:
+                    out |= of_metric(v, seen + (v,))
+        return out
+
+    def of_metric(name: str, seen: tuple[str, ...]) -> set[str]:
+        if name not in memo:
+            m = metrics.get(name)
+            spec = OPS.get(m.get("op")) if isinstance(m, dict) else None
+            memo[name] = names(spec.refs, m, seen) if spec else set()
+        return memo[name]
+
+    out: dict[str, set[str]] = {}
+    for gid, g in (cfg.get("gates") or {}).items():
+        spec = CHECKS.get(g.get("check")) if isinstance(g, dict) else None
+        out[gid] = names(spec.refs, g, ()) if spec else set()
+    return out
+
+
+def partial_cfg(cfg: dict[str, Any], have: set[str]) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    """``cfg`` cut down to the gates whose run series are all in ``have`` (``run.<name>``), and
+    the gates left out with the series each lacks: how a record that holds part of a panel's
+    output (a sensitivity reading of one scenario) is checked."""
+    need = run_inputs(cfg)
+    skipped = {g: sorted(n - have) for g, n in need.items() if n - have}
+    gates = {g: v for g, v in (cfg.get("gates") or {}).items() if g not in skipped}
+    return {"metrics": cfg.get("metrics") or {}, "gates": gates}, skipped
+
+
 class _Resolver:
     def __init__(self, metrics_cfg: dict[str, Any], inputs: dict[str, Series],
                  prefixes: tuple[str, ...] = ("run.", "ref.")):
@@ -187,8 +231,22 @@ def evaluate(
     inputs: dict[str, Series],
     *,
     tolerance_hook: TolHook | None = None,
+    partial: bool = False,
 ) -> GateReport:
-    """Run every gate in ``cfg`` against ``inputs`` (``run.*`` / ``ref.*`` series)."""
+    """Run every gate in ``cfg`` against ``inputs`` (``run.*`` / ``ref.*`` series).
+
+    ``partial``: check only the gates whose ``run.*`` series are all in ``inputs``; the rest are
+    listed under ``skipped`` (not failed) and don't count. The report keeps the full config's
+    ``gates_hash``."""
+    full_hash = gates_hash(cfg)
+    skipped: dict[str, list[str]] = {}
+    if partial:
+        problems = validate(cfg)
+        if problems:
+            raise GateConfigError("; ".join(problems))
+        cfg, skipped = partial_cfg(cfg, {k for k in inputs if k.startswith("run.")})
+        if not cfg["gates"]:
+            return GateReport({}, {}, full_hash, skipped)
     problems = validate(cfg)
     if problems:
         raise GateConfigError("; ".join(problems))
@@ -218,7 +276,7 @@ def evaluate(
     shown_metrics = {k: v for k, v in res.values.items() if not isinstance(v, Series)}
     for k, err in res.errors.items():
         shown_metrics[k] = {"error": err}
-    return GateReport(results, shown_metrics, gates_hash(cfg))
+    return GateReport(results, shown_metrics, full_hash, skipped)
 
 
 def _jsonable(v: Any) -> Any:
