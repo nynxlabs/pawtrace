@@ -508,7 +508,7 @@ def cmd_import(args: argparse.Namespace) -> int:
     if args.label and not args.role:
         raise CliError("--label goes with --role sensitivity")
     if args.role and not (args.label or "").strip():
-        raise CliError(f"--role {args.role} needs --label (what the reading varies, e.g. 'low drive 0.212 nA')")
+        raise CliError(f"--role {args.role} needs --label (what the reading varies, e.g. 'input at half strength')")
     rp.assert_paper_only_clean(proj, panel.paper, "record runs")
     stage = rp.run_stage(proj, panel.paper)
     declared = list((panel.cfg.get("outputs") or {}).keys())
@@ -1079,7 +1079,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-check", action="store_true")
     s.add_argument("--config", help="the run config (under run.configs) these artifacts stand for; stage scores match on it")
     s.add_argument("--role", choices=list(RUN_ROLES), help="sensitivity: a labelled reading beside the headline, never the panel's result")
-    s.add_argument("--label", help="with --role: what the reading varies (e.g. 's2 low drive 0.212 nA')")
+    s.add_argument("--label", help="with --role: what the reading varies (e.g. 'input at half strength')")
     s.add_argument("--seed", type=int, help="the seed, for every file given (default: the import mapping's seed, or meta.seed)")
     s.set_defaults(fn=cmd_import)
 

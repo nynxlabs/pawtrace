@@ -357,7 +357,7 @@ one record: importing it again under another config, role or label is refused.
   the panel's items named like `*.repeats` / `*.seeds`), and when several seeds are listed without
   `run.headline`.
 - **Sensitivity readings** sit beside the headline, never in it:
-  `pawtrace import <panel> files… --role sensitivity --label "s2 low drive 0.212 nA"`. Status, the
+  `pawtrace import <panel> files… --role sensitivity --label "input at half strength"`. Status, the
   app, seed-stats' config groups and stage scores skip them; `stage report` lists each label per
   snapshot, checked on the gates of the series it holds (a record of one scenario of a
   three-scenario panel is checked on that scenario's gates; the rest show as not checked), as a

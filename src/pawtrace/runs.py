@@ -9,7 +9,7 @@ say what produced it::
      "stage"?, "stage_base"?, "data": PanelData JSON,
      "checks": [{"at", "gates_hash", "report"}]}
 
-``role: sensitivity`` (with a ``label``, e.g. "s2 low drive 0.212 nA") marks a record that is a
+``role: sensitivity`` (with a ``label``, e.g. "input at half strength") marks a record that is a
 labelled sensitivity reading, not the panel's result: status, the app's verdicts and stage scores
 (the headline) skip it, ``stage report`` lists it beside the headline, and its gates are only those
 whose series it holds (it may cover part of the panel, one scenario say). Records without a role
@@ -251,7 +251,7 @@ class RunStore:
         if role is not None and role not in ROLES:
             raise ValueError(f"role {role!r}: one of {', '.join(ROLES)} (no role = the panel's result)")
         if role and not (label and str(label).strip()):
-            raise ValueError(f"a {role} record needs a label (what it varies, e.g. 'low drive 0.212 nA')")
+            raise ValueError(f"a {role} record needs a label (what it varies, e.g. 'input at half strength')")
         if label and not role:
             raise ValueError("--label goes with --role sensitivity")
         sha = hashlib.sha256(Path(source).read_bytes()).hexdigest()

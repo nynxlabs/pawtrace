@@ -284,7 +284,7 @@ def test_lint_compares_the_panel_seeds_with_the_ledger(staged, capsys):
 
 @pytest.mark.parametrize("value, want", [
     ("0-15 (16 seeds)", (set(range(16)), 16)), ([0, 1, 2], ({0, 1, 2}, 3)), (5, (None, 5)),
-    ("five runs", (None, None)), ("16 seeds on the twin", (None, 16)), ({"n": 4}, (None, 4)), ("0, 2, 4", ({0, 2, 4}, 3)),
+    ("five runs", (None, None)), ("16 seeds on the GPU build", (None, 16)), ({"n": 4}, (None, 4)), ("0, 2, 4", ({0, 2, 4}, 3)),
 ])
 def test_parse_repeats(value, want):
     assert hl.parse_repeats(value) == want
