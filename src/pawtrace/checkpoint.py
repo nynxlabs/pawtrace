@@ -216,8 +216,9 @@ class Pending:
             "created_at": _now(), "key": lane.key, "key_sha256": key_hash(lane.key),
             "meta": dict(meta or {}), "files": files, "bytes": total,
             # save_s: opened to committed, whatever the caller did in between (a stepped model
-            # that saves at the end of its next step simulates that step here); commit_s: our part
-            # only (hash, fsync, rename)
+            # that saves at the end of its next step simulates that step here); commit_s: hashing and
+            # fsyncing the panel's files, nearly all of our part (the manifest write and the rename
+            # after it can't be timed in the manifest itself)
             "save_s": round(time.monotonic() - self.t0, 3), "commit_s": round(time.monotonic() - t_commit, 3),
             "session": lane.store.session, "pid": os.getpid(),
         }

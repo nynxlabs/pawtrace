@@ -98,8 +98,8 @@ child processes the panel starts see it too):
   bytes_last, save_s_max, commit_s_max, last}}, "finished": [...], "session", "dir"}` and
   `"resumed": true` when it continued from a checkpoint. `save_s` is the time from `begin` to
   `commit`, including whatever the panel did in between (a stepped model that saves at the end
-  of its next step simulates that step there); `commit_s` is pawtrace's own part (hash, fsync,
-  rename).
+  of its next step simulates that step there); `commit_s` is nearly all of pawtrace's own part:
+  hashing and fsyncing the panel's files (the manifest write and rename after it aren't counted).
 - Once the run is recorded, its checkpoints are deleted; `--keep-checkpoints` keeps them (it sets
   `PAWTRACE_CHECKPOINTS_KEEP=1`, so `lane.finish()` keeps its files too).
 

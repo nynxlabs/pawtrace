@@ -661,3 +661,11 @@ def test_save_s_counts_the_callers_work_and_commit_s_only_ours(tmp_path, monkeyp
     assert ck.manifest["save_s"] > ck.manifest["commit_s"] >= 0
     assert ck.manifest["save_s"] >= 7.0
     assert provenance(store, "s")["saved"]["toy"]["commit_s_max"] == ck.manifest["commit_s"]
+
+
+def test_pawtrace_run_refuses_the_scratch_placeholder(tmp_path, capsys):
+    from test_runs_cli import jcall, make_project
+
+    root = make_project(tmp_path)
+    code, data = jcall(capsys, root, "run", "p1", "--seed", "0", "--set", "out={scratch}/x")
+    assert code == 2 and "{scratch}" in data["error"]

@@ -407,6 +407,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     extraction = man.get("extraction") if man else None
     name = args.config or panel.default_config_name()
     overrides = _parse_sets(args.set)
+    if _SCRATCH in json.dumps(overrides):
+        raise CliError(f"{_SCRATCH} is resume-check's per-run folder; pawtrace run has none: give a path")
     if name is not None and name not in panel.configs():
         raise PanelError(f"{panel.id}: no config {name!r} (have: {', '.join(panel.configs()) or 'none'})")
     wiring = name is not None and name in pv.wiring_configs(panel)
