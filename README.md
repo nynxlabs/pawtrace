@@ -317,7 +317,7 @@ pawtrace stage open smith2024 --stage code         # builds on the paper-only sn
 pawtrace code open smith2024                       # fetches the code outside the repo, records the exposure
 # … new ledger entries (stage: code, revises: [...], contradicts_paper: "...") and new configs
 pawtrace stage freeze smith2024 --name final
-pawtrace stage report smith2024                    # paper-only/first-pass 13/31 → code/final 22/31, and what each changed
+pawtrace stage report smith2024                    # paper-only/first-pass 12/20 → code/final 16/20, and what each changed
 ```
 
 Importing runs made elsewhere (no `import:` mapping, or a `*.panel.json` file: PanelData JSON

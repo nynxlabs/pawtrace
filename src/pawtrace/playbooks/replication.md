@@ -2,7 +2,7 @@
 
 **Goal:** measure how far the paper alone gets a replication, then what the authors' code adds,
 then what only the authors could answer. Each stage is frozen and scored on the same gates, so
-the gaps between the scores are the finding: `paper-only 13/31 → code 22/31 → authors 27/31`.
+the gaps between the scores are the finding: `paper-only 12/20 → code 16/20 → authors 19/20`.
 
 These run across the workflow stages (intake … audit): the paper-only stage goes through all of
 them once, and later stages go back through gaps, build, run and check with more information.

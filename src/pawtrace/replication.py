@@ -29,7 +29,7 @@ it. Once a later stage opens on top of it (``current.yaml: base``), lint refuses
 it froze: later stages add new items and entries (``stage: code``) that point back with
 ``revises: [<entry id>]``, and record where the code disagrees with the paper with
 ``contradicts_paper: "<what each says>"``. Gates can't change across stages, so the scores line
-up: ``paper-only 13/31 → code 22/31 → authors 27/31``. Snapshots of the stage still open may
+up: ``paper-only 12/20 → code 16/20 → authors 19/20``. Snapshots of the stage still open may
 follow each other (a first pass, then a best effort); only earlier stages are locked.
 
 **The clean-room lock.** Opening the authors' code (``pawtrace code open``) or saying it was read
