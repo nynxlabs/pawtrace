@@ -15,7 +15,8 @@ Panel YAML keys (see ``docs/panel-format.md``)::
                   headline: first-seed | mean,             # how stage scores combine the seeds
                   seeds_from: <ledger entry id>,           # the entry that says how many repeats (lint)
                   wiring_only: [config names whose verdicts mean nothing],
-                  sources: {config key: source}}      # config values read off a figure
+                  sources: {config key: source},      # config values read off a figure
+                  resources: {mem_bound, gpu, cpu_threads, ram_gb}}  # what one run needs from the machine
     import:      {format: json-fields | panel-json, series: {name: {y: field, x?: field}}, seed, config, commit}
                  # no import: mapping (or a *.panel.json file): the file is PanelData JSON, and
                  # seed / config / commit default to its meta.seed / meta.config / meta.commit
@@ -31,6 +32,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,6 +52,51 @@ class PanelError(RuntimeError):
 
 
 HEADLINES = ("first-seed", "mean")
+RESOURCE_KEYS = ("mem_bound", "gpu", "cpu_threads", "ram_gb")
+
+
+def _count(v: Any, lo: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= lo
+
+
+def check_resources(raw: Any) -> tuple[dict[str, Any], list[str]]:
+    """Normalize ``run.resources``: what one run needs from the machine. pawtrace records and
+    prints it; a job runner decides what to do with it.
+
+    Returns (the declared keys in RESOURCE_KEYS order, the problems; no problems = an empty list).
+    Booleans normalize to 1 / 0; ``mem_bound: all`` stays "all".
+    """
+    if not isinstance(raw, dict):
+        return {}, [f"run.resources: expected a mapping with {', '.join(RESOURCE_KEYS)}, got {type(raw).__name__}"]
+    out: dict[str, Any] = {}
+    errs: list[str] = []
+    for key, v in raw.items():
+        if key not in RESOURCE_KEYS:
+            errs.append(f"run.resources.{key}: unknown key (one of {', '.join(RESOURCE_KEYS)})")
+        elif key == "mem_bound":
+            if isinstance(v, bool):
+                out[key] = int(v)
+            elif _count(v, 0) or v == "all":
+                out[key] = v
+            else:
+                errs.append(f"run.resources.mem_bound {v!r}: true, false, an int >= 0, or \"all\"")
+        elif key == "gpu":
+            if isinstance(v, bool):
+                out[key] = int(v)
+            elif _count(v, 0):
+                out[key] = v
+            else:
+                errs.append(f"run.resources.gpu {v!r}: true, false, or an int >= 0")
+        elif key == "cpu_threads":
+            if _count(v, 1):
+                out[key] = v
+            else:
+                errs.append(f"run.resources.cpu_threads {v!r}: an int >= 1")
+        elif isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0:
+            out[key] = v
+        else:
+            errs.append(f"run.resources.ram_gb {v!r}: a number > 0 (GB)")
+    return {k: out[k] for k in RESOURCE_KEYS if k in out}, errs
 
 
 @dataclass
@@ -144,6 +191,18 @@ class Panel:
 
             return parse_seeds(raw)
         return list(dict.fromkeys(int(s) for s in (raw if isinstance(raw, list) else [raw])))  # each seed once
+
+    def resources(self) -> dict[str, Any] | None:
+        """``run.resources`` normalized, only the keys the panel declares; None when it doesn't
+        declare any (nothing is known: a runner picks its own default). Raises PanelError on a bad
+        mapping; lint reports the same problems."""
+        run = self.cfg.get("run") or {}
+        if not isinstance(run, dict) or "resources" not in run:
+            return None
+        out, errs = check_resources(run["resources"])
+        if errs:
+            raise PanelError(f"{self.id}: " + "; ".join(errs))
+        return out
 
     def headline(self) -> str:
         """How a stage score reads this panel's seeds (``run.headline``): ``first-seed`` (default)
@@ -270,6 +329,9 @@ class Panel:
                 add("error", f"run.wiring_only names {name!r}, which isn't under run.configs")
         if str(run.get("headline") or "first-seed") not in HEADLINES:
             add("error", f"run.headline {run.get('headline')!r}: one of {', '.join(HEADLINES)}")
+        if "resources" in run:
+            for msg in check_resources(run["resources"])[1]:
+                add("error", msg)
         try:
             self.seeds()
         except Exception as exc:  # noqa: BLE001

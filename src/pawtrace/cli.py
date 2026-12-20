@@ -5,6 +5,7 @@ Exit codes: 0 ok / gates pass, 1 gates fail or lint errors, 2 bad input or missi
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import shutil
 import sys
@@ -374,6 +375,36 @@ def cmd_panels(args: argparse.Namespace) -> int:
         rows.append({"panel": pid, "title": title, "runs": len(store.list(pid)), "latest": rec["id"] if rec else None, "pass": rep["pass"] if rep else None})
     text = "\n".join(
         f"  {r['panel']:<16} {('PASS' if r['pass'] else 'FAIL') if r['pass'] is not None else '—':<5} runs={r['runs']:<3} {r['title']}" for r in rows
+    )
+    _emit(args, {"panels": rows}, text or "no panels")
+    return 0
+
+
+def cmd_resources(args: argparse.Namespace) -> int:
+    proj = _project(args)
+    all_ids = proj.panel_ids()
+    picked: list[str] = []
+    for ref in args.panel or []:
+        if any(ch in ref for ch in "*?["):
+            hits = [pid for pid in all_ids if fnmatch.fnmatchcase(pid, ref) or fnmatch.fnmatchcase(pid.split("/", 1)[1], ref)]
+            if not hits:
+                raise CliError(f"no panel matches {ref!r} (have: {', '.join(all_ids) or 'none'})")
+        else:
+            try:
+                hits = [proj.resolve_panel_id(ref)]
+            except ProjectError as exc:
+                raise CliError(str(exc)) from exc
+        picked += [pid for pid in hits if pid not in picked]
+    if not args.panel:
+        picked = all_ids
+    rows = []
+    for pid in picked:
+        res = Panel.load(proj, pid).resources()
+        rows.append({"panel": pid, "declared": res is not None, "resources": res})
+    text = "\n".join(
+        f"  {r['panel']:<16} " + (" ".join(f"{k}={v}" for k, v in r["resources"].items()) or "(declared, no keys)")
+        if r["declared"] else f"  {r['panel']:<16} (not declared)"
+        for r in rows
     )
     _emit(args, {"panels": rows}, text or "no panels")
     return 0
@@ -1050,6 +1081,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("panels", parents=[common], help="list panels with their latest verdict")
     s.set_defaults(fn=cmd_panels)
+
+    s = sub.add_parser("resources", parents=[common], help="what one run of a panel needs (run.resources), for a job runner")
+    s.add_argument("panel", nargs="*", metavar="PANEL", help="paper/panel, a bare panel id, or a glob over either (default: every panel)")
+    s.set_defaults(fn=cmd_resources)
 
     s = sub.add_parser("run", parents=[common], help="call the panel contract, record the run, check gates (refused while figure values wait for review, except run.wiring_only configs)")
     s.add_argument("panel")
