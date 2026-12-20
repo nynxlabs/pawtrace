@@ -180,6 +180,13 @@ gates:
   count only for configs that have the key. A wiring check still runs: configs listed in
   `run.wiring_only` record `wiring_only: true` and `verdict: not meaningful`, and status,
   seed-stats and final runs leave them out.
+- **resources** say what one run needs from the machine: `run.resources: {mem_bound, gpu, cpu_threads,
+  ram_gb}`, all optional. `mem_bound` is `true`, an int or `"all"` for a run limited by memory
+  bandwidth rather than CPU; `gpu` is GPU shares; `cpu_threads` is the threads the run keeps busy;
+  `ram_gb` is the peak RAM in GB. Lint rejects other keys and bad values. pawtrace only validates
+  and prints them: `pawtrace resources [PANEL ...]` (globs work) lists each panel's declaration, and
+  a job runner reads `--json` to schedule runs. A panel that declares none has nothing known; the
+  runner picks its own default.
 - **lint** warns on every pending or unknown value (and names the gates that read it);
   agent-made values on a paper whose `ai_tools` rule is `never` are errors.
   **`prereg freeze`** refuses while any gate rests on a pending or unknown value; `--force`
@@ -393,7 +400,7 @@ Every command prints readable text, or JSON with `--json`. Exit codes: 0 ok / ga
 pass, 1 gates fail or lint errors, 2 bad input.
 
 ```text
-pawtrace init | add-paper | modules | lint | spec show|render | extract run|show|seed | panels | run | import | check | runs | overlay | digitize | status
+pawtrace init | add-paper | modules | lint | spec show|render | extract run|show|seed | panels | resources | run | import | check | runs | overlay | digitize | status
          | seed-stats | prereg freeze|show|check | claim | release | claims | questions | playbook | gates
 ```
 

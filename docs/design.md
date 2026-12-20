@@ -178,6 +178,19 @@ tool, not a rule in a doc.
 | what the lock refuses | in `paper-only` with any exposure: `run`, `import`, `check` (saving), `stage freeze`, `stage start`, lint (error), commits through `guard --install`; `code open` refuses in `paper-only` and for `off-limits` code | every way paper-only results get recorded or committed |
 | what it can't see | code read without telling pawtrace; an agent with no `PAWTRACE_ACTOR` moving to a fresh worktree | a tool can only lock what it's told; the harness has to refuse direct clones |
 
+## Run resources (dec 20 2026)
+
+A panel can say what one run needs from the machine, so a job runner can schedule it. pawtrace
+documents, validates and prints the declaration; it never acts on it.
+
+| question | default | why |
+| --- | --- | --- |
+| where it lives | `run.resources: {mem_bound, gpu, cpu_threads, ram_gb}` in the panel YAML, every key optional | the declaration is reviewed in git with the panel, like `run.wiring_only` |
+| what pawtrace does with it | lint errors on unknown keys and bad values; `pawtrace resources [PANEL ...]` prints it (`--json` for a runner); no scheduling, no env changes, no limits on a run | pawtrace is a tool, not a harness: the runner decides, and pawtrace only says what the run needs |
+| shapes | `mem_bound`: `true` → 1, `false` → 0, an int >= 0, or `"all"` (every share the runner has); `gpu`: `true`/`false` → 1/0 or an int >= 0; `cpu_threads`: int >= 1; `ram_gb`: number > 0. Bools are rejected for the counts | one number per share so a runner can add them up; a bool is not a thread count |
+| undeclared | JSON `"resources": null` and `"declared": false`; text says `(not declared)` | nothing is known, so the runner picks its own default. A missing number must not read as zero |
+| run records | resources are not stamped into run records and don't enter the config hash | they describe the machine, not the result; changing them doesn't change a verdict |
+
 ## Not built yet
 
 13 of the 18 optional modules (extract, seed-stats, preregistration, panel-claims and
