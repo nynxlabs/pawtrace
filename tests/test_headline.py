@@ -340,7 +340,20 @@ def test_a_side_analysis_is_listed_but_not_in_the_totals(staged, capsys):
     assert "scored" not in got["panels"]["demo/p1"]
     assert not [e for e in lint_errors(capsys, staged) if "scored" in str(e)]
     text = rp.render_report(rp.report(proj, "demo"))
-    assert "| demo/p2 (side analysis, not in the total) |" in text and "| demo/p1 |" in text
+    row = next(l for l in text.splitlines() if l.startswith("| demo/p2 |"))
+    name, ok = next(iter(got["panels"]["demo/p2"]["reported"].items()))
+    assert f"side analysis, not in the total: {name} {'yes' if ok else 'no'}" in row
+    assert "side analysis" not in next(l for l in text.splitlines() if l.startswith("| demo/p1 |"))
+
+
+def test_a_side_analysis_missing_seeds_doesnt_block_the_freeze(staged, capsys):
+    jcall(capsys, staged, "run", "demo/p1", "--config", "adopted", "--seed", "0")
+    path = _side(staged)
+    edit_yaml(staged, path.relative_to(staged), lambda o: o["run"].update(seeds=[0, 1], headline="mean"))
+    jcall(capsys, staged, "run", "demo/p2", "--config", "adopted", "--seed", "0")
+    commit(staged, "a side analysis with one of two seeds")
+    code, out = call(capsys, "stage", "freeze", "demo", "--name", "with-side", "--project", str(staged))[:2]
+    assert code == 0 and "1 side analyses not counted" in out
 
 
 def test_scored_false_cant_hide_a_required_gate(staged, capsys):

@@ -442,6 +442,8 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
                             **_verdict(rep), "seeds_passing": sum(bool(x["pass"]) for x in per_seed),
                             "metrics": _scalars(rep.get("metrics")),
                             "spread": {"metrics": hl.metric_spread(per_seed), "series": spread}})
+                if not counts:
+                    row["reported"] = _reported(rep)
                 if left_out:
                     row["left_out"] = left_out  # series not on the same x in every seed: not combined
                 n_run += counts
@@ -455,6 +457,8 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
             if rec is not None:
                 rep = panel.check(PanelData.from_json(rec["data"])).to_json()
                 row.update({"run": rec["id"], "seed": rec.get("seed"), "config": rec.get("config_name"), **_verdict(rep)})
+                if not counts:
+                    row["reported"] = _reported(rep)
                 n_run += counts
                 n_pass += counts and bool(rep["pass"])
         sens = [r for r in all_recs if is_sensitivity(r)]
@@ -728,7 +732,8 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
     p = Paper(paper, project.paper_dir(paper))
     legacy = cur.get("base") is None or unstamped
     sc = score(project, paper, st, legacy=legacy, config=config, seed=seed)
-    partial = {pid: row["missing_seeds"] for pid, row in sc["panels"].items() if row.get("missing_seeds")}
+    partial = {pid: row["missing_seeds"] for pid, row in sc["panels"].items()
+               if row.get("missing_seeds") and row.get("scored") is not False}
     if partial:
         raise StageError(f"{paper}: a mean headline needs a record on every listed seed; missing:\n  "
                          + "\n  ".join(f"{pid}: seeds {', '.join(map(str, ms))}" for pid, ms in partial.items())
@@ -1085,6 +1090,11 @@ def code_open(project: Project, paper: str, *, url: str | None = None, ref: str 
 # -- the report --------------------------------------------------------------------------
 
 
+def _reported(rep: dict[str, Any]) -> dict[str, bool]:
+    """A side analysis's outcome: its reported gates and whether each passed (none is required)."""
+    return {name: bool(g.get("pass")) for name, g in (rep.get("gates") or {}).items()}
+
+
 def _seeds(seeds: list[Any]) -> str:
     from .prereg import format_seeds
 
@@ -1132,7 +1142,7 @@ def _panel_cell(c: dict[str, Any], pid: str) -> dict[str, Any] | None:
     if not row:
         return None
     cell = {k: row.get(k) for k in ("run", "n_passed", "n_required", "pass", "failing", "headline", "seeds",
-                                     "seeds_passing", "missing_seeds", "sensitivity", "scored") if k in row}
+                                     "seeds_passing", "missing_seeds", "sensitivity", "scored", "reported") if k in row}
     if row.get("seed_set"):
         cell["runs"] = row["seed_set"].get("runs")
     return cell
@@ -1206,11 +1216,13 @@ def render_report(rep: dict[str, Any]) -> str:
                 row.append(f"no run (0/{cell.get('n_required')})")
             else:
                 txt = f"{cell['n_passed']}/{cell['n_required']}" + (" PASS" if cell.get("pass") else "")
+                if cell.get("scored") is False:
+                    got = ", ".join(f"{g} {'yes' if ok else 'no'}" for g, ok in (cell.get("reported") or {}).items())
+                    txt = f"side analysis, not in the total: {got or 'no gates'}"
                 if cell.get("runs"):
                     txt += f" (mean of {len(cell['runs'])} seeds; {cell.get('seeds_passing')} pass alone)"
                 row.append(txt)
-        side = " (side analysis, not in the total)" if any((c or {}).get("scored") is False for c in cells) else ""
-        lines.append(f"| {pid}{side} | " + " | ".join(row) + " |")
+        lines.append(f"| {pid} | " + " | ".join(row) + " |")
     lines += ["| **total** | " + " | ".join(_fmt_score(c.get("score")) for c in cols) + " |", ""]
     sens = [(h, pid, x) for pid, cells in rep["panels"].items() for h, cell in zip(heads, cells)
             for x in ((cell or {}).get("sensitivity") or [])]

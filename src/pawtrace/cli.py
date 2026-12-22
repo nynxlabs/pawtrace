@@ -963,6 +963,7 @@ def cmd_stage(args: argparse.Namespace) -> int:
             _emit(args, {"wrote": str(path), "snapshot": rec},
                   f"froze {args.paper} {rec['stage']}/{rec['name']} at {rec['commit'][:12]}: {sc['gates_passed']}/{sc['gates_required']} gates, "
                   f"{sc['panels_passed']}/{sc['panels']} panels pass"
+                  + (f" ({sc['side_panels']} side analyses not counted)" if sc.get("side_panels") else "")
                   + ("" if args.no_commit else f"; committed and tagged {rec['tag']}"))
         elif args.action == "report":
             rep = rp.report(proj, args.paper)
