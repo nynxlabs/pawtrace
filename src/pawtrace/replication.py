@@ -20,7 +20,7 @@ Files, all under ``papers/<paper>/stages/`` and written by the tool (never by ha
       open_items: [...], panels: {panel: {gates_hash, configs: {name: hash}, run?, seed?, n_passed, n_required, pass?,
                                           headline?: mean, seeds?, seed_set?, seeds_passing?, spread?, missing_seeds?,
                                           sensitivity?: [{label, n_passed, n_required, pass, skipped, ...}]}},
-      score: {gates_passed, gates_required, panels_passed, panels_run, panels}, hash
+      score: {gates_passed, gates_required, panels_passed, panels_run, panels, side_panels?}, hash
     exposures.yaml                # who read the authors' code, what, when (append-only)
 
 **Frozen means immutable.** A snapshot records hashes of every spec item, ledger entry, author
@@ -390,10 +390,12 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
     ``legacy``: runs recorded before stages existed (no ``stage`` stamp) count too — the first stage
     of a branch, or a backfill. Panels with no such run still count their required gates in the
     denominator. Sensitivity records of the stage are listed per label under ``sensitivity``
-    (never in the totals)."""
+    (never in the totals). A panel marked ``scored: false`` (a side analysis, no required gates) is
+    judged and listed like the others, with ``scored: False`` in its row, but not in the totals;
+    ``side_panels`` says how many there are."""
     store = RunStore(project.runs_dir)
     panels: dict[str, Any] = {}
-    tot_pass = tot_req = n_pass = n_run = 0
+    tot_pass = tot_req = n_pass = n_run = n_side = 0
     for pid in project.panel_ids(paper):
         row: dict[str, Any] = {}
         try:
@@ -403,6 +405,10 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
             continue
         row["gates_hash"] = panel.check_hash()
         row["configs"] = panel_configs(panel)
+        counts = panel.scored()
+        if not counts:
+            row["scored"] = False
+            n_side += 1
         default = config if config and config in panel.configs() else panel.default_config_name()
         mode = "first-seed" if seed is not None else panel.headline()
         want_seed = seed if seed is not None else panel.seeds()[0]
@@ -438,8 +444,8 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
                             "spread": {"metrics": hl.metric_spread(per_seed), "series": spread}})
                 if left_out:
                     row["left_out"] = left_out  # series not on the same x in every seed: not combined
-                n_run += 1
-                n_pass += bool(rep["pass"])
+                n_run += counts
+                n_pass += counts and bool(rep["pass"])
         else:
             row["seed"] = want_seed
             recs = [r for r in cands if r.get("seed") is None or int(r["seed"]) == want_seed]
@@ -449,16 +455,19 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
             if rec is not None:
                 rep = panel.check(PanelData.from_json(rec["data"])).to_json()
                 row.update({"run": rec["id"], "seed": rec.get("seed"), "config": rec.get("config_name"), **_verdict(rep)})
-                n_run += 1
-                n_pass += bool(rep["pass"])
+                n_run += counts
+                n_pass += counts and bool(rep["pass"])
         sens = [r for r in all_recs if is_sensitivity(r)]
         if sens:
             row["sensitivity"] = _sensitivity_rows(panel, sens, mode, want_seed)
         tot_pass += row["n_passed"]
         tot_req += row["n_required"]
         panels[pid] = row
-    return {"panels": panels, "score": {"gates_passed": tot_pass, "gates_required": tot_req,
-                                         "panels_passed": n_pass, "panels_run": n_run, "panels": len(panels)}}
+    totals = {"gates_passed": tot_pass, "gates_required": tot_req, "panels_passed": n_pass,
+              "panels_run": n_run, "panels": len(panels) - n_side}
+    if n_side:
+        totals["side_panels"] = n_side
+    return {"panels": panels, "score": totals}
 
 
 # -- exposure: who has read the authors' code ------------------------------------------
@@ -1123,7 +1132,7 @@ def _panel_cell(c: dict[str, Any], pid: str) -> dict[str, Any] | None:
     if not row:
         return None
     cell = {k: row.get(k) for k in ("run", "n_passed", "n_required", "pass", "failing", "headline", "seeds",
-                                     "seeds_passing", "missing_seeds", "sensitivity") if k in row}
+                                     "seeds_passing", "missing_seeds", "sensitivity", "scored") if k in row}
     if row.get("seed_set"):
         cell["runs"] = row["seed_set"].get("runs")
     return cell
@@ -1200,7 +1209,8 @@ def render_report(rep: dict[str, Any]) -> str:
                 if cell.get("runs"):
                     txt += f" (mean of {len(cell['runs'])} seeds; {cell.get('seeds_passing')} pass alone)"
                 row.append(txt)
-        lines.append(f"| {pid} | " + " | ".join(row) + " |")
+        side = " (side analysis, not in the total)" if any((c or {}).get("scored") is False for c in cells) else ""
+        lines.append(f"| {pid}{side} | " + " | ".join(row) + " |")
     lines += ["| **total** | " + " | ".join(_fmt_score(c.get("score")) for c in cols) + " |", ""]
     sens = [(h, pid, x) for pid, cells in rep["panels"].items() for h, cell in zip(heads, cells)
             for x in ((cell or {}).get("sensitivity") or [])]

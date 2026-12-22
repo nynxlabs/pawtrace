@@ -8,6 +8,8 @@ owns the model code; it calls the function, records what came back, and checks i
 Panel YAML keys (see ``docs/panel-format.md``)::
 
     panel / title / claim / spec_items
+    scored:      false                                # a side analysis: beside the stage score, not in
+                                                      # it (only a panel without required gates; default true)
     outputs:     {name: {kind, x, y}}                 # what the function returns
     run:         {entry: "pkg.mod:fn" | "path.py:fn", pythonpath: [...],
                   configs: {paper_only: {...}, adopted: {...}}, default_config,
@@ -209,6 +211,15 @@ class Panel:
         scores the first listed seed's record; ``mean`` scores the mean over every listed seed."""
         return str((self.cfg.get("run") or {}).get("headline") or "first-seed")
 
+    def scored(self) -> bool:
+        """Whether a stage score counts this panel. ``scored: false`` marks a side analysis (a search, a
+        diagnostic) that rebuilds nothing in the paper; lint refuses it on a panel with required
+        gates, so it can't take a failing gate out of the score."""
+        return self.cfg.get("scored") is not False or bool(self.required_gates())
+
+    def required_gates(self) -> list[str]:
+        return [k for k, g in (self.gate_cfg().get("gates") or {}).items() if (g or {}).get("required", True)]
+
     def entry(self) -> Any:
         run = self.cfg.get("run") or {}
         target = run.get("entry")
@@ -323,6 +334,11 @@ class Panel:
         if run and "paper_only" not in (run.get("configs") or {}):
             add("warn", "no paper_only config — keep a text-only config runnable next to the adopted one")
         cfgs = run.get("configs") or {}
+        if "scored" in self.cfg and not isinstance(self.cfg["scored"], bool):
+            add("error", f"scored: {self.cfg['scored']!r} — true or false")
+        elif self.cfg.get("scored") is False and self.required_gates():
+            add("error", f"scored: false, but gates {', '.join(self.required_gates())} are required — a side "
+                         "analysis only reports (required: false on each gate, or drop scored: false); it's still scored")
         wo = run.get("wiring_only") or []
         for name in (wo if isinstance(wo, list) else [wo]):
             if str(name) not in cfgs:

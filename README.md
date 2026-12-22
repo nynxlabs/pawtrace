@@ -363,6 +363,8 @@ one record: importing it again under another config, role or label is refused.
   that says how many repeats there are (`run.seeds_from: <entry>`, else an adopted entry on one of
   the panel's items named like `*.repeats` / `*.seeds`), and when several seeds are listed without
   `run.headline`.
+- **Side analyses** (a search, a diagnostic) are panels with `scored: false`: judged and listed in the
+  report, not in the stage totals. Only a panel without required gates can be one.
 - **Sensitivity readings** sit beside the headline, never in it:
   `pawtrace import <panel> files… --role sensitivity --label "input at half strength"`. Status, the
   app, seed-stats' config groups and stage scores skip them; `stage report` lists each label per

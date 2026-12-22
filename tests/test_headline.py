@@ -310,3 +310,45 @@ def test_import_warns_on_dropped_outputs_and_unrecorded_sensitivities(staged, tm
     assert not any("dev.low_a adopts" in p["message"] for p in data["problems"])
     edit_yaml(staged, LEDGER, lambda o: o["entries"][0].update(sensitivity=[{"label": "no panel"}]))
     assert any("sensitivity entries are {panel, label}" in e for e in lint_errors(capsys, staged)[1])
+
+
+# -- side analyses: panels beside the score -----------------------------------------------------
+
+
+def _side(r, required=False):
+    """A second panel p2, a copy of p1 marked ``scored: false``."""
+    import yaml
+    o = yaml.safe_load((r / PANEL).read_text())
+    o.update(panel="p2", scored=False)
+    for g in o["gates"].values():
+        g["required"] = required
+    path = (r / PANEL).with_name("p2.yaml")
+    path.write_text(yaml.safe_dump(o))
+    return path
+
+
+def test_a_side_analysis_is_listed_but_not_in_the_totals(staged, capsys):
+    assert jcall(capsys, staged, "run", "demo/p1", "--config", "adopted", "--seed", "0")[0] == 0
+    proj = Project.load(staged / "pawtrace.yaml")
+    before = rp.score(proj, "demo", "paper-only", legacy=True)["score"]
+    assert "side_panels" not in before
+    _side(staged)
+    jcall(capsys, staged, "run", "demo/p2", "--config", "adopted", "--seed", "0")
+    got = rp.score(proj, "demo", "paper-only", legacy=True)
+    assert got["score"] == {**before, "side_panels": 1}
+    assert got["panels"]["demo/p2"]["scored"] is False and got["panels"]["demo/p2"]["run"]
+    assert "scored" not in got["panels"]["demo/p1"]
+    assert not [e for e in lint_errors(capsys, staged) if "scored" in str(e)]
+    text = rp.render_report(rp.report(proj, "demo"))
+    assert "| demo/p2 (side analysis, not in the total) |" in text and "| demo/p1 |" in text
+
+
+def test_scored_false_cant_hide_a_required_gate(staged, capsys):
+    proj = Project.load(staged / "pawtrace.yaml")
+    before = rp.score(proj, "demo", "paper-only", legacy=True)["score"]
+    path = _side(staged, required=True)
+    assert any("scored: false" in str(e) for e in lint_errors(capsys, staged))
+    got = rp.score(proj, "demo", "paper-only", legacy=True)["score"]
+    assert got["panels"] == before["panels"] + 1 and got["gates_required"] == before["gates_required"] * 2
+    path.write_text(path.read_text().replace("scored: false", "scored: 'no'"))
+    assert any("true or false" in str(e) for e in lint_errors(capsys, staged))
