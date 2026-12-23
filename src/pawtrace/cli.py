@@ -969,6 +969,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
                   f"froze {args.paper} {rp.snap_label(rec)} at {rec['commit'][:12]}: {sc['gates_passed']}/{sc['gates_required']} gates, "
                   f"{sc['panels_passed']}/{sc['panels']} panels pass"
                   + (f" ({sc['side_panels']} side analyses not counted)" if sc.get("side_panels") else "")
+                  + (f"; scored on config {rec['scoring']['config']}, as {rec['base']} was (--config picks another)"
+                     if rec["stage"] == rp.SIMILAR and not args.config and (rec.get("scoring") or {}).get("config") else "")
                   + (f" ({sc['panels_carried']} carried from {rec['base']}, not rerun)" if sc.get("panels_carried") else "")
                   + ("" if args.no_commit else f"; committed and tagged {rec['tag']}"))
         elif args.action == "report":

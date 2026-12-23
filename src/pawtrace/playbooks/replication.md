@@ -83,7 +83,8 @@ One short search for papers and public code by others that state what this paper
    the authors. Write down what you looked for and didn't find (`--note`).
 9. Give a hint you test its own config name, rerun the panels it touches, check, and freeze like any
    stage: `pawtrace stage freeze <paper> --name sweep`. A panel you didn't rerun keeps the result of
-   the snapshot below, marked as carried, as long as its gates and scored config didn't change. If
+   the snapshot below, marked as carried, as long as its gates and scored config didn't change. The
+   stage is scored on the same config as that snapshot; to score a new one, name it (`--config`). If
    you changed model code under a config that kept its name, rerun every panel that uses it: pawtrace
    can't see that.
 

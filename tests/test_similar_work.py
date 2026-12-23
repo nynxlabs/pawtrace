@@ -278,6 +278,23 @@ def test_a_panel_the_search_didnt_touch_keeps_its_result(root, capsys):  # noqa:
     assert rp.score(Project.find(root), "demo", "code", legacy=False)["score"]["gates_passed"] == 0
 
 
+def test_it_is_scored_on_the_config_the_snapshot_under_it_was(past_it, capsys):
+    """The code snapshot was frozen on a named config; the late step mustn't fall back to the default."""
+    path = past_it / "papers/demo/panels/p1.yaml"
+    path.write_text(path.read_text().replace("    adopted: {a: 2.0}", "    adopted: {a: 2.0}\n    as_run: {a: 2.0}"))
+    commit(past_it, "a config from the code")
+    assert jcall(capsys, past_it, "run", "p1", "--config", "as_run")[0] == 0
+    assert freeze(capsys, past_it, "as-run", "--config", "as_run")[1]["snapshot"]["score"]["gates_passed"] == 1
+    assert open_(capsys, past_it, "similar-work", "--late", "--reason", "new")[0] == 0
+    assert declare(capsys, past_it)[0] == 0
+    add_entry(past_it, revises=["code.b"])
+    commit(past_it, "hint")
+    snap = freeze(capsys, past_it, "sweep")[1]["snapshot"]
+    assert snap["score"]["gates_passed"] == 1 and snap["scoring"] == {"config": "as_run"}
+    assert snap["panels"]["demo/p1"]["carried"] == "code/as-run"
+    assert freeze(capsys, past_it, "default", "--config", "adopted")[1]["snapshot"]["score"]["gates_passed"] == 0
+
+
 @pytest.mark.parametrize("old, new", [("adopted: {a: 2.0}", "adopted: {a: 2.5}"), ("min: 5", "min: 4")])
 def test_a_changed_config_or_gate_isnt_carried(root, capsys, old, new):  # noqa: F811
     pass_paper_only(capsys, root)

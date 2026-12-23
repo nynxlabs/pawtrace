@@ -480,6 +480,13 @@ def _frozen_under(project: Project, paper: str) -> dict[str, Any] | None:
     return chain[-1] if chain else None
 
 
+def _scored_as(under: dict[str, Any] | None, config: str | None, seed: int | None) -> tuple[str | None, int | None]:
+    """Similar work is scored the way the snapshot under it was (``freeze --config`` / ``--seed``),
+    unless told otherwise, so the two compare."""
+    was = (under or {}).get("scoring") or {}
+    return config or was.get("config"), seed if seed is not None else was.get("seed")
+
+
 def _carry(row: dict[str, Any], under: dict[str, Any], pid: str, config: str | None, mode: str, seed: int | None) -> bool:
     """Fill ``row`` with ``under``'s result for the panel when it still stands: a scored result, under
     the same gates, of the same config (by name and hash), combined the same way."""
@@ -523,11 +530,12 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
     In the similar-work stage, usually a search that touches a panel or two, a panel with no run of
     its own keeps the result of the snapshot the stage builds on, as long as its gates and the scored
     config are the ones frozen there: ``carried: <snapshot>`` in its row, counted in
-    ``panels_carried``. Any other stage's panel without a run counts as not passed."""
+    ``panels_carried``; a config or seed that snapshot was frozen with is used here too. Any other stage's panel without a run counts as not passed."""
     store = RunStore(project.runs_dir)
     panels: dict[str, Any] = {}
     tot_pass = tot_req = n_pass = n_run = n_side = n_carried = 0
     under = _frozen_under(project, paper) if stage == SIMILAR else None
+    config, seed = _scored_as(under, config, seed)
     for pid in project.panel_ids(paper):
         row: dict[str, Any] = {}
         try:
@@ -1053,6 +1061,8 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
 
     p = Paper(paper, project.paper_dir(paper))
     legacy = cur.get("base") is None or unstamped
+    if st == SIMILAR:
+        config, seed = _scored_as(_frozen_under(project, paper), config, seed)
     sc = score(project, paper, st, legacy=legacy, config=config, seed=seed)
     partial = {pid: row["missing_seeds"] for pid, row in sc["panels"].items()
                if row.get("missing_seeds") and row.get("scored") is not False}
