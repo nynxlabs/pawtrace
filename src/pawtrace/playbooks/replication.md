@@ -81,7 +81,11 @@ One short search for papers and public code by others that state what this paper
 8. **When to stop.** One round: when every question has an answer or two or three honest tries behind
    it. Don't widen the search because a gate still fails; what's left goes to the code, then
    the authors. Write down what you looked for and didn't find (`--note`).
-9. Run, check and freeze like any stage: `pawtrace stage freeze <paper> --name sweep`.
+9. Give a hint you test its own config name, rerun the panels it touches, check, and freeze like any
+   stage: `pawtrace stage freeze <paper> --name sweep`. A panel you didn't rerun keeps the result of
+   the snapshot below, marked as carried, as long as its gates and scored config didn't change. If
+   you changed model code under a config that kept its name, rerun every panel that uses it: pawtrace
+   can't see that.
 
 **Nothing to look up, or nothing found?** Say so when you open the next stage:
 `pawtrace stage open <paper> --stage code --reason "searched for tau and the noise level: nothing"`.
@@ -109,6 +113,10 @@ shut, and `stage status` and the app leave the later scores out. It can't check 
       first. If someone who knows the answer picks what to try, it isn't blind.
 - [ ] The checkout is that snapshot. No newer ledger, notes, results or backlog in reach, and nobody
       opens other branches, later tags, `git log --all` or another worktree.
+- [ ] `stage open` is the first pawtrace command in the new worktree. Until then `stage status` and
+      `stage report` still show the later stages.
+- [ ] The later stages' readings name who read (`actor`). One recorded without a name can't be checked:
+      make sure yourself it wasn't this agent.
 - [ ] No other source of later results: shared notes, the app's pages for a newer checkout, chat history.
 - [ ] It starts by saying what it has seen (`--reason`). Anything beyond the snapshot: make it a late step.
 

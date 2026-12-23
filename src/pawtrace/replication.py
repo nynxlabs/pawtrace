@@ -471,6 +471,29 @@ def _sensitivity_rows(panel: Panel, recs: list[dict[str, Any]], mode: str, want_
     return out
 
 
+def _frozen_under(project: Project, paper: str) -> dict[str, Any] | None:
+    """The snapshot this branch's stage builds on (None when it isn't here; lint says so)."""
+    try:
+        chain = base_chain(project, paper, (current(project, paper) or {}).get("base"))
+    except StageError:
+        return None
+    return chain[-1] if chain else None
+
+
+def _carry(row: dict[str, Any], under: dict[str, Any], pid: str, config: str | None, mode: str, seed: int | None) -> bool:
+    """Fill ``row`` with ``under``'s result for the panel when it still stands: a scored result, under
+    the same gates, of the same config (by name and hash), combined the same way."""
+    was = (under.get("panels") or {}).get(pid) or {}
+    same = ("pass" in was and was.get("gates_hash") == row["gates_hash"] and was.get("config") == config
+            and (was.get("configs") or {}).get(str(config)) == row["configs"].get(str(config))
+            and was.get("headline", "first-seed") == mode and (seed is None or was.get("seed") == seed))
+    if same:
+        row.update({k: v for k, v in was.items() if k not in ("gates_hash", "configs", "sensitivity", "scored")})
+        row.pop("missing_seeds", None)
+        row["carried"] = was.get("carried") or snap_id(under)
+    return same
+
+
 def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str | None = None,
           seed: int | None = None) -> dict[str, Any]:
     """Per-panel gate score of ``stage``: the panel's headline in that stage, judged by the
@@ -495,10 +518,16 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
     denominator. Sensitivity records of the stage are listed per label under ``sensitivity``
     (never in the totals). A panel marked ``scored: false`` (a side analysis, no required gates) is
     judged and listed like the others, with ``scored: False`` in its row, but not in the totals;
-    ``side_panels`` says how many there are."""
+    ``side_panels`` says how many there are.
+
+    In the similar-work stage, usually a search that touches a panel or two, a panel with no run of
+    its own keeps the result of the snapshot the stage builds on, as long as its gates and the scored
+    config are the ones frozen there: ``carried: <snapshot>`` in its row, counted in
+    ``panels_carried``. Any other stage's panel without a run counts as not passed."""
     store = RunStore(project.runs_dir)
     panels: dict[str, Any] = {}
-    tot_pass = tot_req = n_pass = n_run = n_side = 0
+    tot_pass = tot_req = n_pass = n_run = n_side = n_carried = 0
+    under = _frozen_under(project, paper) if stage == SIMILAR else None
     for pid in project.panel_ids(paper):
         row: dict[str, Any] = {}
         try:
@@ -564,6 +593,10 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
                     row["reported"] = _reported(rep)
                 n_run += counts
                 n_pass += counts and bool(rep["pass"])
+        if under and not cands and _carry(row, under, pid, default, mode, seed):
+            n_carried += 1
+            n_run += counts
+            n_pass += counts and bool(row["pass"])
         sens = [r for r in all_recs if is_sensitivity(r)]
         if sens:
             row["sensitivity"] = _sensitivity_rows(panel, sens, mode, want_seed)
@@ -574,6 +607,8 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
               "panels_run": n_run, "panels": len(panels) - n_side}
     if n_side:
         totals["side_panels"] = n_side
+    if n_carried:
+        totals["panels_carried"] = n_carried
     return {"panels": panels, "score": totals}
 
 
@@ -945,18 +980,20 @@ def _yaml_at(top: Path, ref: str, rel: str) -> dict[str, Any]:
 def assert_blind(project: Project, paper: str, later: list[dict[str, Any]]) -> None:
     """A blind pass rests on who is doing it, so it needs a name, and one that isn't on the ``later``
     stages: it opened and froze none of them, and no reading recorded there lists it. (The code lock
-    itself covers this branch, this worktree and the actor's own markers on this machine.)"""
+    itself covers this branch, this worktree and the actor's own markers on this machine.) Readings
+    this branch records itself don't count: a later stage built on it carries them along."""
     who = actor()
     if not who:
         raise LockError(f"{paper} already has later stages, so similar work from an earlier snapshot is a blind pass, and that "
                         "rests on who does it: set PAWTRACE_ACTOR to an id of its own (or record a late step with --late)")
     seen = [x["what"] for x in later if x["by"] == who]
     top = git_top(project.root)
-    for rd in READINGS.values():
+    for kind, rd in READINGS.items():
+        own = exposures(project, paper, kind)
         rel = _rel(project, stages_dir(project, paper) / rd.tracked)
         for x in later if top is not None and rel else []:
             seen += [f"read {row.get('source')} (recorded in {x['ref']})"
-                     for row in (_yaml_at(top, x["ref"], rel).get("exposures") or [] if x["ref"] else []) if row.get("actor") == who]
+                     for row in (_yaml_at(top, x["ref"], rel).get("exposures") or [] if x["ref"] else []) if row.get("actor") == who and row not in own]
     if seen:
         raise LockError(f"{paper}: actor {who} worked on its later stages, so it can't do a blind pass:\n  "
                         + "\n  ".join(dict.fromkeys(seen)) + "\nRecord a late step instead (--late), or have a fresh context do it.")
@@ -965,6 +1002,8 @@ def assert_blind(project: Project, paper: str, later: list[dict[str, Any]]) -> N
 def _assert_newest(project: Project, paper: str, base: str) -> None:
     """A late step goes on the newest snapshot, wherever it was frozen (every branch's tags)."""
     newest = all_snapshots(project, paper)[-1]
+    if newest.get("late") and snap_id(newest) != base:
+        raise StageError(f"{paper} already has a late similar-work step, {snap_label(newest)}: it's one search per paper")
     if snap_id(newest) != base:
         stage, _, name = snap_id(newest).partition("/")
         raise StageError(f"{paper}: {base} isn't the newest snapshot, {snap_label(newest)} is: start a branch from its tag "
@@ -1430,10 +1469,14 @@ def similar_open(project: Project, paper: str, *, source: str | None = None, not
     return similar_declare(project, paper, source=source or "a search for similar work", note=note, how="pawtrace similar-work open")
 
 
-def similar_declare(project: Project, paper: str, *, source: str, note: str | None = None, how: str = "declared") -> dict[str, Any]:
-    """Record similar work that was read, from any stage: saying so is never refused."""
+def assert_not_own_code(project: Project, paper: str, source: str) -> None:
     if is_authors_code(Paper(paper, project.paper_dir(paper)).spec, source):
         raise StageError(f"{source} is {paper}'s own code (policy.authors_code.url): `pawtrace code declare {paper} --source {source}`")
+
+
+def similar_declare(project: Project, paper: str, *, source: str, note: str | None = None, how: str = "declared") -> dict[str, Any]:
+    """Record similar work that was read, from any stage: saying so is never refused."""
+    assert_not_own_code(project, paper, source)
     return record_exposure(project, paper, source=source, commit=None, how=how, note=note, kind=SIMILAR)
 
 
@@ -1513,7 +1556,7 @@ def _panel_cell(c: dict[str, Any], pid: str) -> dict[str, Any] | None:
     if not row:
         return None
     cell = {k: row.get(k) for k in ("run", "n_passed", "n_required", "pass", "failing", "headline", "seeds",
-                                     "seeds_passing", "missing_seeds", "sensitivity", "scored", "reported") if k in row}
+                                     "seeds_passing", "missing_seeds", "sensitivity", "scored", "reported", "carried") if k in row}
     if row.get("seed_set"):
         cell["runs"] = row["seed_set"].get("runs")
     return cell
@@ -1594,6 +1637,8 @@ def render_report(rep: dict[str, Any]) -> str:
                     txt = f"side analysis, not in the total: {got or 'no gates'}"
                 if cell.get("runs"):
                     txt += f" (mean of {len(cell['runs'])} seeds; {cell.get('seeds_passing')} pass alone)"
+                if cell.get("carried"):
+                    txt += f" (carried from {cell['carried']}, not rerun)"
                 row.append(txt)
         lines.append(f"| {pid} | " + " | ".join(row) + " |")
     lines += ["| **total** | " + " | ".join(_fmt_score(c.get("score")) for c in cols) + " |", ""]

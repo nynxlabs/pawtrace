@@ -66,7 +66,7 @@ def hints(e: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _bare_url(url: str) -> str:
     u = re.sub(r"^[a-z+]+://", "", str(url).strip().lower())
-    u = re.sub(r"^git@([^:/]+):", r"\1/", u)
+    u = re.sub(r"^[^@/]+@([^:/]+)[:/]", r"\1/", u)   # git@host:owner/repo, ssh://git@host/owner/repo
     u = re.sub(r"#.*$", "", u)
     return re.sub(r"\.git$", "", re.sub(r"^www\.", "", u).rstrip("/"))
 

@@ -359,7 +359,7 @@ one record: importing it again under another config, role or label is refused.
   ways that every score tells apart: a **blind pass** from the paper-only snapshot by a context that has
   seen nothing later (`similar-work (blind, from paper-only)`), or a **late step** on the newest
   snapshot (`stage open --stage similar-work --late`, `similar-work (late, on top of code)`). Neither
-  changes what was frozen.
+  changes what was frozen. A panel the search didn't touch keeps the result below it, marked as carried.
 - **Scores** are the required gates passed, summed over the paper's panels (a panel with no run
   in a stage still counts its gates), judged by re-checking the stage's latest run of each
   panel's default config on its first listed seed against the current gates (`freeze --config`

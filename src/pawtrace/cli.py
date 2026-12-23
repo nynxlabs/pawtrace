@@ -969,6 +969,7 @@ def cmd_stage(args: argparse.Namespace) -> int:
                   f"froze {args.paper} {rp.snap_label(rec)} at {rec['commit'][:12]}: {sc['gates_passed']}/{sc['gates_required']} gates, "
                   f"{sc['panels_passed']}/{sc['panels']} panels pass"
                   + (f" ({sc['side_panels']} side analyses not counted)" if sc.get("side_panels") else "")
+                  + (f" ({sc['panels_carried']} carried from {rec['base']}, not rerun)" if sc.get("panels_carried") else "")
                   + ("" if args.no_commit else f"; committed and tagged {rec['tag']}"))
         elif args.action == "report":
             rep = rp.report(proj, args.paper)
@@ -1014,6 +1015,8 @@ def cmd_similar_work(args: argparse.Namespace) -> int:
         else:
             if not args.source:
                 raise CliError("similar-work declare needs --source (the link or what was read)")
+            for p in papers:   # all or none
+                rp.assert_not_own_code(proj, p, args.source)
             rows = [rp.similar_declare(proj, p, source=args.source, note=args.note) for p in papers]
     except rp.StageError as exc:
         raise CliError(str(exc)) from exc

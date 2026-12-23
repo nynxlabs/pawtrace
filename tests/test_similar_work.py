@@ -252,6 +252,68 @@ def test_the_stage_has_its_own_snapshot_tag_and_score(similar, capsys):
     assert [(s["label"], s["score"]["gates_passed"]) for s in scores] == [("paper-only", 0), ("similar-work", 1)]
 
 
+def pass_paper_only(capsys, r):
+    """paper-only passes its panel, and the similar-work stage opens on that."""
+    assert jcall(capsys, r, "run", "p1")[0] == 0
+    assert freeze(capsys, r, "passes")[1]["snapshot"]["score"]["gates_passed"] == 1
+    _git(r, "switch", "-q", "-c", "similar")
+    assert open_(capsys, r, "similar-work")[0] == 0
+    assert declare(capsys, r)[0] == 0
+    add_entry(r)
+    commit(r, "hint")
+
+
+def test_a_panel_the_search_didnt_touch_keeps_its_result(root, capsys):  # noqa: F811
+    pass_paper_only(capsys, root)
+    snap = freeze(capsys, root, "sweep")[1]["snapshot"]
+    assert snap["score"] == {"gates_passed": 1, "gates_required": 1, "panels_passed": 1, "panels_run": 1, "panels": 1, "panels_carried": 1}
+    assert snap["panels"]["demo/p1"]["carried"] == "paper-only/passes" and lint_errors(capsys, root) == (0, [])
+    assert "1/1 PASS (carried from paper-only/passes, not rerun)" in call(capsys, "stage", "report", "demo", "--project", str(root))[1]
+    # a run of its own counts instead
+    assert jcall(capsys, root, "run", "p1")[0] == 0
+    assert "carried" not in freeze(capsys, root, "rerun")[1]["snapshot"]["panels"]["demo/p1"]
+    # and the code stage still counts only its own runs
+    _git(root, "switch", "-q", "-c", "code")
+    assert open_(capsys, root, "code")[0] == 0
+    assert rp.score(Project.find(root), "demo", "code", legacy=False)["score"]["gates_passed"] == 0
+
+
+@pytest.mark.parametrize("old, new", [("adopted: {a: 2.0}", "adopted: {a: 2.5}"), ("min: 5", "min: 4")])
+def test_a_changed_config_or_gate_isnt_carried(root, capsys, old, new):  # noqa: F811
+    pass_paper_only(capsys, root)
+    path = root / "papers/demo/panels/p1.yaml"
+    assert old in path.read_text()
+    path.write_text(path.read_text().replace(old, new))
+    row = rp.score(Project.find(root), "demo", "similar-work", legacy=False)
+    assert row["score"]["gates_passed"] == 0 and "panels_carried" not in row["score"]
+
+
+def test_a_second_snapshot_after_the_code_stage_opened(similar, capsys, monkeypatch):
+    """The code branch carries this stage's own reading record along; that isn't later contact."""
+    monkeypatch.setenv("PAWTRACE_ACTOR", "searcher")
+    assert jcall(capsys, similar, "similar-work", "open", "demo")[0] == 0
+    add_entry(similar)
+    commit(similar, "hint")
+    assert freeze(capsys, similar, "sweep")[0] == 0
+    _git(similar, "switch", "-q", "-c", "code")
+    monkeypatch.setenv("PAWTRACE_ACTOR", "coder")
+    assert open_(capsys, similar, "code")[0] == 0
+    commit(similar, "open code")
+    _git(similar, "switch", "-q", "similar")
+    code, data = freeze(capsys, similar, "again")
+    assert code == 2 and "actor coder worked on its later stages" in data["error"]
+    monkeypatch.setenv("PAWTRACE_ACTOR", "searcher")
+    assert freeze(capsys, similar, "again")[0] == 0
+
+
+def test_declaring_for_several_papers_is_all_or_none(root, capsys):  # noqa: F811
+    assert jcall(capsys, root, "add-paper", "other")[0] == 0
+    edit_yaml(root, "papers/other/spec.yaml", lambda o: o["policy"]["authors_code"].update(url="ssh://git@github.com/lab/model"))
+    code, data = jcall(capsys, root, "similar-work", "declare", "demo", "other", "--source", "https://github.com/lab/model")
+    assert code == 2 and "other's own code" in data["error"]
+    assert rp.exposure_reasons(Project.find(root), "demo", rp.SIMILAR) == []
+
+
 # -- skipping -----------------------------------------------------------------------------------
 
 
@@ -315,6 +377,12 @@ def test_a_late_step_rewrites_nothing_and_says_late(past_it, capsys):
     from pawtrace.webui import data as webdata
     rows = webdata._replication(Project.find(past_it), "demo")
     assert rows["now"]["label"] == "similar-work (late, on top of code)" and rows["scores"][-1]["score"]["gates_passed"] == 1
+
+    # a second late step from the code branch is refused too
+    _git(past_it, "switch", "-q", "code")
+    code, data = open_(capsys, past_it, "similar-work", "--late", "--reason", "x")
+    assert code == 2 and "already has a late similar-work step" in data["error"]
+    _git(past_it, "switch", "-q", "late")
 
     # only authors comes after it, and it's one search per paper
     assert open_(capsys, past_it, "code", "--reason", "x")[0] == 2
