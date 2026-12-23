@@ -325,6 +325,7 @@ def test_home_and_paper_views(start):
     assert view["statuses"]["missing"] == 1
     assert view["statuses"]["ambiguous"] == 1
 
+    assert paper["replication"] == [] and view["replication"] == {"now": None, "scores": []}   # not staged
     assert _req(srv, "GET", "/api/paper?co=0&id=nope", token=srv.token)[0] == 404
     assert _req(srv, "GET", "/api/home?co=9", token=srv.token)[0] == 404
     assert _req(srv, "GET", "/api/paper?co=9&id=demo", token=srv.token)[0] == 404

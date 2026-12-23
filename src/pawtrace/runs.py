@@ -21,7 +21,7 @@ the scored config only until the panel has a named import.
 plumbing, and its gate verdict means nothing (status, seed-stats and final runs skip it).
 
 ``stage`` / ``stage_base`` say which replication stage the paper was in on this branch when the
-run was recorded (paper-only, code, authors; :mod:`pawtrace.replication`); absent for a paper
+run was recorded (paper-only, similar-work, code, authors; :mod:`pawtrace.replication`); absent for a paper
 that isn't staged.
 
 Run ids are ``<commit12>-<confighash8>-s<seed>`` (``w`` after the seed for a wiring check, so

@@ -7,7 +7,7 @@
       license, license_url, copy_url, open_version, access, access_terms,
       rules: {redistribute, quotes_in_spec, ai_tools: allowed|local-only|never (new specs start at never)}, permissions: [...]
     policy:                       # code-use policy, set per paper up front
-      when_silent: [authors-code, convention, author-question, deviation]   # preference order
+      when_silent: [similar-work, authors-code, convention, author-question, deviation]   # preference order
       authors_code: {url, license, use: allowed | reference-only | off-limits}
       off_limits: ["<source we must not open>", ...]
     items:                        # every equation, parameter, protocol detail, panel, claim
@@ -21,6 +21,9 @@
       - {id, item, type: gap-fill|interpretation|deviation, value, source, reason,
          status: proposed|testing|adopted|rejected|superseded,
          evidence: [...], tested_on: {seeds: [...], runs: [...]}, decided, history: [...],
+         stage?, revises?: [<entry id>],   # the replication stage it was added in, what it changes (replication.py)
+         hint?: {link, license, relation: same-model|related-group|our-inference, where?, note?},
+                                    # similar work it comes from (a list for several); see replication.py
          sensitivity?: [{panel, label}]}   # sensitivity readings it adopts (records with role: sensitivity + that label)
     questions:                    # author questions (questions.py)
       - {id, question, why, items: [...], panels: [...], evidence: [...],
@@ -33,6 +36,7 @@ policy; deviations are adopted only after testing on fresh seeds.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -43,9 +47,38 @@ ITEM_KINDS = ("equation", "parameter", "protocol", "architecture", "data", "pane
 ITEM_STATUS = ("stated", "missing", "ambiguous", "contradicted")
 CANDIDATE = "candidate"   # seeded by extraction, not reviewed yet — never counts as stated
 ENTRY_TYPES = ("gap-fill", "interpretation", "deviation")
-ENTRY_SOURCES = ("paper", "authors-code", "convention", "cited-work", "author", "deviation")
+ENTRY_SOURCES = ("paper", "similar-work", "authors-code", "convention", "cited-work", "author", "deviation")
 ENTRY_STATUS = ("proposed", "testing", "adopted", "rejected", "superseded")
 CODE_USE = ("allowed", "reference-only", "off-limits")
+HINT_KEYS = ("link", "license", "relation")
+HINT_RELATIONS = {
+    "same-model": "the source says it about the same model",
+    "related-group": "another group does it that way",
+    "our-inference": "we worked it out from the source",
+}
+
+
+def hints(e: dict[str, Any]) -> list[dict[str, Any]]:
+    """An entry's similar-work hints: ``hint`` is one mapping, or a list of them."""
+    h = e.get("hint") or []
+    return [x for x in (h if isinstance(h, list) else [h]) if isinstance(x, dict)]
+
+
+def _bare_url(url: str) -> str:
+    u = re.sub(r"^[a-z+]+://", "", str(url).strip().lower())
+    u = re.sub(r"^git@([^:/]+):", r"\1/", u)
+    u = re.sub(r"[?#].*$", "", u)
+    return re.sub(r"\.git$", "", re.sub(r"^www\.", "", u).rstrip("/"))
+
+
+def is_authors_code(spec: dict[str, Any], link: str) -> bool:
+    """``link`` is the paper's own code (``policy.authors_code.url``, or a page inside it)."""
+    pol = spec.get("policy") or {}
+    ac = (pol.get("authors_code") or {}) if isinstance(pol, dict) else {}
+    own, got = _bare_url((ac or {}).get("url") or ""), _bare_url(link)
+    if not own:
+        return False
+    return got == own or (own.count("/") >= 2 and got.startswith(own + "/"))   # not every repo of github.com/<lab>
 
 
 def load_yaml(path: Path) -> dict[str, Any]:
@@ -169,6 +202,8 @@ class Paper:
             for ref in e.get("refs") or []:
                 if any(o and o in str(ref).lower() for o in off_limits):
                     add("error", f"ledger {eid}: cites off-limits source {ref!r}")
+            if e.get("hint") is not None:
+                self._lint_hint(e, off_limits, add)
             if e.get("type") == "deviation" and e.get("status") == "adopted":
                 tested = e.get("tested_on") or {}
                 if not (tested.get("seeds") or tested.get("runs")):
@@ -184,6 +219,23 @@ class Paper:
                 if not live:
                     add("warn", f"item {i.get('id')} is {i.get('status')} with no ledger entry (open gap)")
         return out
+
+    def _lint_hint(self, e: dict[str, Any], off_limits: list[str], add: Any) -> None:
+        eid, raw = e.get("id", "?"), e["hint"]
+        rows = hints(e)
+        if not rows or len(rows) != (len(raw) if isinstance(raw, list) else 1):
+            add("error", f"ledger {eid}: hint must be {{{', '.join(HINT_KEYS)}}}, or a list of them")
+        for h in rows:
+            missing = [k for k in HINT_KEYS if not str(h.get(k) or "").strip()]
+            if missing:
+                add("error", f"ledger {eid}: hint without {', '.join(missing)} (a source with no license seen: license: none seen, facts only)")
+            if h.get("relation") and h["relation"] not in HINT_RELATIONS:
+                add("error", f"ledger {eid}: hint relation must be one of {', '.join(HINT_RELATIONS)}")
+            link = str(h.get("link") or "")
+            if any(o and o in link.lower() for o in off_limits):
+                add("error", f"ledger {eid}: hint cites off-limits source {link!r}")
+            if link and is_authors_code(self.spec, link):
+                add("error", f"ledger {eid}: hint {link!r} is the paper's own code; that belongs to the code stage (source: authors-code)")
 
     def render_markdown(self) -> str:
         """The generated markdown view of spec + ledger (never edited by hand)."""
@@ -229,7 +281,7 @@ class Paper:
             lines += ["| id | item | type | source | status | value | reason |", "| --- | --- | --- | --- | --- | --- | --- |"]
             for e in self.entries:
                 lines.append(
-                    f"| {e.get('id')} | {e.get('item')} | {e.get('type')} | {e.get('source')} | {e.get('status')} | "
+                    f"| {e.get('id')} | {e.get('item')} | {e.get('type')} | {_cell(_source(e))} | {e.get('status')} | "
                     f"{_cell(e.get('value', ''))} | {_cell(e.get('reason', ''))} |"
                 )
         if self.questions:
@@ -239,6 +291,10 @@ class Paper:
         if s["open_items"]:
             lines += ["", "## open gaps", ""] + [f"- {i}" for i in s["open_items"]]
         return "\n".join(lines) + "\n"
+
+
+def _source(e: dict[str, Any]) -> str:
+    return "; ".join([str(e.get("source"))] + [f"{h.get('relation')}, {h.get('link')} ({h.get('license')})" for h in hints(e)])
 
 
 def _cell(v: Any) -> str:

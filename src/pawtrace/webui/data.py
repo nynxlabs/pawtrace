@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from .. import replication as rp
 from .. import rights as rts
 from ..panel import Panel
 from ..project import CONFIG_NAME, Project
@@ -148,6 +149,7 @@ def home(project: Project) -> dict[str, Any]:
             else:
                 n_fail += 1
         papers.append({
+            "replication": _replication(project, pid)["scores"],
             "id": pid, "title": pv.title, "year": pv.year,
             "stages": [st.to_json() for st in pv.stages],
             "items": s.get("items", 0), "items_by_status": s.get("items_by_status", {}),
@@ -161,6 +163,19 @@ def home(project: Project) -> dict[str, Any]:
         "modules_on": [k for k, v in project.modules().items() if v],
         "papers": papers,
     }
+
+
+def _replication(project: Project, paper: str) -> dict[str, Any]:
+    """The replication stage this tree is in, and each stage's newest frozen score (every branch's)."""
+    out: dict[str, Any] = {"now": None, "scores": []}
+    try:
+        cur = rp.current(project, paper)
+        out["now"] = {"label": rp.stage_label(cur), "base": cur.get("base"), "skipped": cur.get("skipped") or [],
+                      "deferred": cur.get("deferred") or [], "reason": cur.get("reason")} if cur else None
+        out["scores"] = rp.stage_scores(project, paper)
+    except (rp.StageError, ValueError, OSError):  # a broken stage file shows in lint
+        pass
+    return out
 
 
 def _item(i: dict[str, Any]) -> dict[str, Any]:
@@ -215,6 +230,7 @@ def paper_view(project: Project, paper_id: str, files: Files) -> dict[str, Any]:
         "id": paper_id, "title": pv.title, "year": pv.year,
         "authors": (spec.get("paper") or {}).get("authors") if spec else None,
         "stages": [st.to_json() for st in pv.stages],
+        "replication": _replication(project, paper_id),
         "rights": rights_summary(spec) if spec else None,
         "rights_lines": rts.render_lines(spec) if spec else [],
         "ai_never": never,

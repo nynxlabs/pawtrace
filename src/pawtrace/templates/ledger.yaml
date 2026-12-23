@@ -6,12 +6,16 @@ entries: []
 #    item: example.param
 #    type: gap-fill           # gap-fill | interpretation | deviation
 #    value: 0.99
-#    source: convention       # paper | authors-code | convention | cited-work | author | deviation
+#    source: convention       # paper | similar-work | authors-code | convention | cited-work | author | deviation
 #    reason: "why this value"
 #    status: adopted          # proposed | testing | adopted | rejected | superseded
 #    evidence: []
 #    tested_on: {seeds: [], runs: []}
 #    decided: 2026-01-01
+#    # an entry from the similar-work stage also says where the hint came from and what it changes:
+#    stage: similar-work
+#    hint: {link: "https://...", license: CC-BY-4.0, relation: same-model}   # same-model | related-group | our-inference
+#    revises: []              # the earlier entries it changes
 questions: []
 #  - id: q.example
 #    question: "..."          # the text you'd send (`pawtrace questions` renders them send-ready)

@@ -1,4 +1,4 @@
-"""Replication stages (paper-only → code → authors): freezing snapshots, the immutability of
+"""Replication stages (paper-only → similar-work → code → authors): freezing snapshots, the immutability of
 frozen content, the clean-room lock and the side-by-side report. Uses the project from
 ``test_runs_cli`` (paper ``demo``, panel ``p1``: ``adopted`` passes, ``paper_only`` fails at seed 0)."""
 from __future__ import annotations
@@ -159,7 +159,7 @@ def test_freeze_starts_an_unstaged_paper_only_when_asked(tmp_path, capsys):
 def code_stage(root, capsys):
     assert freeze(capsys, root, "first-pass")[0] == 0
     _git(root, "switch", "-q", "-c", "code-stage")
-    code, data = jcall(capsys, root, "stage", "open", "demo", "--stage", "code")
+    code, data = jcall(capsys, root, "stage", "open", "demo", "--stage", "code", "--reason", "nothing to look up")
     assert code == 0 and data["current"]["base"] == "paper-only/first-pass"
     commit(root, "open code stage")
     return root
@@ -219,14 +219,14 @@ def test_a_hand_edited_snapshot_is_caught(code_stage, capsys):
 def test_skipping_or_deferring_a_stage_needs_a_reason(root, tmp_path, capsys):
     assert freeze(capsys, root, "first-pass")[0] == 0
     code, data = jcall(capsys, root, "stage", "open", "demo", "--stage", "authors")
-    assert code == 2 and "skips code" in data["error"]
+    assert code == 2 and "skips similar-work, code" in data["error"]
     code, data = jcall(capsys, root, "stage", "open", "demo", "--stage", "authors", "--reason", "no code was published")
-    assert code == 0 and data["current"]["skipped"] == ["code"]
+    assert code == 0 and data["current"]["skipped"] == ["similar-work", "code"]
     other = make_project(tmp_path, "other")
     code, data = jcall(capsys, other, "stage", "start", "demo", "--stage", "code")
     assert code == 2 and "defers paper-only" in data["error"]
     code, data = jcall(capsys, other, "stage", "start", "demo", "--stage", "code", "--reason", "the model is the authors' code by design")
-    assert code == 0 and data["current"]["deferred"] == ["paper-only"]
+    assert code == 0 and data["current"]["deferred"] == ["paper-only", "similar-work"]
 
 
 # -- the clean-room lock --------------------------------------------------------------------
@@ -278,7 +278,7 @@ def test_authors_code_entries_dont_belong_in_paper_only(root, capsys):
     assert code == 2 and "authors-code" in data["error"]
     # nothing frozen yet: the paper may still start at code instead (paper-only deferred)
     code, data = jcall(capsys, root, "stage", "start", "demo", "--stage", "code", "--reason", "already uses the code")
-    assert code == 0 and data["current"]["deferred"] == ["paper-only"] and data["current"]["history"][0]["stage"] == "paper-only"
+    assert code == 0 and data["current"]["deferred"] == ["paper-only", "similar-work"] and data["current"]["history"][0]["stage"] == "paper-only"
 
 
 def test_guard_checks_the_index_not_the_working_tree(code_stage, capsys):
@@ -302,7 +302,7 @@ def test_actor_marker_follows_the_agent_to_a_clean_worktree(root, tmp_path, caps
     clean = tmp_path / "clean-room"
     _git(root, "worktree", "add", "-q", "-b", "best-effort", str(clean))
     _git(root, "switch", "-q", "-c", "code-stage")
-    assert jcall(capsys, root, "stage", "open", "demo", "--stage", "code")[0] == 0
+    assert jcall(capsys, root, "stage", "open", "demo", "--stage", "code", "--reason", "nothing to look up")[0] == 0
     monkeypatch.setenv("PAWTRACE_ACTOR", "agent-123")
     assert jcall(capsys, root, "code", "declare", "demo", "--source", "https://example.org/authors/code")[0] == 0
     # the code stage itself is fine

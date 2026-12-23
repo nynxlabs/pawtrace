@@ -27,7 +27,7 @@ panel-claims and author-questions modules). Scope and design notes: `docs/design
 | status | `pawtrace status --write` | a generated status page — never hand-edited |
 | playbooks | `pawtrace playbook <stage>` | step-by-step instructions per stage that a person or an agent can follow alone |
 | paper rights | `rights:` in `papers/<paper>/spec.yaml` | the paper's license, access terms, and what the project may do with its content; lint errors without it and when the rules don't allow what the project does |
-| replication stages | `papers/<paper>/stages/`, `pawtrace stage`, `pawtrace code`, `pawtrace guard` | paper-only → code → authors: each stage frozen (committed + tagged) and scored on the same gates, later stages add entries that point back instead of editing; a clean-room lock refuses paper-only writes from a context that has read the authors' code |
+| replication stages | `papers/<paper>/stages/`, `pawtrace stage`, `pawtrace code`, `pawtrace guard` | paper-only → similar-work → code → authors: each stage frozen (committed + tagged) and scored on the same gates, later stages add entries that point back instead of editing; a clean-room lock refuses paper-only writes from a context that has read the authors' code |
 
 Optional modules (extract, sensitivity, preregistration, source log, dependency graph,
 seed stats, paper tables, …) are listed by `pawtrace modules` and turned on in
@@ -305,13 +305,14 @@ uv run pawtrace questions --write                                 # QUESTIONS.md
 ## Replication stages and the clean-room lock
 
 A replication goes through stages, each scored on the same gates, and the gaps between the
-scores are the finding: how far the paper alone gets you, what the authors' code adds, what only
-the authors could answer.
+scores are the finding: how far the paper alone gets you, what similar work by others adds, what the
+authors' code adds, what only the authors could answer.
 
 ```
 paper-only   built from the paper by someone who has never seen the authors' code
+similar-work + what papers and public code by others say about the same gaps (never the paper's own code)
 code         + the authors' published code (where its license and your rules allow)
-authors      + the authors' answers, only for what the first two couldn't settle
+authors      + the authors' answers, only for what the earlier stages couldn't settle
 ```
 
 ```bash
@@ -319,12 +320,17 @@ pawtrace add-paper smith2024                       # starts in paper-only (stage
 pawtrace guard --install                           # pre-commit guard for the lock and frozen files
 # … intake, gaps, build, run, check: runs are stamped stage: paper-only
 pawtrace stage freeze smith2024 --name first-pass  # commits stages/paper-only--first-pass.yaml, tags pawtrace/smith2024/paper-only/first-pass
-git switch -c smith2024-code pawtrace/smith2024/paper-only/first-pass
-pawtrace stage open smith2024 --stage code         # builds on the paper-only snapshot
+git switch -c smith2024-similar pawtrace/smith2024/paper-only/first-pass
+pawtrace stage open smith2024 --stage similar-work # nothing to look up? skip it: --stage code --reason "..."
+pawtrace similar-work open smith2024               # before reading: locks you out of its paper-only stage
+# … new ledger entries (stage: similar-work, hint: {link, license, relation}, revises: [...])
+pawtrace stage freeze smith2024 --name sweep
+git switch -c smith2024-code pawtrace/smith2024/similar-work/sweep
+pawtrace stage open smith2024 --stage code         # builds on the similar-work snapshot
 pawtrace code open smith2024                       # fetches the code outside the repo, records the exposure
 # … new ledger entries (stage: code, revises: [...], contradicts_paper: "...") and new configs
 pawtrace stage freeze smith2024 --name final
-pawtrace stage report smith2024                    # paper-only/first-pass 12/20 → code/final 16/20, and what each changed
+pawtrace stage report smith2024                    # paper-only/first-pass 12/20 → similar-work/sweep 14/20 → code/final 16/20, and what each changed
 ```
 
 Importing runs made elsewhere (no `import:` mapping, or a `*.panel.json` file: PanelData JSON
@@ -346,6 +352,14 @@ one record: importing it again under another config, role or label is refused.
   (`stage: code`) that point back with `revises:` and record disagreements with
   `contradicts_paper:`; new run configs get new names; gates never change between stages.
   Snapshots of the stage that's still open can follow each other (a first pass, a best effort).
+- **Similar work** is one short search, and every entry it adds says where the hint came from
+  (`hint:` with the link, its license, and whether the source says it about the `same-model`, a
+  `related-group` does it that way, or it's `our-inference`) and what it `revises`. A copy or port of the
+  paper's own code is still `code`. A paper whose code stage is already frozen can still get it, two
+  ways that every score tells apart: a **blind pass** from the paper-only snapshot by a context that has
+  seen nothing later (`similar-work (blind, from paper-only)`), or a **late step** on the newest
+  snapshot (`stage open --stage similar-work --late`, `similar-work (late, on top of code)`). Neither
+  changes what was frozen.
 - **Scores** are the required gates passed, summed over the paper's panels (a panel with no run
   in a stage still counts its gates), judged by re-checking the stage's latest run of each
   panel's default config on its first listed seed against the current gates (`freeze --config`
@@ -378,11 +392,14 @@ one record: importing it again under another config, role or label is refused.
   `$PAWTRACE_ACTOR` in pawtrace's state folder. While a branch is in `paper-only`, any of those
   makes `run`, `import`, `check`, `stage freeze` and `lint` refuse that paper, and the guard
   refuses commits to its files; deleting the record or `current.yaml` doesn't lift it (git
-  history keeps it). `code open` refuses in `paper-only` and when the policy says `off-limits`,
-  and a paper-only stage can't hold `source: authors-code` entries. The hook lives in the hooks
+  history keeps it). `code open` refuses in `paper-only` and `similar-work`, and when the policy says `off-limits`,
+  and a paper-only stage can't hold `source: authors-code` entries. Reading similar work
+  (`pawtrace similar-work open` / `declare`) is a second kind of exposure with its own record
+  (`stages/similar-work-exposures.yaml`): it locks that paper's paper-only stage and nothing else.
+  The code locks the similar-work stage too. The hook lives in the hooks
   folder every worktree shares; it finds pawtrace through `$PAWTRACE_PYTHON`, the interpreter it
   was installed from, or `PATH`.
-- **What it can't see:** code read without `code open` until someone declares it, and an agent
+- **What it can't see:** code or similar work read without telling it until someone declares it, and an agent
   that moves to a fresh worktree without `$PAWTRACE_ACTOR` set. A harness closes that gap by
   setting `PAWTRACE_ACTOR` and refusing direct clones of the authors' URLs.
 

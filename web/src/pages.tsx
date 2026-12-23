@@ -9,6 +9,11 @@ import { newTabButtonMode, setNewTabButtonMode, setSidebarButtonMode, sidebarBut
 type OpenFile = (path: string, inNewTab?: boolean) => void;
 type FileRef = { space: string; path: string; tree: string | null } | null;
 type Stage = { name: string; state: string; note: string };
+type StageScore = { stage: string; label: string; name: string; score: { gates_passed: number; gates_required: number } | null };
+type Replication = {
+  now: { label: string; base: string | null; skipped: string[]; deferred: string[]; reason: string | null } | null;
+  scores: StageScore[];
+};
 type Rights = { license: string; access: string; ai_tools: string; redistribute: boolean; open_version: string | null };
 
 const SCHEME = "pawtrace:";
@@ -146,6 +151,29 @@ function Stages({ stages }: { stages: Stage[] }) {
   );
 }
 
+const gates = (s: StageScore) => (s.score ? `${s.score.gates_passed}/${s.score.gates_required}` : "—");
+
+/** How far each kind of information got the replication: paper-only 12/20 → similar-work 14/20 → … */
+function StageScores({ scores }: { scores: StageScore[] }) {
+  if (!scores.length) return <span className="pt-muted">nothing frozen</span>;
+  return (
+    <span className="pt-scores">
+      {scores.map((s) => (
+        <span key={s.label} data-tip={`${s.stage}/${s.name}: required gates passed`}>
+          <span className="pt-muted">{s.label}</span> {gates(s)}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function replicationNote(r: Replication): string {
+  if (!r.now) return "";
+  const { label, base, skipped, deferred, reason } = r.now;
+  const why = [skipped.length ? `skipped ${skipped.join(", ")}` : "", deferred.length ? `deferred ${deferred.join(", ")}` : ""].filter(Boolean).join("; ");
+  return `now in ${label}${base ? `, building on ${base}` : ""}${why ? `; ${why}` : ""}${reason ? ` (${reason})` : ""}`;
+}
+
 const AI_CLASS: Record<string, string> = { never: "pt-bad", "local-only": "pt-warn", allowed: "pt-ok" };
 function RightsChips({ r }: { r: Rights | null }) {
   if (!r) return <span className="pt-muted">no rights block</span>;
@@ -187,6 +215,7 @@ type HomePaper = {
   title: string;
   year: unknown;
   stages: Stage[];
+  replication: StageScore[];
   items: number;
   candidates: number;
   open_items: number;
@@ -231,6 +260,7 @@ function Overview({ onOpen }: { onOpen: OpenFile }) {
                   <th className="pt-num">Gaps</th>
                   <th className="pt-num">Questions</th>
                   <th>Gates</th>
+                  <th data-tip="required gates passed in each replication stage's newest snapshot">Replication</th>
                   <th>Rights</th>
                 </tr>
               </thead>
@@ -252,6 +282,9 @@ function Overview({ onOpen }: { onOpen: OpenFile }) {
                     <td className="pt-num">{p.open_questions}</td>
                     <td>
                       <GateBar n={p.panels.n} pass={p.panels.pass} fail={p.panels.fail} />
+                    </td>
+                    <td>
+                      <StageScores scores={p.replication} />
                     </td>
                     <td>
                       <RightsChips r={p.rights} />
@@ -398,7 +431,8 @@ function Reviews({ onOpen }: { onOpen: OpenFile }) {
 // -- paper ---------------------------------------------------------------------------------------
 
 type Item = { id: string; kind?: string; status: string; section?: string; where?: string; text?: string; plain?: string; value?: unknown; units?: string; unit?: string; entries: string[] };
-type Entry = { id: string; type?: string; item?: string; source?: string; status?: string; value?: unknown; reason?: unknown; why?: unknown };
+type Entry = { id: string; type?: string; item?: string; source?: string; status?: string; value?: unknown; reason?: unknown; why?: unknown; hint?: Hint | Hint[] };
+type Hint = { link?: string; license?: string; relation?: string };
 type Question = { id: string; status: string; to?: string; question?: string; why?: string; items?: string[] | string; answer?: unknown; answer_source?: string };
 type Gate = { id: string; pass: boolean; required: boolean; check?: unknown; why?: string; error?: string };
 type PanelView = {
@@ -420,6 +454,7 @@ type PaperView = {
   year: unknown;
   authors: unknown;
   stages: Stage[];
+  replication: Replication;
   rights: Rights | null;
   rights_lines: string[];
   ai_never: boolean;
@@ -463,6 +498,15 @@ function Paper({ id, onOpen }: { id: string; onOpen: OpenFile }) {
           </div>
         ))}
       </div>
+      {(p.replication.now || p.replication.scores.length > 0) && (
+        <>
+          <h2>Replication stages</h2>
+          <div className="pt-row pt-gap">
+            <StageScores scores={p.replication.scores} />
+          </div>
+          <p className="pt-muted pt-small">Required gates passed, the same gates in every stage. {replicationNote(p.replication)}</p>
+        </>
+      )}
       {p.rights && (
         <>
           <h2>Rights</h2>
@@ -554,7 +598,18 @@ function Paper({ id, onOpen }: { id: string; onOpen: OpenFile }) {
                   <td className="pt-mono">{e.id}</td>
                   <td className="pt-muted">{e.type}</td>
                   <td className="pt-mono">{e.item}</td>
-                  <td className="pt-muted">{e.source}</td>
+                  <td className="pt-muted">
+                    {e.source}
+                    {[e.hint ?? []].flat().map((h, i) => (
+                      <div key={i}>
+                        {h.relation}:{" "}
+                        <a className="pt-link" href={/^https?:/.test(h.link ?? "") ? h.link : undefined} target="_blank" rel="noreferrer">
+                          {h.link}
+                        </a>{" "}
+                        ({h.license})
+                      </div>
+                    ))}
+                  </td>
                   <td>
                     <span className={`pt-chip ${ENTRY_CLASS[e.status ?? ""] ?? ""}`}>{e.status}</span>
                   </td>

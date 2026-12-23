@@ -32,7 +32,7 @@ from .runs import WIRING_VERDICT, RunStore, config_hash, git_state, last_report,
 from .spec import Paper
 
 STAGES = ("intake", "foundations", "gaps", "build", "run", "check", "audit")
-EXTRA_PLAYBOOKS = ("replication",)   # the replication stages (paper-only → code → authors), across the workflow
+EXTRA_PLAYBOOKS = ("replication",)   # the replication stages (paper-only → similar-work → code → authors), across the workflow
 
 
 class CliError(RuntimeError):
@@ -168,7 +168,7 @@ def cmd_add_paper(args: argparse.Namespace) -> int:
         print(f"pawtrace: not staged: {exc}", file=sys.stderr)
     _emit(args, {"created": created}, "created:\n" + "\n".join(f"  {c}" for c in created)
           + f"\nnext: fill spec.yaml (`pawtrace playbook intake`), then `pawtrace lint {args.paper}`"
-          + "\nit starts in the paper-only stage: nobody who has seen the authors' code works on it (`pawtrace playbook replication`)")
+          + "\nit starts in the paper-only stage: nobody who has seen the authors' code or similar work works on it (`pawtrace playbook replication`)")
     return 0
 
 
@@ -454,7 +454,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 + f"\n`pawtrace review {panel.paper}` lists them with the command that opens each over its figure. "
                 "A wiring check can still run: list its config under run.wiring_only (its verdict is recorded as not meaningful)."
             )
-    rp.assert_paper_only_clean(proj, panel.paper, "record runs")
+    rp.assert_stage_clean(proj, panel.paper, "record runs")
     stage = rp.run_stage(proj, panel.paper)
     out = []
     worst = 0
@@ -542,7 +542,7 @@ def cmd_import(args: argparse.Namespace) -> int:
         raise CliError("--label goes with --role sensitivity")
     if args.role and not (args.label or "").strip():
         raise CliError(f"--role {args.role} needs --label (what the reading varies, e.g. 'input at half strength')")
-    rp.assert_paper_only_clean(proj, panel.paper, "record runs")
+    rp.assert_stage_clean(proj, panel.paper, "record runs")
     stage = rp.run_stage(proj, panel.paper)
     declared = list((panel.cfg.get("outputs") or {}).keys())
     out = []
@@ -607,7 +607,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             raise CliError(f"no runs for {panel.id} — `pawtrace run` or `pawtrace import` first")
         targets += [(r["id"], PanelData.from_json(r["data"]), r) for r in recs]
         if not args.no_save:
-            rp.assert_paper_only_clean(proj, panel.paper, "record checks")
+            rp.assert_stage_clean(proj, panel.paper, "record checks")
     out = []
     worst = 0
     for rid, data, rec in targets:
@@ -904,7 +904,7 @@ def cmd_playbook(args: argparse.Namespace) -> int:
         rows = [{"stage": s, "file": f"{s}.md"} for s in STAGES]
         also = [{"playbook": s, "file": f"{s}.md"} for s in EXTRA_PLAYBOOKS]
         _emit(args, {"stages": rows, "also": also}, "stages: " + " → ".join(STAGES) + "\nalso: " + ", ".join(EXTRA_PLAYBOOKS)
-              + " (paper-only → code → authors)\n`pawtrace playbook <name>` prints one")
+              + " (paper-only → similar-work → code → authors)\n`pawtrace playbook <name>` prints one")
         return 0
     if args.stage not in STAGES + EXTRA_PLAYBOOKS:
         raise CliError(f"unknown stage {args.stage!r} (stages: {', '.join(STAGES)}; also: {', '.join(EXTRA_PLAYBOOKS)})")
@@ -929,20 +929,22 @@ def cmd_stage(args: argparse.Namespace) -> int:
             lines = []
             for r in rows:
                 cur = r["current"]
-                head = f"{r['paper']}: " + (f"{cur['stage']}" + (f" on {cur['base']}" if cur.get("base") else "") if cur else "not staged")
-                if r["paper_only_locked"]:
-                    head += "  LOCKED (this context has read the authors' code)"
+                head = f"{r['paper']}: " + (rp.stage_label(cur) + (f" on {cur['base']}" if cur.get("base") else "") if cur else "not staged")
+                if r["lock"]:
+                    head += f"  LOCKED ({rp.lock_text(r['lock'])})"
                 lines.append(head)
                 for s in r["snapshots"]:
                     sc = s.get("score") or {}
-                    lines.append(f"  {s['id']:<28} {sc.get('gates_passed', '?')}/{sc.get('gates_required', '?')} gates  "
+                    lines.append(f"  {s['label']:<28} {sc.get('gates_passed', '?')}/{sc.get('gates_required', '?')} gates  "
                                  f"{str(s.get('commit') or '')[:12]}  {s.get('tag') or ''}{'' if s['here'] else '  (other branch)'}")
                 for e in r["exposed_here"]:
                     lines.append(f"  exposed: {e}")
+                for e in r["similar_work_here"]:
+                    lines.append(f"  similar work read: {e}")
             if not rp.actor():
                 lines.append("note: $PAWTRACE_ACTOR is unset, so an exposure can't follow you to another worktree")
             _emit(args, {"papers": rows, "actor": rp.actor()}, "\n".join(lines) or "no papers")
-            return 1 if any(r["paper_only_locked"] for r in rows) else 0
+            return 1 if any(r["lock"] for r in rows) else 0
         if not args.paper:
             raise CliError(f"stage {args.action} needs a paper")
         if args.action == "start":
@@ -951,9 +953,10 @@ def cmd_stage(args: argparse.Namespace) -> int:
         elif args.action == "open":
             if not args.stage:
                 raise CliError("stage open needs the stage: pawtrace stage open <paper> --stage code")
-            path, cur = rp.open_stage(proj, args.paper, args.stage, base=args.base, reason=args.reason)
+            path, cur = rp.open_stage(proj, args.paper, args.stage, base=args.base, reason=args.reason, late=args.late)
             _emit(args, {"wrote": str(path), "current": cur},
-                  f"wrote {path}: {args.paper} is in {cur['stage']}, building on {cur['base']} (commit it)")
+                  f"wrote {path}: {args.paper} is in {rp.stage_label(cur)}, building on {cur['base']} (commit it)"
+                  + (f"\nnext: `pawtrace similar-work open {args.paper}`, before reading anything" if cur["stage"] == rp.SIMILAR else ""))
         elif args.action == "freeze":
             if not args.name:
                 raise CliError("stage freeze needs --name (e.g. first-pass, best-effort, final)")
@@ -961,7 +964,7 @@ def cmd_stage(args: argparse.Namespace) -> int:
                                   config=args.config, seed=args.seed, unstamped=args.unstamped_runs)
             sc = rec["score"]
             _emit(args, {"wrote": str(path), "snapshot": rec},
-                  f"froze {args.paper} {rec['stage']}/{rec['name']} at {rec['commit'][:12]}: {sc['gates_passed']}/{sc['gates_required']} gates, "
+                  f"froze {args.paper} {rp.snap_label(rec)} at {rec['commit'][:12]}: {sc['gates_passed']}/{sc['gates_required']} gates, "
                   f"{sc['panels_passed']}/{sc['panels']} panels pass"
                   + (f" ({sc['side_panels']} side analyses not counted)" if sc.get("side_panels") else "")
                   + ("" if args.no_commit else f"; committed and tagged {rec['tag']}"))
@@ -995,6 +998,28 @@ def cmd_code(args: argparse.Namespace) -> int:
                   f"exposure recorded for {args.paper}: {args.source} (commit {rp.STAGES_DIR}/{rp.EXPOSURES})")
     except rp.StageError as exc:
         raise CliError(str(exc)) from exc
+    return 0
+
+
+def cmd_similar_work(args: argparse.Namespace) -> int:
+    proj = _project(args)
+    papers = [p for x in args.paper for p in _stage_papers(proj, x)]
+    try:
+        if args.action == "open":
+            if len(papers) != 1:
+                raise CliError("similar-work open takes one paper: each has its own stage")
+            rows = [rp.similar_open(proj, papers[0], source=args.source, note=args.note)]
+        else:
+            if not args.source:
+                raise CliError("similar-work declare needs --source (the link or what was read)")
+            rows = [rp.similar_declare(proj, p, source=args.source, note=args.note) for p in papers]
+    except rp.StageError as exc:
+        raise CliError(str(exc)) from exc
+    text = "\n".join(f"similar-work reading recorded for {p}: {e['source']} (commit {rp.STAGES_DIR}/{rp.SIMILAR_EXPOSURES}); "
+                     f"this context can't write {p}'s paper-only stage" for p, e in zip(papers, rows))
+    if args.action == "open":
+        text += "\nwhere to look, licenses and when to stop: `pawtrace playbook replication`, The similar-work stage"
+    _emit(args, {"papers": [{"paper": p, "exposure": e} for p, e in zip(papers, rows)]}, text)
     return 0
 
 
@@ -1208,13 +1233,14 @@ def build_parser() -> argparse.ArgumentParser:
             s.add_argument("--force", action="store_true", help="release someone else's live claim")
         s.set_defaults(fn=cmd_claim)
 
-    s = sub.add_parser("stage", parents=[common], help="replication stages (paper-only → code → authors): start, open, freeze a snapshot, report scores side by side")
+    s = sub.add_parser("stage", parents=[common], help="replication stages (paper-only → similar-work → code → authors): start, open, freeze a snapshot, report scores side by side")
     s.add_argument("action", choices=["status", "start", "open", "freeze", "report"])
     s.add_argument("paper", nargs="?", help="paper id (status: default every paper)")
     s.add_argument("--stage", choices=list(rp.STAGE_ORDER), help="start/open: the stage; freeze: the stage you expect (paper-only also starts an unstaged paper)")
     s.add_argument("--name", help="freeze: the snapshot's name, e.g. first-pass, best-effort, final")
     s.add_argument("--base", help="open: the snapshot to build on, <stage>/<name> (default: the newest of the current stage)")
-    s.add_argument("--reason", help="start/open: why a stage is deferred or skipped")
+    s.add_argument("--reason", help="start/open: why a stage is deferred, skipped or late; for a blind pass, what this context has seen of the later stages")
+    s.add_argument("--late", action="store_true", help="open --stage similar-work: record it for a paper already past that stage, on its newest snapshot, shown as late")
     s.add_argument("--note", help="freeze: a line kept in the snapshot (e.g. which code commit the panels ran)")
     s.add_argument("--no-commit", action="store_true", help="freeze: write the record but don't commit or tag it")
     s.add_argument("--config", help="freeze: the run config to score (default each panel's default config); e.g. two snapshots of one stage scored on two configs")
@@ -1233,7 +1259,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--note", help="declare: how it happened")
     s.set_defaults(fn=cmd_code)
 
-    s = sub.add_parser("guard", parents=[common], help="the clean-room lock: exit 1 if this context may not write a paper-only stage (--staged: for a pre-commit hook; --install: add that hook)")
+    s = sub.add_parser("similar-work", parents=[common], help="papers and code by others about a paper's gaps: open the search (in its own stage) or declare something was read; either locks that paper's paper-only stage for this context, and nothing else")
+    s.add_argument("action", choices=["open", "declare"])
+    s.add_argument("paper", nargs="+", help="paper id (declare: every paper the reading was about)")
+    s.add_argument("--source", help="declare: the link or what was read (open: optional, what you'll search)")
+    s.add_argument("--note", help="how it happened, or what was looked for")
+    s.set_defaults(fn=cmd_similar_work)
+
+    s = sub.add_parser("guard", parents=[common], help="the clean-room lock: exit 1 if this context may not write the stage a paper is in (--staged: for a pre-commit hook; --install: add that hook)")
     s.add_argument("--staged", action="store_true", help="check the staged change (frozen snapshots, append-only exposures, the lock)")
     s.add_argument("--install", action="store_true", help="install the pre-commit hook in this repo")
     s.set_defaults(fn=cmd_guard)

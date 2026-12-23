@@ -27,7 +27,7 @@ rights:
 
 # Code-use policy, set now — not mid-project.
 policy:
-  when_silent: [authors-code, convention, author-question, deviation]   # preference order when the paper is silent
+  when_silent: [similar-work, authors-code, convention, author-question, deviation]   # preference order when the paper is silent
   authors_code:
     url: ""
     license: unknown

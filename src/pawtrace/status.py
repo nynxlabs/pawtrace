@@ -59,8 +59,8 @@ def collect(project: Project) -> dict[str, Any]:
         if cur is None:
             continue
         stages.append({
-            "paper": p, "stage": cur["stage"], "base": cur.get("base"),
-            "snapshots": [{"id": rp.snap_id(s), "score": s.get("score")} for s in snaps],
+            "paper": p, "stage": cur["stage"], "label": rp.stage_label(cur), "base": cur.get("base"),
+            "snapshots": [{"id": rp.snap_id(s), "label": rp.snap_label(s), "score": s.get("score")} for s in snaps],
         })
 
     return {
@@ -121,10 +121,10 @@ def render(project: Project) -> str:
         lines += ["## Replication stages", "", "| paper | stage now | frozen snapshots (required gates passed) |", "|---|---|---|"]
         for st in data["stages"]:
             snaps = " → ".join(
-                f"{s['id']} {s['score']['gates_passed']}/{s['score']['gates_required']}" if s.get("score") else s["id"]
+                f"{s['label']} {s['score']['gates_passed']}/{s['score']['gates_required']}" if s.get("score") else s["label"]
                 for s in st["snapshots"]
             )
-            now_ = st["stage"] + (f" (on {st['base']})" if st.get("base") else "")
+            now_ = st["label"] + (f" (on {st['base']})" if st.get("base") else "")
             lines.append(f"| {_cell(st['paper'])} | {_cell(now_)} | {_cell(snaps)} |")
         lines += ["", "`pawtrace stage report <paper>` has every branch's snapshots and what each stage changed.", ""]
 

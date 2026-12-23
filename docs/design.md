@@ -155,7 +155,8 @@ of pawtrace. Full contract: `checkpoints.md`.
 
 ## Replication stages and the clean-room lock (dec 9 2026)
 
-Each replication goes paper-only → code → authors, scored separately; the gaps between the
+Each replication goes paper-only → code → authors (since dec 23, paper-only → similar-work → code →
+authors, below), scored separately; the gaps between the
 scores are what a reproducibility study reports. An agent told to read a paper's code while its
 paper-only work was still open cloned the code within two minutes, so the lock is a check in the
 tool, not a rule in a doc.
@@ -178,6 +179,32 @@ tool, not a rule in a doc.
 | exposure | `code open` (fetches into `$PAWTRACE_CODE_DIR`, outside the repo) or `code declare`; recorded in tracked `exposures.yaml` (append-only), the worktree's git dir, and `$PAWTRACE_STATE_DIR` per `$PAWTRACE_ACTOR` | tracked: every descendant branch carries it and history keeps it; the git-dir marker covers the time before a commit; the actor marker follows an agent across worktrees |
 | what the lock refuses | in `paper-only` with any exposure: `run`, `import`, `check` (saving), `stage freeze`, `stage start`, lint (error), commits through `guard --install`; `code open` refuses in `paper-only` and for `off-limits` code | every way paper-only results get recorded or committed |
 | what it can't see | code read without telling pawtrace; an agent with no `PAWTRACE_ACTOR` moving to a fresh worktree | a tool can only lock what it's told; the harness has to refuse direct clones |
+
+## The similar-work stage (dec 23 2026)
+
+Other people's papers and code often state what a paper leaves out. Looking them up during the
+paper-only stage would blur what the paper alone gives; during the code stage, what the code adds. So
+the search is a stage of its own between the two, sealed off from both.
+
+| question | default | why |
+| --- | --- | --- |
+| name | `similar-work` | says what's read, not how good it is. "Related work" is a section of the paper itself, "literature" leaves out code, "hints" doesn't say from where |
+| place | after paper-only, before code | it's what anyone could find without the authors' code; after the code, nobody can say what they'd have found |
+| paper-only or similar work | what the paper itself points to for a value or method is paper-only (`cited-work`); anything found by searching is similar work | a reader of the paper would follow "as in [12]"; a search is new information |
+| similar work or code | the paper's own code, or a copy, fork or port of it, is code: the stage refuses `source: authors-code`, and a hint linking `policy.authors_code.url` | the code stage has to stay "what the authors' code adds". A fork under another URL is for a person to spot |
+| exposure | its own kind, per paper, in its own files (`similar-work-exposures.yaml`, a marker in the worktree's git dir, one per `PAWTRACE_ACTOR`) rather than a `kind:` in `exposures.yaml` | an older pawtrace, or a hook that finds one, reads every row of `exposures.yaml` as "read the authors' code"; a separate file can't be misread |
+| what it locks | that paper's paper-only stage, the same refusals as the code lock | the two stages before the code are each measured without what comes after |
+| the authors' code | locks the similar-work stage too, and `code open` refuses there; a late step on top of a code snapshot is the exception | otherwise the similar-work score could hold what the code gave |
+| entries | every new entry has `hint: {link, license, relation}`, relation `same-model`, `related-group` or `our-inference`, and `revises` (`[]` allowed) when an earlier entry is on the same item; lint errors, so freeze refuses | the report can then say how strong each hint was; a missing field found a month later can't be filled honestly |
+| no reading on record | an error once the stage has entries, and freeze refuses | entries without a recorded reading mean the lock doesn't know |
+| skipping | `stage open --stage code --reason`; a search that added nothing is a skip too, from the similar-work branch, and the next stage builds on what it built on | an empty stage would freeze at 0 gates, since a stage's score only counts its own runs |
+| already past it, someone unspoiled | a blind pass: the normal stage from the paper-only tag, marked `blind` when later snapshots exist anywhere | the lock already judges the context (branch, worktree, actor), and a branch from the paper-only tag doesn't carry the later `exposures.yaml`; nothing had to be loosened |
+| who may do a blind pass | needs `PAWTRACE_ACTOR`, and refuses one who froze a later snapshot or is listed in the exposures its branch recorded | the claim is about a person or agent, so it needs a name, checked against the shared record and not only this machine's markers |
+| `stage report` on a blind branch | refused until it's read from another checkout | it prints every branch's findings |
+| already past it, nobody unspoiled | a late step: `--late`, on the newest snapshot (every branch's tags count), shown as `late, on top of code` | its gain is measured on top of the code, so it mustn't sit where the paper's own gain goes |
+| order in the report | a blind pass sits before code, a late step right after what it builds on | the row reads as "what was known by then" |
+| existing projects | nothing to migrate: no new field in an old file, no warning that the stage is missing; opening code from paper-only now needs `--reason` | frozen hashes, tags and scores have to stay as they were |
+| what it can't see | a brief that gives the answer away, a checkout with a later ledger in reach, a source nobody declared | a checklist in the playbook; no tool can check a conversation |
 
 ## Run resources (dec 20 2026)
 

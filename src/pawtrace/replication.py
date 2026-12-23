@@ -1,8 +1,10 @@
-"""Replication stages: how far the paper alone gets, then the authors' code, then the authors.
+"""Replication stages: how far the paper alone gets, then similar work, the authors' code, the authors.
 
 A replication goes through stages, each scored on the same gates::
 
     paper-only   built from the paper (+ its open supplement) by someone who has never seen the authors' code
+    similar-work + what papers and code by others say about the same gaps (cited papers, the
+                 authors' other papers, related groups); never the paper's own code, or a copy or port of it
     code         + the authors' published code (where its license and the project's rules allow)
     authors      + answers from the authors, only for what the earlier stages couldn't settle
 
@@ -12,16 +14,17 @@ far the work has got; these say what information the work had.
 Files, all under ``papers/<paper>/stages/`` and written by the tool (never by hand)::
 
     current.yaml                  # the stage this branch is working in, and the snapshot it builds on
-      stage, base: <stage>/<name> | null, opened_at, skipped?: [...], deferred?: [...], reason?, history: [...]
+      stage, base: <stage>/<name> | null, opened_at, late?: true, blind?: true, skipped?: [...], deferred?: [...], reason?, history: [...]
     <stage>--<name>.yaml          # a frozen snapshot (`pawtrace stage freeze`): committed and tagged
-      paper, stage, name, base, frozen_at, actor?, commit, tag, note?,
+      paper, stage, name, base, late?: true, blind?: true, frozen_at, actor?, commit, tag, note?,
       items: {id: hash}, entries: {id: hash}, questions: {id: hash},
-      item_info: {id: {status, stage?}}, entry_info: {id: {item, type, source, status, stage?, revises?, contradicts_paper?}},
+      item_info: {id: {status, stage?}}, entry_info: {id: {item, type, source, status, stage?, revises?, contradicts_paper?, hint?}},
       open_items: [...], panels: {panel: {gates_hash, configs: {name: hash}, run?, seed?, n_passed, n_required, pass?,
                                           headline?: mean, seeds?, seed_set?, seeds_passing?, spread?, missing_seeds?,
                                           sensitivity?: [{label, n_passed, n_required, pass, skipped, ...}]}},
       score: {gates_passed, gates_required, panels_passed, panels_run, panels, side_panels?}, hash
     exposures.yaml                # who read the authors' code, what, when (append-only)
+    similar-work-exposures.yaml   # who read similar work for this paper, what, when (append-only)
 
 **Frozen means immutable.** A snapshot records hashes of every spec item, ledger entry, author
 question and panel gate config, the commit it was taken at, and a git tag on the commit that adds
@@ -29,8 +32,23 @@ it. Once a later stage opens on top of it (``current.yaml: base``), lint refuses
 it froze: later stages add new items and entries (``stage: code``) that point back with
 ``revises: [<entry id>]``, and record where the code disagrees with the paper with
 ``contradicts_paper: "<what each says>"``. Gates can't change across stages, so the scores line
-up: ``paper-only 12/20 → code 16/20 → authors 19/20``. Snapshots of the stage still open may
+up: ``paper-only 12/20 → similar-work 14/20 → code 16/20 → authors 19/20``. Snapshots of the stage still open may
 follow each other (a first pass, then a best effort); only earlier stages are locked.
+
+**Similar work.** Every entry added in the ``similar-work`` stage carries a ``hint`` (link, license,
+relation: ``same-model``, ``related-group`` or ``our-inference``; see :mod:`pawtrace.spec`) and
+``revises`` what it changes. A paper with nothing to look up skips the stage with a reason. A paper
+already past it (its code stage is frozen, say) has two ways left, told apart everywhere:
+
+- a **blind pass**, ``similar-work (blind, from paper-only)``: opened as usual from the paper-only
+  snapshot's tag on its own branch, by a context that has seen nothing later. What counts is what
+  this context has read (this branch, this worktree, ``PAWTRACE_ACTOR``), not what other branches
+  hold. It needs ``PAWTRACE_ACTOR``, refuses an actor who opened the code for the paper or froze one
+  of its later snapshots, and ``stage report`` stays shut on that branch, since it prints what the
+  later stages found.
+- a **late step**, ``similar-work (late, on top of code)``: ``stage open --stage similar-work
+  --late`` builds on the newest snapshot and changes nothing in it. Its score says what similar
+  work added on top of the code, not on top of the paper.
 
 **The clean-room lock.** Opening the authors' code (``pawtrace code open``) or saying it was read
 (``pawtrace code declare``) records an *exposure* in three places: ``exposures.yaml`` (tracked, so
@@ -41,7 +59,13 @@ pawtrace refuse to record runs, check runs, freeze, lint clean or (with the hook
 ``pawtrace guard --install``) commit that paper's files. ``code open`` itself refuses while the
 branch is still in ``paper-only``: freeze it and open the ``code`` stage first.
 
-What it can't see: code read some other way (a browser, a web fetch, a clone made by hand, a
+Reading similar work for a paper (``pawtrace similar-work open`` / ``declare``) is its own kind of
+exposure, kept in its own files: it locks that paper's ``paper-only`` stage the same way, says
+nothing about the authors' code, and touches no other paper. The ``similar-work`` stage is itself
+sealed from the authors' code (unless it's a late step on a code snapshot), so a context that has
+read the code can't write it either.
+
+What it can't see: code or similar work read some other way (a browser, a web fetch, a clone made by hand, a
 colleague's summary) until someone declares it, and an agent that moves to a fresh worktree with
 no ``PAWTRACE_ACTOR``. Those need the harness (a hook that refuses clones of the authors' URLs) or
 people.
@@ -56,6 +80,7 @@ import os
 import re
 import subprocess
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -66,12 +91,16 @@ from .panel import Panel
 from .project import Project, git_top
 from . import headline as hl
 from .runs import RunStore, config_hash, is_sensitivity, meaningful, now, wiring_names
-from .spec import Paper
+from .spec import Paper, hints, is_authors_code
 
-STAGE_ORDER = ("paper-only", "code", "authors")
+PAPER_ONLY = "paper-only"
+CODE = "code"
+SIMILAR = "similar-work"
+STAGE_ORDER = (PAPER_ONLY, SIMILAR, CODE, "authors")
 STAGES_DIR = "stages"
 CURRENT = "current.yaml"
 EXPOSURES = "exposures.yaml"
+SIMILAR_EXPOSURES = "similar-work-exposures.yaml"
 TAG_PREFIX = "pawtrace"
 _NAME = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 _SNAP_FILE = re.compile(r"^(?P<stage>[a-z-]+)--(?P<name>[a-z0-9][a-z0-9.-]*)\.yaml$")
@@ -79,12 +108,33 @@ _Q_CORE = ("id", "question", "why", "items", "panels")   # what a question asked
 HEADER = "# {what}: written by `pawtrace {cmd}`; do not edit.\n"
 
 
+@dataclass(frozen=True)
+class Reading:
+    """One kind of exposure. Each keeps its own files, so one is never mistaken for the other,
+    also by a pawtrace that only knows the first."""
+
+    what: str      # "this context has read <what>"
+    title: str
+    tracked: str   # under papers/<paper>/stages/
+    marker: str    # in the worktree's git dir
+    actors: str    # in state_dir()
+    cmd: str
+
+
+READINGS = {
+    CODE: Reading("the authors' code", "authors'-code exposures", EXPOSURES,
+                  "pawtrace-exposures.jsonl", "exposures.jsonl", "code open / code declare"),
+    SIMILAR: Reading("similar work for this paper", "similar-work exposures", SIMILAR_EXPOSURES,
+                     "pawtrace-similar-work.jsonl", "similar-work.jsonl", "similar-work open / similar-work declare"),
+}
+
+
 class StageError(ValueError):
     pass
 
 
 class LockError(StageError):
-    """A paper-only write from a context that has read the authors' code."""
+    """A write into a stage from a context that has read what the stage is built without."""
 
 
 # -- small helpers -------------------------------------------------------------
@@ -122,6 +172,33 @@ def stage_index(stage: str) -> int:
     if stage not in STAGE_ORDER:
         raise StageError(f"unknown stage {stage!r} (stages: {', '.join(STAGE_ORDER)})")
     return STAGE_ORDER.index(stage)
+
+
+def stage_rank(rec: dict[str, Any]) -> float:
+    """Where a snapshot or ``current.yaml`` sits in the order: its stage's place, or for a late step
+    just after the stage it builds on."""
+    if rec.get("late"):
+        return stage_index(_base_stage(rec)) + 0.5
+    return stage_index(str(rec.get("stage")))
+
+
+def _base_stage(rec: dict[str, Any]) -> str:
+    return str(rec.get("base") or "").partition("/")[0]
+
+
+def _how(rec: dict[str, Any]) -> str:
+    if rec.get("late"):
+        return f" (late, on top of {_base_stage(rec)})"
+    return f" (blind, from {_base_stage(rec)})" if rec.get("blind") else ""
+
+
+def stage_label(rec: dict[str, Any]) -> str:
+    """The stage as people see it: a late step or a blind pass says so."""
+    return f"{rec.get('stage')}{_how(rec)}"
+
+
+def snap_label(rec: dict[str, Any]) -> str:
+    return snap_id(rec) + _how(rec)
 
 
 def actor() -> str | None:
@@ -199,9 +276,12 @@ def snapshots(project: Project, paper: str) -> list[dict[str, Any]]:
     return sorted(out, key=_order)
 
 
-def _order(rec: dict[str, Any]) -> tuple[int, str]:
-    st = rec.get("stage")
-    return (STAGE_ORDER.index(st) if st in STAGE_ORDER else 99, str(rec.get("frozen_at") or ""))
+def _order(rec: dict[str, Any]) -> tuple[float, str]:
+    try:
+        rank = stage_rank(rec)
+    except StageError:
+        rank = 99
+    return (rank, str(rec.get("frozen_at") or ""))
 
 
 def tagged_snapshots(project: Project, paper: str) -> list[dict[str, Any]]:
@@ -290,6 +370,8 @@ def entry_info(paper: Paper) -> dict[str, dict[str, Any]]:
                 row[k] = e[k]
         if _revises(e):
             row["revises"] = _revises(e)
+        if hints(e):
+            row["hint"] = [{k: h.get(k) for k in ("link", "license", "relation")} for h in hints(e)]
         out[str(e["id"])] = row
     return out
 
@@ -474,11 +556,11 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
     return {"panels": panels, "score": totals}
 
 
-# -- exposure: who has read the authors' code ------------------------------------------
+# -- exposure: who has read the authors' code, or similar work ----------------------------
 
 
-def exposures(project: Project, paper: str) -> list[dict[str, Any]]:
-    obj = _load(stages_dir(project, paper) / EXPOSURES) or {}
+def exposures(project: Project, paper: str, kind: str = CODE) -> list[dict[str, Any]]:
+    obj = _load(stages_dir(project, paper) / READINGS[kind].tracked) or {}
     return list(obj.get("exposures") or [])
 
 
@@ -516,8 +598,9 @@ def _append_jsonl(path: Path, obj: dict[str, Any]) -> None:
 
 
 def record_exposure(project: Project, paper: str, *, source: str, commit: str | None, how: str,
-                    note: str | None = None) -> dict[str, Any]:
-    """Record that this context has read ``source`` (the authors' code) — in all three places."""
+                    note: str | None = None, kind: str = CODE) -> dict[str, Any]:
+    """Record that this context has read ``source`` (the authors' code, or with ``kind`` similar
+    work) — in all three places."""
     top = git_top(project.root)
     branch = None
     if top is not None:
@@ -527,29 +610,36 @@ def record_exposure(project: Project, paper: str, *, source: str, commit: str | 
                              "actor": actor(), "branch": branch, "worktree": str(top or project.root)}
     if note:
         entry["note"] = note
-    path = stages_dir(project, paper) / EXPOSURES
+    path = stages_dir(project, paper) / READINGS[kind].tracked
     obj = _load(path) or {}
     obj.setdefault("paper", paper)
     obj["exposures"] = list(obj.get("exposures") or []) + [entry]
-    _write(path, HEADER.format(what=f"authors'-code exposures for {paper}", cmd="code open / code declare")
-           + "# Append-only: anything in a paper-only stage is refused from a context listed here.\n", obj)
+    _write_exposures(path, paper, kind, obj)
     marker = {"key": _marker_key(project, paper), "paper": paper, **entry}
     gd = _git_dir(project)
     if gd is not None:
-        _append_jsonl(gd / "pawtrace-exposures.jsonl", marker)
+        _append_jsonl(gd / READINGS[kind].marker, marker)
     if actor():
-        _append_jsonl(state_dir() / "exposures.jsonl", marker)
+        _append_jsonl(state_dir() / READINGS[kind].actors, marker)
     return entry
 
 
-def exposure_reasons(project: Project, paper: str) -> list[str]:
-    """Why this context counts as having read ``paper``'s authors' code ([] = clean as far as we can see)."""
+def _write_exposures(path: Path, paper: str, kind: str, obj: dict[str, Any]) -> None:
+    rd = READINGS[kind]
+    _write(path, HEADER.format(what=f"{rd.title} for {paper}", cmd=rd.cmd)
+           + "# Append-only: anything in a paper-only stage is refused from a context listed here.\n", obj)
+
+
+def exposure_reasons(project: Project, paper: str, kind: str = CODE) -> list[str]:
+    """Why this context counts as having read ``paper``'s authors' code, or with ``kind`` similar
+    work for it ([] = clean as far as we can see)."""
+    rd = READINGS[kind]
     out: list[str] = []
-    ex = exposures(project, paper)
+    ex = exposures(project, paper, kind)
     if ex:
         last = ex[-1]
-        out.append(f"{STAGES_DIR}/{EXPOSURES} lists {len(ex)} exposure(s), latest {last.get('source')} ({last.get('how')}, {last.get('at')})")
-    rel = _rel(project, stages_dir(project, paper) / EXPOSURES)
+        out.append(f"{STAGES_DIR}/{rd.tracked} lists {len(ex)} exposure(s), latest {last.get('source')} ({last.get('how')}, {last.get('at')})")
+    rel = _rel(project, stages_dir(project, paper) / rd.tracked)
     if rel is not None and not ex:
         top = git_top(project.root)
         r = _git(top, "log", "-1", "--format=%h %cs", "HEAD", "--", rel, check=False) if top else None
@@ -558,12 +648,12 @@ def exposure_reasons(project: Project, paper: str) -> list[str]:
     key = _marker_key(project, paper)
     gd = _git_dir(project)
     if gd is not None:
-        hits = [m for m in _read_jsonl(gd / "pawtrace-exposures.jsonl") if m.get("key") == key]
+        hits = [m for m in _read_jsonl(gd / rd.marker) if m.get("key") == key]
         if hits:
             out.append(f"this worktree opened {hits[-1].get('source')} ({hits[-1].get('at')})")
     who = actor()
     if who:
-        hits = [m for m in _read_jsonl(state_dir() / "exposures.jsonl")
+        hits = [m for m in _read_jsonl(state_dir() / rd.actors)
                 if m.get("actor") == who and m.get("paper") == paper]
         if hits:
             out.append(f"actor {who} opened {hits[-1].get('source')} ({hits[-1].get('at')})")
@@ -588,22 +678,58 @@ def paper_only_open(project: Project, paper: str) -> bool:
     return cur.get("stage") == "paper-only"
 
 
+def sealed_from(project: Project, paper: str) -> tuple[str, ...]:
+    """The kinds of reading the stage this branch is in is built without."""
+    if paper_only_open(project, paper):
+        return (CODE, SIMILAR)
+    cur = current(project, paper)
+    if cur and cur.get("stage") == SIMILAR and not _builds_on_code(project, paper, cur.get("base")):
+        return (CODE,)
+    return ()
+
+
+def _builds_on_code(project: Project, paper: str, base: str | None) -> bool:
+    try:
+        return any(s.get("stage") == CODE for s in base_chain(project, paper, base))
+    except StageError:   # a base that isn't here shows in lint; until it's back, stay sealed
+        return False
+
+
+def lock(project: Project, paper: str) -> dict[str, Any] | None:
+    """Set when a write into the stage ``paper`` is in must be refused from here: the stage, the
+    kinds of reading that broke its seal, and how we know."""
+    found = {k: exposure_reasons(project, paper, k) for k in sealed_from(project, paper)}
+    read = [k for k, why in found.items() if why]
+    if not read:
+        return None
+    return {"stage": (current(project, paper) or {}).get("stage") or PAPER_ONLY, "read": read,
+            "reasons": [r for k in read for r in found[k]]}
+
+
+def lock_text(lk: dict[str, Any]) -> str:
+    return "this context has read " + " and ".join(READINGS[k].what for k in lk["read"])
+
+
 def lock_reasons(project: Project, paper: str) -> list[str]:
-    """Non-empty when a write into ``paper``'s paper-only stage must be refused from here."""
-    if not paper_only_open(project, paper):
-        return []
-    return exposure_reasons(project, paper)
+    """Why a write into ``paper``'s current stage must be refused from here ([] = it needn't be)."""
+    lk = lock(project, paper)
+    return lk["reasons"] if lk else []
 
 
-def assert_paper_only_clean(project: Project, paper: str, what: str) -> None:
-    reasons = lock_reasons(project, paper)
-    if reasons:
-        raise LockError(
-            f"{paper} is in its paper-only stage and this context has read the authors' code, so it can't {what}:\n  "
-            + "\n  ".join(reasons)
-            + "\nThe paper-only stage is for someone who has never seen the code. Work on the code stage instead "
-            "(`pawtrace stage freeze` from a clean context, then `pawtrace stage open <paper> code` on a new branch)."
-        )
+def assert_stage_clean(project: Project, paper: str, what: str) -> None:
+    lk = lock(project, paper)
+    if not lk:
+        return
+    if lk["stage"] == PAPER_ONLY:
+        nxt = "code" if CODE in lk["read"] else SIMILAR
+        way = (f"The paper-only stage is for someone who has never seen {READINGS[CODE].what} or similar work. Work on the "
+               f"{nxt} stage instead (`pawtrace stage freeze` from a clean context, then `pawtrace stage open {paper} "
+               f"--stage {nxt}` on a new branch).")
+    else:
+        way = ("The similar-work stage comes before the code. Work on the code stage instead; similar work found "
+               "after it goes in as a late step (`pawtrace stage open --stage similar-work --late`).")
+    raise LockError(f"{paper} is in its {lk['stage']} stage and {lock_text(lk)}, so it can't {what}:\n  "
+                    + "\n  ".join(lk["reasons"]) + "\n" + way)
 
 
 def run_stage(project: Project, paper: str) -> dict[str, Any] | None:
@@ -631,12 +757,17 @@ def start(project: Project, paper: str, stage: str = "paper-only", *, reason: st
         raise StageError(f"no paper {paper!r}")
     if idx and not reason:
         raise StageError(f"starting {paper} at {stage} defers {', '.join(STAGE_ORDER[:idx])}: say why with --reason")
-    if stage == "paper-only":
-        assert_paper_only_clean_fresh(project, paper)
-        used = [str(e.get("id")) for e in Paper(paper, project.paper_dir(paper)).entries if e.get("source") == "authors-code"]
+    if stage in (PAPER_ONLY, SIMILAR):
+        assert_can_start(project, paper, stage)
+        entries = Paper(paper, project.paper_dir(paper)).entries
+        used = [str(e.get("id")) for e in entries if e.get("source") == "authors-code"]
         if used:
             raise StageError(f"{paper}'s ledger already uses the authors' code ({', '.join(used[:5])}): it can't start in "
-                             f"paper-only; start it at code with --reason (its paper-only stage is deferred)")
+                             f"{stage}; start it at code with --reason (its {stage} stage is deferred)")
+        used = [str(e.get("id")) for e in entries if _from_similar_work(e)]
+        if used and stage == PAPER_ONLY:
+            raise StageError(f"{paper}'s ledger already uses similar work ({', '.join(used[:5])}): it can't start in "
+                             f"paper-only; start it at similar-work with --reason (its paper-only stage is deferred)")
     cur: dict[str, Any] = {"paper": paper, "stage": stage, "base": None, "opened_at": now()}
     if idx:
         cur["deferred"] = list(STAGE_ORDER[:idx])
@@ -646,41 +777,108 @@ def start(project: Project, paper: str, stage: str = "paper-only", *, reason: st
     return path, cur
 
 
-def assert_paper_only_clean_fresh(project: Project, paper: str) -> None:
-    reasons = exposure_reasons(project, paper)
-    if reasons:
-        raise LockError(f"{paper}: this context has read the authors' code, so it can't start a paper-only stage:\n  " + "\n  ".join(reasons))
+def assert_can_start(project: Project, paper: str, stage: str) -> None:
+    """For a paper that isn't in ``stage`` yet: this context hasn't read what the stage is built without."""
+    for kind in (CODE, SIMILAR) if stage == PAPER_ONLY else (CODE,):
+        reasons = exposure_reasons(project, paper, kind)
+        if reasons:
+            raise LockError(f"{paper}: this context has read {READINGS[kind].what}, so it can't start a {stage} stage:\n  "
+                            + "\n  ".join(reasons))
+
+
+def _from_similar_work(e: dict[str, Any]) -> bool:
+    return e.get("source") == SIMILAR or bool(e.get("hint"))
+
+
+def _added_nothing(project: Project, paper: str, base: dict[str, Any]) -> bool:
+    """The paper's items, entries, gates and configs are what ``base`` froze (new questions are fine)."""
+    p = Paper(paper, project.paper_dir(paper))
+    panels: dict[str, Any] = {}
+    for pid in project.panel_ids(paper):
+        try:
+            panel = Panel.load(project, pid)
+        except Exception:  # noqa: BLE001 - a broken panel shows in lint
+            return False
+        panels[pid] = (panel.check_hash(), panel_configs(panel))
+    frozen = {pid: (r.get("gates_hash"), r.get("configs") or {}) for pid, r in (base.get("panels") or {}).items()}
+    return item_hashes(p) == (base.get("items") or {}) and entry_hashes(p) == (base.get("entries") or {}) and panels == frozen
 
 
 def open_stage(project: Project, paper: str, stage: str, *, base: str | None = None,
-               reason: str | None = None) -> tuple[Path, dict[str, Any]]:
-    """Move this branch to a later stage, building on a frozen snapshot of the current one."""
+               reason: str | None = None, late: bool = False) -> tuple[Path, dict[str, Any]]:
+    """Move this branch to a later stage, building on a frozen snapshot of the current one.
+
+    ``late``: record similar work for a paper already past that stage, on top of its newest snapshot.
+    Opened the usual way from an earlier snapshot while later ones exist on other branches, it's a
+    blind pass and marked so.
+    A similar-work stage that added nothing needs no snapshot: the next stage then builds on what it
+    built on, and records it as skipped."""
     cur = current(project, paper)
     if not cur:
         raise StageError(f"{paper} isn't staged: `pawtrace stage start {paper}` (or freeze with --stage paper-only)")
-    new_idx, cur_idx = stage_index(stage), stage_index(cur["stage"])
-    if new_idx <= cur_idx:
-        raise StageError(f"{paper} is in {cur['stage']}; stages only move on ({' → '.join(STAGE_ORDER)})")
-    snaps = [s for s in snapshots(project, paper) if s.get("stage") == cur["stage"]]
+    new_idx, rank = stage_index(stage), stage_rank(cur)
+    if late:
+        if stage != SIMILAR:
+            raise StageError(f"only the {SIMILAR} stage can be recorded late")
+        if rank < new_idx:
+            raise StageError(f"{paper} is in {stage_label(cur)}, before {SIMILAR}: open it without --late")
+        if rank == new_idx or cur.get("late"):
+            raise StageError(f"{paper} is in {stage_label(cur)} already")
+        if not reason:
+            raise StageError("a late step needs --reason: why the similar work wasn't looked up before (e.g. the code "
+                             "stage was frozen before this stage existed)")
+    elif new_idx <= rank:
+        raise StageError(f"{paper} is in {stage_label(cur)}; stages only move on ({' → '.join(STAGE_ORDER)})"
+                         + (f". Similar work can still be recorded two ways: a blind pass, by a context that has seen "
+                            f"nothing later, on a new branch from the {PAPER_ONLY} snapshot's tag; or a late step on the "
+                            f"newest snapshot, with --late --reason <why>" if stage == SIMILAR and cur["stage"] != SIMILAR else ""))
+    from_stage = cur["stage"]
+    snaps = [s for s in snapshots(project, paper) if s.get("stage") == from_stage]
+    passed: list[str] = []   # an opened similar-work stage left with nothing to freeze
+    if from_stage == SIMILAR and not snaps and base is None and cur.get("base"):
+        under = base_chain(project, paper, cur["base"])[-1]
+        if _added_nothing(project, paper, under):
+            if not reason:
+                raise StageError(f"{paper}: the {SIMILAR} stage added nothing, so there's nothing to freeze: say what was "
+                                 f"looked up with --reason, and {stage} builds on {cur['base']}")
+            base, from_stage, rank, passed = cur["base"], str(under.get("stage")), stage_rank(under), [SIMILAR]
     if base is None:
         if not snaps:
-            raise StageError(f"{paper}: freeze the {cur['stage']} stage first (`pawtrace stage freeze {paper} --name <name>`)")
+            raise StageError(f"{paper}: freeze the {from_stage} stage first (`pawtrace stage freeze {paper} --name <name>`)")
         base = snap_id(sorted(snaps, key=lambda s: str(s.get("frozen_at") or ""))[-1])
+        if late:
+            _assert_newest(project, paper, base)
     chain = base_chain(project, paper, base)
     head = chain[-1]
-    if head.get("stage") != cur["stage"]:
-        raise StageError(f"{paper}: base {base} is a {head.get('stage')} snapshot, but this branch is in {cur['stage']}")
+    if head.get("stage") != from_stage:
+        raise StageError(f"{paper}: base {base} is a {head.get('stage')} snapshot, but this branch is in {from_stage}")
+    if late and any(s.get("stage") == SIMILAR for s in chain):
+        raise StageError(f"{paper} already has a similar-work stage under {base}: it's one search per paper")
     if record_hash(head) != head.get("hash"):
         raise StageError(f"{paper}: snapshot {base} was edited after it was frozen")
     top = git_top(project.root)
     if top is not None and head.get("commit"):
         if _git(top, "merge-base", "--is-ancestor", str(head["commit"]), "HEAD", check=False).returncode != 0:
             raise StageError(f"{paper}: snapshot {base} was taken at {str(head['commit'])[:12]}, which isn't in this branch's history")
-    skipped = list(STAGE_ORDER[cur_idx + 1:new_idx])
+    if stage == SIMILAR and not any(s.get("stage") == CODE for s in chain):
+        assert_can_start(project, paper, stage)
+    blind = stage == SIMILAR and not late and bool(_later_snapshots(project, paper))
+    if blind:
+        assert_blind(project, paper)
+        if not reason:
+            raise StageError(f"{paper} already has later stages ({', '.join(snap_id(x) for x in _later_snapshots(project, paper))}), "
+                             "so this is a blind pass: say what this context has seen of the paper's later work with --reason "
+                             "(checklist: `pawtrace playbook replication`)")
+    skipped = [s for i, s in enumerate(STAGE_ORDER) if rank < i < new_idx or s in passed]
     if skipped and not reason:
-        raise StageError(f"opening {stage} skips {', '.join(skipped)}: say why with --reason (e.g. no code was published)")
-    history = list(cur.get("history") or []) + [{k: cur.get(k) for k in ("stage", "base", "opened_at") if cur.get(k) is not None}]
+        raise StageError(f"opening {stage} skips {', '.join(skipped)}: say why with --reason (e.g. no code was published, "
+                         f"nothing to look up)")
+    history = list(cur.get("history") or []) + [{k: cur.get(k) for k in ("stage", "late", "blind", "base", "opened_at") if cur.get(k) is not None}]
     new: dict[str, Any] = {"paper": paper, "stage": stage, "base": base, "opened_at": now()}
+    if late:
+        new["late"] = True
+    if blind:
+        new["blind"] = True
     if skipped:
         new["skipped"] = skipped
     if reason:
@@ -691,6 +889,40 @@ def open_stage(project: Project, paper: str, stage: str, *, base: str | None = N
     path = stages_dir(project, paper) / CURRENT
     _write(path, HEADER.format(what=f"replication stage of {paper} on this branch", cmd="stage start / stage open"), new)
     return path, new
+
+
+def _later_snapshots(project: Project, paper: str) -> list[dict[str, Any]]:
+    """Snapshots past the similar-work stage, on any branch (late steps included)."""
+    return [s for s in all_snapshots(project, paper) if _order(s)[0] > stage_index(SIMILAR) and s.get("stage") in STAGE_ORDER]
+
+
+def assert_blind(project: Project, paper: str) -> None:
+    """A blind pass rests on who is doing it, so it needs a name, and one that isn't on the later
+    stages: it froze none of them, and none of their exposure records lists it. (The code lock
+    itself covers this branch, this worktree and the actor's own markers on this machine.)"""
+    who = actor()
+    if not who:
+        raise LockError(f"{paper} already has later stages, so similar work from an earlier snapshot is a blind pass, and that "
+                        "rests on who does it: set PAWTRACE_ACTOR to an id of its own (or record a late step with --late)")
+    later = _later_snapshots(project, paper)
+    seen = [f"froze {snap_id(s)}" for s in later if s.get("actor") == who]
+    top, rel = git_top(project.root), _rel(project, stages_dir(project, paper) / EXPOSURES)
+    for s in later:
+        r = _git(top, "show", f"{s.get('tag')}:{rel}", check=False) if top is not None and rel and s.get("tag") else None
+        rows = (yaml.safe_load(r.stdout) or {}).get("exposures") or [] if r is not None and r.returncode == 0 else []
+        seen += [f"read {x.get('source')} (recorded in {snap_id(s)})" for x in rows if x.get("actor") == who]
+    if seen:
+        raise LockError(f"{paper}: actor {who} worked on its later stages, so it can't do a blind pass:\n  "
+                        + "\n  ".join(dict.fromkeys(seen)) + "\nRecord a late step instead (--late), or have a fresh context do it.")
+
+
+def _assert_newest(project: Project, paper: str, base: str) -> None:
+    """A late step goes on the newest snapshot, wherever it was frozen (every branch's tags)."""
+    newest = all_snapshots(project, paper)[-1]
+    if snap_id(newest) != base:
+        stage, _, name = snap_id(newest).partition("/")
+        raise StageError(f"{paper}: {base} isn't the newest snapshot, {snap_label(newest)} is: start a branch from its tag "
+                         f"(git switch -c <branch> {tag_name(paper, stage, name)}), or name the one you mean with --base")
 
 
 def freeze(project: Project, paper: str, name: str, *, stage: str | None = None, note: str | None = None,
@@ -708,14 +940,17 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
     if cur is None:
         if stage != "paper-only":
             raise StageError(f"{paper} isn't staged: `pawtrace stage start {paper}`, or freeze with --stage paper-only")
-        assert_paper_only_clean_fresh(project, paper)
+        assert_can_start(project, paper, PAPER_ONLY)
         cur = {"paper": paper, "stage": "paper-only", "base": None, "opened_at": when or now(), "history": []}
         started = True
     if stage and stage != cur["stage"]:
         raise StageError(f"{paper} is in {cur['stage']} on this branch, not {stage}")
     st = cur["stage"]
-    if st == "paper-only":
-        assert_paper_only_clean(project, paper, "freeze its paper-only stage")
+    assert_stage_clean(project, paper, f"freeze its {st} stage")
+    if cur.get("blind"):
+        assert_blind(project, paper)
+    if st == SIMILAR and not exposures(project, paper, SIMILAR):
+        raise StageError(f"{paper}: nothing says what similar work was read (`pawtrace similar-work declare {paper} --source <link>`)")
     tag = tag_name(paper, st, name)
     path = snap_path(project, paper, st, name)
     if path.exists() or _git(top, "rev-parse", "-q", "--verify", f"refs/tags/{tag}", check=False).returncode == 0:
@@ -739,7 +974,7 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
                          + "\n  ".join(f"{pid}: seeds {', '.join(map(str, ms))}" for pid, ms in partial.items())
                          + "\n(record them, list fewer seeds in run.seeds, or freeze one seed with --seed)")
     rec: dict[str, Any] = {
-        "paper": paper, "stage": st, "name": name, "base": cur.get("base"),
+        "paper": paper, "stage": st, "name": name, "base": cur.get("base"), **{k: True for k in ("late", "blind") if cur.get(k)},
         "frozen_at": when or now(), "actor": actor(), "commit": content_commit, "tag": tag,
     }
     if note:
@@ -795,15 +1030,13 @@ def frozen_problems(project: Project, paper: str, view: Project | None = None) -
         add("error", str(exc))
         return out
     snaps = snapshots(cp, paper)
-    ex = exposures(cp, paper)
     if cur is None:
         if snaps or _ever_committed(project, stages_dir(project, paper) / CURRENT):
             add("error", f"{STAGES_DIR}/{CURRENT} was deleted; restore it (stages only move on, with `pawtrace stage open`)")
-            reasons = lock_reasons(project, paper)
-            if reasons:
-                add("error", "in the paper-only stage, but this context has read the authors' code: " + "; ".join(reasons))
-        if ex:
-            add("warn", "the authors' code was opened for this paper, but the paper isn't staged: nothing locks its paper-only work")
+            _add_lock(project, paper, add)
+        for kind, what in ((CODE, "the authors' code was opened"), (SIMILAR, "similar work was read")):
+            if exposures(cp, paper, kind):
+                add("warn", f"{what} for this paper, but the paper isn't staged: nothing locks its paper-only work")
         return out
 
     top = git_top(project.root)
@@ -828,7 +1061,11 @@ def frozen_problems(project: Project, paper: str, view: Project | None = None) -
     except StageError as exc:
         add("error", str(exc))
         chain = []
-    if chain and stage_index(chain[-1].get("stage", "paper-only")) >= stage_index(stage):
+    if cur.get("late") and (stage != SIMILAR or not chain or stage_rank(chain[-1]) < stage_index(SIMILAR)):
+        add("error", f"{CURRENT} says {stage} is late, but it builds on {cur.get('base')}: only {SIMILAR} on a later stage's snapshot is")
+    elif cur.get("blind") and stage != SIMILAR:
+        add("error", f"{CURRENT} says {stage} is blind: only {SIMILAR} can be")
+    elif chain and stage_rank(chain[-1]) >= stage_rank(cur):
         add("error", f"{CURRENT} says {stage}, but it builds on {snap_id(chain[-1])}: stages only move on")
     if cur.get("base") is None and stage != "paper-only" and not cur.get("deferred"):
         add("error", f"{CURRENT} is in {stage} with no base snapshot and no deferred stages")
@@ -886,19 +1123,61 @@ def frozen_problems(project: Project, paper: str, view: Project | None = None) -
                 add("error", f"ledger {e.get('id')}: revises {ref!r}, which isn't in the ledger")
             elif ref == str(e.get("id")):
                 add("error", f"ledger {e.get('id')} revises itself")
-        cp = e.get("contradicts_paper")
-        if cp is not None and not (isinstance(cp, str) and cp.strip()):
+        said = e.get("contradicts_paper")
+        if said is not None and not (isinstance(said, str) and said.strip()):
             add("warn", f"ledger {e.get('id')}: contradicts_paper should say what the paper says and what the source does")
 
-    if stage == "paper-only":
+    if stage == PAPER_ONLY:
         for e in p.entries:
             if e.get("source") == "authors-code":
                 add("error", f"ledger {e.get('id')}: source authors-code in the paper-only stage "
                              "(start the paper at code with --reason, or move the entry to a code-stage branch)")
-    reasons = lock_reasons(project, paper)
-    if reasons:
-        add("error", "in the paper-only stage, but this context has read the authors' code: " + "; ".join(reasons))
+            if _from_similar_work(e):
+                add("error", f"ledger {e.get('id')}: a similar-work hint in the paper-only stage "
+                             "(freeze it, then add the entry in the similar-work stage)")
+    else:
+        _lint_similar_work(cp, paper, cur, p, frozen_entries, add)
+    _add_lock(project, paper, add)
     return out
+
+
+def _add_lock(project: Project, paper: str, add: Any) -> None:
+    lk = lock(project, paper)
+    if lk:
+        add("error", f"in the {lk['stage']} stage, but {lock_text(lk)}: " + "; ".join(lk["reasons"]))
+
+
+def _lint_similar_work(cp: Project, paper: str, cur: dict[str, Any], p: Paper, frozen: dict[str, Any], add: Any) -> None:
+    """In the similar-work stage, every new entry names its hint and what it revises, and the reading
+    is on record; in a later stage, similar work doesn't slip in unlabelled."""
+    new = [e for e in p.entries if str(e.get("id")) not in frozen]
+    if cur["stage"] != SIMILAR:
+        for e in new:
+            if _from_similar_work(e):
+                add("error", f"ledger {e.get('id')}: a similar-work hint in the {cur['stage']} stage would count as what "
+                             f"{cur['stage']} added; freeze this stage without it, then record it as a late step (`pawtrace stage open --stage {SIMILAR} --late`)")
+        return
+    if not cur.get("base"):   # started here: the entries from before the stage aren't its own
+        new = [e for e in new if e.get("stage") == SIMILAR or _from_similar_work(e)]
+    earlier: dict[Any, list[str]] = {}
+    for e in p.entries:
+        if str(e.get("id")) in frozen and e.get("status") not in ("rejected", "superseded"):
+            earlier.setdefault(e.get("item"), []).append(str(e.get("id")))
+    for e in new:
+        eid = e.get("id")
+        if e.get("source") == "authors-code":
+            add("error", f"ledger {eid}: source authors-code in the similar-work stage (the paper's own code, or a copy or "
+                         "port of it, belongs to the code stage)")
+        elif e.get("source") == "author":
+            add("error", f"ledger {eid}: source author in the similar-work stage (the authors' answers belong to the authors stage)")
+        if not e.get("hint"):
+            add("error", f"ledger {eid}: no hint; an entry in the similar-work stage says where it came from "
+                         "(hint: {link, license, relation})")
+        if "revises" not in e and earlier.get(e.get("item")):
+            add("error", f"ledger {eid}: say what it revises ({', '.join(earlier[e.get('item')])} is on the same item; "
+                         "`revises: []` if nothing)")
+    if new and not exposures(cp, paper, SIMILAR):
+        add("error", f"entries from similar work, but nothing says it was read (`pawtrace similar-work declare {paper} --source <link>`)")
 
 
 def _seed_set_problems(project: Project, snaps: list[dict[str, Any]]) -> list[tuple[str, str]]:
@@ -940,9 +1219,9 @@ def guard_staged(project: Project) -> list[str]:
         touched = [f for f in staged if any(f == pre or f.startswith(pre + "/") for pre in prefixes)]
         if not touched:
             continue
-        reasons = lock_reasons(project, paper)
-        if reasons:
-            out.append(f"{paper}: paper-only stage, and this context has read the authors' code ({'; '.join(reasons)}); "
+        lk = lock(project, paper)
+        if lk:
+            out.append(f"{paper}: {lk['stage']} stage, and {lock_text(lk)} ({'; '.join(lk['reasons'])}); "
                        f"refusing {len(touched)} file(s): {', '.join(touched[:4])}{'…' if len(touched) > 4 else ''}")
         sdir = _rel(project, stages_dir(project, paper))
         for f in touched:
@@ -950,7 +1229,7 @@ def guard_staged(project: Project) -> list[str]:
             if sdir and f.startswith(sdir + "/") and _SNAP_FILE.match(name):
                 if _git(top, "cat-file", "-e", f"HEAD:{f}", check=False).returncode == 0:
                     out.append(f"{f}: a frozen snapshot can't change once committed")
-            if sdir and f == f"{sdir}/{EXPOSURES}":
+            if sdir and f in (f"{sdir}/{EXPOSURES}", f"{sdir}/{SIMILAR_EXPOSURES}"):
                 old = _git(top, "show", f"HEAD:{f}", check=False)
                 new = _git(top, "show", f":{f}", check=False)
                 if old.returncode == 0:
@@ -984,8 +1263,8 @@ def _index_view(project: Project, paper: str):
 
 
 HOOK = """#!/bin/sh
-# installed by `pawtrace guard --install`: refuses commits that write into a paper-only stage from a
-# context that has read the authors' code, or that change a frozen stage snapshot.
+# installed by `pawtrace guard --install`: refuses commits that write into a paper-only or similar-work
+# stage from a context that has read what it's built without, or that change a frozen stage snapshot.
 # The hooks folder is shared by every worktree, so it finds pawtrace without depending on one of them.
 project="$(git rev-parse --show-toplevel)/{rel}"
 for py in "$PAWTRACE_PYTHON" "{python}"; do
@@ -1053,10 +1332,10 @@ def code_open(project: Project, paper: str, *, url: str | None = None, ref: str 
     if cur is None:
         raise LockError(f"{paper} isn't staged: freeze its paper-only stage first "
                         f"(`pawtrace stage freeze {paper} --stage paper-only --name first-pass`), then "
-                        f"`pawtrace stage open {paper} code` on a new branch")
-    if cur["stage"] == "paper-only":
-        raise LockError(f"{paper} is in its paper-only stage on this branch: freeze it (`pawtrace stage freeze {paper} --name <name>`), "
-                        f"then open the code stage on a new branch (`pawtrace stage open {paper} code`) and open the code from there")
+                        f"`pawtrace stage open {paper} --stage code` on a new branch")
+    if CODE in sealed_from(project, paper):
+        raise LockError(f"{paper} is in its {cur['stage']} stage on this branch: freeze it (`pawtrace stage freeze {paper} --name <name>`), "
+                        f"then open the code stage on a new branch (`pawtrace stage open {paper} --stage code`) and open the code from there")
     target = Path(dest).expanduser() if dest else code_dir() / paper / re.sub(r"\.git$", "", url.rstrip("/").rsplit("/", 1)[-1])
     top = git_top(project.root)
     if top is not None and target.resolve().is_relative_to(top):
@@ -1082,9 +1361,32 @@ def code_open(project: Project, paper: str, *, url: str | None = None, ref: str 
     if rows and rows[-1].get("at") == entry["at"]:
         rows[-1]["commit"] = commit
         obj["exposures"] = rows
-        _write(path, HEADER.format(what=f"authors'-code exposures for {paper}", cmd="code open / code declare")
-               + "# Append-only: anything in a paper-only stage is refused from a context listed here.\n", obj)
+        _write_exposures(path, paper, CODE, obj)
     return {"paper": paper, "url": url, "commit": commit, "path": str(target), "exposure": {**entry, "commit": commit}}
+
+
+# -- similar work ----------------------------------------------------------------------
+
+
+def similar_open(project: Project, paper: str, *, source: str | None = None, note: str | None = None) -> dict[str, Any]:
+    """Start the search for similar work: record the exposure before anything is read. Refused
+    outside the similar-work stage (a late step included)."""
+    cur = current(project, paper)
+    if cur is None or cur["stage"] != SIMILAR:
+        st = stage_label(cur) if cur else "no stage yet"
+        how = ("add --late --reason <why>: it builds on the newest snapshot" if cur and stage_rank(cur) > stage_index(SIMILAR)
+               else f"freeze paper-only first: `pawtrace stage freeze {paper} --stage paper-only --name <name>`")
+        raise LockError(f"{paper} is in {st} on this branch; similar work is looked up in its own stage "
+                        f"(`pawtrace stage open {paper} --stage {SIMILAR}` on a new branch; {how})")
+    assert_stage_clean(project, paper, "look up similar work for it")
+    return similar_declare(project, paper, source=source or "a search for similar work", note=note, how="pawtrace similar-work open")
+
+
+def similar_declare(project: Project, paper: str, *, source: str, note: str | None = None, how: str = "declared") -> dict[str, Any]:
+    """Record similar work that was read, from any stage: saying so is never refused."""
+    if is_authors_code(Paper(paper, project.paper_dir(paper)).spec, source):
+        raise StageError(f"{source} is {paper}'s own code (policy.authors_code.url): `pawtrace code declare {paper} --source {source}`")
+    return record_exposure(project, paper, source=source, commit=None, how=how, note=note, kind=SIMILAR)
 
 
 # -- the report --------------------------------------------------------------------------
@@ -1112,14 +1414,19 @@ def _fmt_score(sc: dict[str, Any] | None) -> str:
 
 def report(project: Project, paper: str) -> dict[str, Any]:
     """Every frozen snapshot of ``paper`` (this tree's and every tagged one), plus this branch's
-    live state, side by side; and what each changed against the one it builds on."""
-    snaps = [{k: v for k, v in s.items() if not k.startswith("_")} for s in all_snapshots(project, paper)]
+    live state, side by side; and what each changed against the one it builds on. Refused on a
+    branch doing a blind pass: it would show what the later stages found."""
     cur = current(project, paper)
+    if cur and cur.get("blind"):
+        raise LockError(f"{paper}: this branch is doing a blind pass, and the report shows what the later stages found. "
+                        "Freeze, then read it from another checkout.")
+    snaps = [{k: v for k, v in s.items() if not k.startswith("_")} for s in all_snapshots(project, paper)]
     cols = list(snaps)
     if cur is not None:
         p = Paper(paper, project.paper_dir(paper))
         sc = score(project, paper, cur["stage"], legacy=cur.get("base") is None)
         cols.append({"paper": paper, "stage": cur["stage"], "name": "now", "base": cur.get("base"), "live": True,
+                     "late": cur.get("late"), "blind": cur.get("blind"),
                      "items": item_hashes(p), "entries": entry_hashes(p), "item_info": item_info(p),
                      "entry_info": entry_info(p), "open_items": p.summary()["open_items"], **sc})
     by_id = {snap_id(c): c for c in cols if not c.get("live")}
@@ -1132,7 +1439,7 @@ def report(project: Project, paper: str) -> dict[str, Any]:
         changes.append(_diff(prev, c))
     panels = sorted({pid for c in cols for pid in (c.get("panels") or {})})
     return {"paper": paper, "current": cur, "columns": [{k: c.get(k) for k in
-            ("stage", "name", "base", "frozen_at", "commit", "tag", "note", "score", "live") if c.get(k) is not None}
+            ("stage", "name", "base", "late", "blind", "frozen_at", "commit", "tag", "note", "score", "live") if c.get(k) is not None}
             for c in cols], "panels": {pid: [_panel_cell(c, pid) for c in cols] for pid in panels},
             "changes": changes}
 
@@ -1165,6 +1472,7 @@ def _diff(prev: dict[str, Any] | None, cur: dict[str, Any]) -> dict[str, Any]:
         by_source[s] = by_source.get(s, 0) + 1
     out["added_by_source"] = by_source
     out["revised"] = {k: info[k]["revises"] for k in added if (info.get(k) or {}).get("revises")}
+    out["hints"] = {k: info[k]["hint"] for k in added if (info.get(k) or {}).get("hint")}
     popen = set(prev.get("open_items") or []) if prev else set()
     copen = set(cur.get("open_items") or [])
     out["gaps_closed"] = sorted(popen - copen)
@@ -1189,7 +1497,7 @@ def render_report(rep: dict[str, Any]) -> str:
     lines = [f"<!-- generated by `pawtrace stage report {paper}`; do not edit -->", f"# {paper}: replication stages", ""]
     cur = rep.get("current")
     if cur:
-        bits = [f"this branch is in **{cur['stage']}**"]
+        bits = [f"this branch is in **{stage_label(cur)}**" + (f" ({cur.get('reason')})" if cur.get("late") else "")]
         if cur.get("base"):
             bits.append(f"building on {cur['base']}")
         if cur.get("skipped"):
@@ -1201,7 +1509,8 @@ def render_report(rep: dict[str, Any]) -> str:
         lines += ["not staged (`pawtrace stage start`)", ""]
     if not cols:
         return "\n".join(lines) + "\n"
-    heads = [f"{c['stage']}/{c['name']}" + (" (live)" if c.get("live") else "") for c in cols]
+    labels = [snap_label(c) for c in cols]
+    heads = [x + (" (live)" if c.get("live") else "") for x, c in zip(labels, cols)]
     lines += ["## Scores (required gates passed, the same gates in every stage)", ""]
     lines.append(" → ".join(f"{h} {_fmt_score(c.get('score'))}" for h, c in zip(heads, cols)))
     lines += ["", "| panel | " + " | ".join(heads) + " |", "|---|" + "---|" * len(cols)]
@@ -1237,8 +1546,8 @@ def render_report(rep: dict[str, Any]) -> str:
                          + (" PASS" if x.get("pass") else "") + " |")
         lines.append("")
     lines += ["## What each stage changed", ""]
-    for ch in rep["changes"]:
-        lines.append(f"### {ch['of']}" + (f" (against {ch['against']})" if ch["against"] else " (first snapshot)"))
+    for label, ch in zip(labels, rep["changes"]):
+        lines.append(f"### {label}" + (f" (against {ch['against']})" if ch["against"] else " (first snapshot)"))
         lines.append("")
         rows = [
             ("gaps closed", ch["gaps_closed"]), ("gaps opened", ch["gaps_opened"]),
@@ -1251,11 +1560,14 @@ def render_report(rep: dict[str, Any]) -> str:
         if ch["against"] is None:
             rows = [r for r in rows if r[0] in ("items added", "ledger entries added")]
             rows = [(k, [f"{len(v)}"] if v else []) for k, v in rows]
-        for label, xs in rows:
+        for what, xs in rows:
             if xs:
-                lines.append(f"- {label}: {', '.join(xs)}")
+                lines.append(f"- {what}: {', '.join(xs)}")
         if ch["added_by_source"] and ch["against"]:
             lines.append("- new entries by source: " + ", ".join(f"{k} {v}" for k, v in sorted(ch["added_by_source"].items())))
+        if ch["hints"] and ch["against"]:
+            lines.append("- where the hints came from:")
+            lines += [f"  - {k}: {h.get('relation')}, {h.get('link')} ({h.get('license')})" for k, hs in ch["hints"].items() for h in hs]
         for pid, (a, b) in (ch.get("panels_moved") or {}).items():
             lines.append(f"- {pid}: {a} → {b} gates")
         if ch["contradicts_paper"]:
@@ -1265,14 +1577,28 @@ def render_report(rep: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def stage_scores(project: Project, paper: str) -> list[dict[str, Any]]:
+    """One score per stage for an overview: each stage's newest snapshot, on any branch, in order."""
+    last: dict[str, dict[str, Any]] = {}
+    for s in all_snapshots(project, paper):
+        last[stage_label(s)] = s
+    return [{"stage": s.get("stage"), "label": label, "name": s.get("name"),
+             "score": s.get("score")} for label, s in last.items()]
+
+
 def status(project: Project, paper: str) -> dict[str, Any]:
     cur = current(project, paper)
     snaps = all_snapshots(project, paper)
+    lk = lock(project, paper)
     return {
         "paper": paper, "staged": cur is not None, "current": cur,
-        "snapshots": [{"id": snap_id(s), "frozen_at": s.get("frozen_at"), "commit": s.get("commit"), "tag": s.get("tag"),
+        "snapshots": [{"id": snap_id(s), **{k: True for k in ("late", "blind") if s.get(k)}, "label": snap_label(s),
+                       "frozen_at": s.get("frozen_at"), "commit": s.get("commit"), "tag": s.get("tag"),
                        "score": s.get("score"), "here": "_file" in s} for s in snaps],
         "exposures": exposures(project, paper),
         "exposed_here": exposure_reasons(project, paper),
-        "paper_only_locked": bool(lock_reasons(project, paper)),
+        "similar_work": exposures(project, paper, SIMILAR),
+        "similar_work_here": exposure_reasons(project, paper, SIMILAR),
+        "lock": lk,
+        "paper_only_locked": bool(lk and lk["stage"] == PAPER_ONLY),
     }

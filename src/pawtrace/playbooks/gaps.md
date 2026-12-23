@@ -12,7 +12,9 @@ deviation protocol.
      or `deviation` (we knowingly differ from what the paper states).
    - `source`, in the policy's `when_silent` order: `authors-code` (only if
      `policy.authors_code.use` allows it), `convention` (field default — cite it),
-     `cited-work`, `author` (an answer from the authors), `deviation`.
+     `cited-work` (what the paper itself points to), `similar-work` (found by searching, only in
+     that replication stage: `pawtrace playbook replication`), `author` (an answer from the
+     authors), `deviation`.
    - `reason`: one or two sentences someone else could check.
    - `status`: `proposed` until decided.
 3. If no good source exists, add an author question under `questions:` and fill the gap
@@ -22,7 +24,7 @@ deviation protocol.
    Never adopt a deviation because it makes a gate pass on the seed you tuned on; lint
    blocks an adopted deviation without `tested_on`.
 5. Keep two configs per panel: `paper_only` (stated values + conventions, no
-   authors'-code or deviation entries) and `adopted`. The paper-only config must stay
+   similar-work, authors'-code or deviation entries) and `adopted`. The paper-only config must stay
    runnable — it's the text-only baseline the reproducibility claim needs.
 6. `pawtrace lint <paper>`.
 
