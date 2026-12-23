@@ -9,7 +9,7 @@ import { newTabButtonMode, setNewTabButtonMode, setSidebarButtonMode, sidebarBut
 type OpenFile = (path: string, inNewTab?: boolean) => void;
 type FileRef = { space: string; path: string; tree: string | null } | null;
 type Stage = { name: string; state: string; note: string };
-type StageScore = { stage: string; label: string; name: string; score: { gates_passed: number; gates_required: number } | null };
+type StageScore = { stage: string; label: string; how: "blind" | "late" | null; name: string; score: { gates_passed: number; gates_required: number } | null };
 type Replication = {
   now: { label: string; base: string | null; skipped: string[]; deferred: string[]; reason: string | null } | null;
   scores: StageScore[];
@@ -154,13 +154,13 @@ function Stages({ stages }: { stages: Stage[] }) {
 const gates = (s: StageScore) => (s.score ? `${s.score.gates_passed}/${s.score.gates_required}` : "—");
 
 /** How far each kind of information got the replication: paper-only 12/20 → similar-work 14/20 → … */
-function StageScores({ scores }: { scores: StageScore[] }) {
+function StageScores({ scores, short }: { scores: StageScore[]; short?: boolean }) {
   if (!scores.length) return <span className="pt-muted">nothing frozen</span>;
   return (
     <span className="pt-scores">
       {scores.map((s) => (
-        <span key={s.label} data-tip={`${s.stage}/${s.name}: required gates passed`}>
-          <span className="pt-muted">{s.label}</span> {gates(s)}
+        <span key={s.label} data-tip={`${s.label}, ${s.name}: required gates passed`}>
+          <span className="pt-muted">{short && s.how ? `${s.stage} (${s.how})` : s.label}</span> {gates(s)}
         </span>
       ))}
     </span>
@@ -171,7 +171,7 @@ function replicationNote(r: Replication): string {
   if (!r.now) return "";
   const { label, base, skipped, deferred, reason } = r.now;
   const why = [skipped.length ? `skipped ${skipped.join(", ")}` : "", deferred.length ? `deferred ${deferred.join(", ")}` : ""].filter(Boolean).join("; ");
-  return `now in ${label}${base ? `, building on ${base}` : ""}${why ? `; ${why}` : ""}${reason ? ` (${reason})` : ""}`;
+  return `Now in ${label}${base ? `, building on ${base}` : ""}${why ? `; ${why}` : ""}${reason ? ` (${reason})` : ""}`;
 }
 
 const AI_CLASS: Record<string, string> = { never: "pt-bad", "local-only": "pt-warn", allowed: "pt-ok" };
@@ -284,7 +284,7 @@ function Overview({ onOpen }: { onOpen: OpenFile }) {
                       <GateBar n={p.panels.n} pass={p.panels.pass} fail={p.panels.fail} />
                     </td>
                     <td>
-                      <StageScores scores={p.replication} />
+                      <StageScores scores={p.replication} short />
                     </td>
                     <td>
                       <RightsChips r={p.rights} />

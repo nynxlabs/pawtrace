@@ -1582,7 +1582,7 @@ def stage_scores(project: Project, paper: str) -> list[dict[str, Any]]:
     last: dict[str, dict[str, Any]] = {}
     for s in all_snapshots(project, paper):
         last[stage_label(s)] = s
-    return [{"stage": s.get("stage"), "label": label, "name": s.get("name"),
+    return [{"stage": s.get("stage"), "label": label, "how": "late" if s.get("late") else "blind" if s.get("blind") else None, "name": s.get("name"),
              "score": s.get("score")} for label, s in last.items()]
 
 

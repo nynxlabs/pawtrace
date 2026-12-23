@@ -49,7 +49,8 @@
 .pt-stage-active { background: linear-gradient(to right, var(--text) 50%, transparent 50%); border-color: var(--text); }
 .pt-stage-off { border-style: dashed; opacity: 0.5; }
 .pt-scores > span + span::before { content: "→ "; color: var(--muted); }
-.pt-scores > span { white-space: nowrap; margin-right: 4px; }
+.pt-scores { display: inline-flex; flex-wrap: wrap; gap: 0 4px; }
+.pt-scores > span { white-space: nowrap; }
 .pt-stage-list .pt-row { margin: 3px 0; flex-wrap: nowrap; }
 .pt-stage-name { width: 90px; color: var(--strong); font-weight: 500; }
 .pt-bar { display: inline-flex; width: 80px; height: 6px; border-radius: 0; overflow: hidden; background: var(--border); vertical-align: middle; }
