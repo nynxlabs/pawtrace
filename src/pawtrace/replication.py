@@ -91,6 +91,7 @@ from .data import PanelData
 from .panel import Panel
 from .project import Project, git_top
 from . import headline as hl
+from . import yamlio
 from .runs import RunStore, config_hash, is_sensitivity, meaningful, now, wiring_names
 from .spec import Paper, hints, is_authors_code
 
@@ -157,7 +158,7 @@ def _load(path: Path) -> dict[str, Any] | None:
     if not path.exists():
         return None
     try:
-        obj = yaml.safe_load(path.read_text()) or {}
+        obj = yamlio.safe_load(path.read_text()) or {}
     except yaml.YAMLError as exc:   # conflict markers, say
         raise StageError(f"{path}: not readable as YAML: {str(exc).splitlines()[0]}") from exc
     if not isinstance(obj, dict):
@@ -320,7 +321,7 @@ def tagged_snapshots(project: Project, paper: str) -> list[dict[str, Any]]:
         text = _show(top, sha, f"{rel_dir}/{stage}--{name}.yaml")
         if text is None:
             continue
-        rec = yaml.safe_load(text) or {}
+        rec = yamlio.safe_load(text) or {}
         if isinstance(rec, dict):
             rec["_tag"] = t
             out.append(rec)
@@ -935,7 +936,7 @@ def later_work(project: Project, paper: str) -> list[dict[str, Any]]:
 def _yaml_at(top: Path, ref: str, rel: str) -> dict[str, Any]:
     r = _git(top, "show", f"{ref}:{rel}", check=False)
     try:
-        obj = yaml.safe_load(r.stdout) if r.returncode == 0 else None
+        obj = yamlio.safe_load(r.stdout) if r.returncode == 0 else None
     except yaml.YAMLError:
         obj = None
     return obj if isinstance(obj, dict) else {}
