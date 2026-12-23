@@ -101,9 +101,9 @@ every score says which one it was:
 *Blind pass:* a fresh worktree on a new branch from the paper-only snapshot's tag (the one the code
 stage built on, so the scores compare), `PAWTRACE_ACTOR` set to an id of its own, then
 `pawtrace stage open <paper> --stage similar-work --reason "<what this context has seen of the later
-stages>"`. pawtrace judges who does it, not what the project holds: it refuses an actor who read the
-code or froze a later stage, and a worktree the code was read in, and `stage report` stays shut on
-the branch. It can't check the rest, so whoever sets it up does:
+stages>"`. pawtrace judges who does it, not what the project holds: it refuses an actor who read for,
+opened or froze a later stage, and a worktree the code was read in. On the branch `stage report` stays
+shut, and `stage status` and the app leave the later scores out. It can't check the rest, so whoever sets it up does:
 
 - [ ] The brief names no finding, value or suspicion from a later stage, and not which gap to look at
       first. If someone who knows the answer picks what to try, it isn't blind.

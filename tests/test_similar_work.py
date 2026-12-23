@@ -215,6 +215,10 @@ def test_the_papers_own_code_isnt_similar_work(similar, capsys):
     assert not is_authors_code(spec, "https://github.com/lab/model-two")
     assert not is_authors_code({"policy": {"authors_code": {"url": "https://github.com/lab"}}}, "https://github.com/lab/other")
     assert not is_authors_code({}, "https://github.com/lab/model")
+    db = {"policy": {"authors_code": {"url": "https://models.example.org/206"}}}
+    assert is_authors_code(db, "https://models.example.org/206/src?tab=files") and not is_authors_code(db, "https://models.example.org/2067")
+    q = {"policy": {"authors_code": {"url": "https://models.example.org/show?model=206"}}}
+    assert is_authors_code(q, "https://models.example.org/show?model=206#x") and not is_authors_code(q, "https://models.example.org/show?model=9")
 
 
 # -- score and report -----------------------------------------------------------------------
@@ -382,6 +386,9 @@ def test_a_blind_pass_is_judged_by_who_does_it_not_by_the_project(past_it, blind
     assert jcall(capsys, blind_room, "run", "p1")[0] == 0
     code, data = jcall(capsys, blind_room, "stage", "report", "demo")   # would show what the code stage found
     assert code == 2 and "blind pass" in data["error"]
+    code, data = jcall(capsys, blind_room, "stage", "status", "demo")   # nor their scores
+    assert data["papers"][0]["blind"] and [x["id"] for x in data["papers"][0]["snapshots"]] == ["paper-only/first-pass"]
+    assert [x["stage"] for x in rp.stage_scores(Project.find(blind_room), "demo")] == ["paper-only"]
     code, data = freeze(capsys, blind_room, "blind")
     assert code == 0 and data["snapshot"]["blind"] is True and data["snapshot"]["actor"] == "fresh-agent"
 
@@ -425,6 +432,52 @@ def test_the_code_lock_still_holds_in_a_blind_pass(past_it, blind_room, capsys, 
     _git(past_it, "switch", "-q", "-c", "blind-here", "pawtrace/demo/paper-only/first-pass")
     code, data = open_(capsys, past_it, "similar-work", "--reason", "nothing")
     assert code == 2 and "this worktree opened" in data["error"]
+
+
+def test_an_open_code_stage_makes_it_blind_too(similar, tmp_path, capsys, monkeypatch):
+    """Nothing later is frozen yet, but a code stage is open on another branch."""
+    room = tmp_path / "blind"
+    _git(similar, "worktree", "add", "-q", "-b", "blind", str(room), "pawtrace/demo/paper-only/first-pass")
+    assert "blind" not in jcall(capsys, room, "stage", "open", "demo", "--stage", "similar-work")[1]["current"]   # only similar work so far
+    _git(room, "checkout", "-q", "--", ".")
+    _git(similar, "switch", "-q", "-c", "code", "pawtrace/demo/paper-only/first-pass")
+    monkeypatch.setenv("PAWTRACE_ACTOR", "coder")
+    assert open_(capsys, similar, "code", "--reason", "x")[1]["current"]["opened_by"] == "coder"
+    commit(similar, "open code")
+    code, data = open_(capsys, room, "similar-work", "--reason", "nothing")
+    assert code == 2 and "opened code on heads/code" in data["error"]
+    monkeypatch.setenv("PAWTRACE_ACTOR", "fresh-agent")
+    code, data = open_(capsys, room, "similar-work", "--reason", "nothing")
+    assert code == 0 and data["current"]["blind"] is True
+
+
+def test_removing_the_blind_mark_changes_nothing(past_it, blind_room, capsys, monkeypatch):
+    assert open_(capsys, blind_room, "similar-work", "--reason", "nothing")[0] == 0
+    assert declare(capsys, blind_room)[0] == 0
+    edit_yaml(blind_room, f"{STAGES}/current.yaml", lambda o: o.pop("blind"))
+    commit(blind_room, "unmark")
+    assert jcall(capsys, blind_room, "stage", "report", "demo")[0] == 2
+    monkeypatch.delenv("PAWTRACE_ACTOR")
+    code, data = freeze(capsys, blind_room, "sweep")
+    assert code == 2 and "set PAWTRACE_ACTOR" in data["error"]
+    monkeypatch.setenv("PAWTRACE_ACTOR", "fresh-agent")
+    assert freeze(capsys, blind_room, "sweep")[1]["snapshot"]["blind"] is True
+
+
+def test_whoever_opened_a_late_step_cant_go_blind(past_it, blind_room, capsys, monkeypatch):
+    monkeypatch.setenv("PAWTRACE_ACTOR", "late-agent")
+    _git(past_it, "switch", "-q", "-c", "late")
+    assert open_(capsys, past_it, "similar-work", "--late", "--reason", "new")[0] == 0
+    commit(past_it, "open late step")
+    code, data = open_(capsys, blind_room, "similar-work", "--reason", "nothing")
+    assert code == 2 and "opened similar-work (late, on top of code)" in data["error"]
+
+
+def test_a_broken_stage_file_is_one_papers_problem(similar, capsys):
+    from pawtrace.webui import data as webdata
+    (similar / STAGES / "current.yaml").write_text("<<<<<<< HEAD\nstage: code\n=======\n")
+    assert webdata.home(Project.find(similar))["papers"][0]["replication"] == []
+    assert any("not readable as YAML" in e for e in lint_errors(capsys, similar)[1])
 
 
 def test_past_the_stage_the_error_names_both_ways(past_it, capsys):

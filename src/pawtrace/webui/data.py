@@ -133,6 +133,7 @@ def _report(rep: dict[str, Any] | None) -> dict[str, Any] | None:
 def home(project: Project) -> dict[str, Any]:
     store = RunStore(project.runs_dir)
     papers = []
+    frozen = rp.tagged_papers(project)
     for pid in project.papers():
         pv = load_paper(project, pid, panels=False)
         paper = Paper(pid, project.paper_dir(pid))
@@ -149,7 +150,7 @@ def home(project: Project) -> dict[str, Any]:
             else:
                 n_fail += 1
         papers.append({
-            "replication": _replication(project, pid)["scores"],
+            "replication": _replication(project, pid)["scores"] if pid in frozen or rp.is_staged(project, pid) else [],
             "id": pid, "title": pv.title, "year": pv.year,
             "stages": [st.to_json() for st in pv.stages],
             "items": s.get("items", 0), "items_by_status": s.get("items_by_status", {}),

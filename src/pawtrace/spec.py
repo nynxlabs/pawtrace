@@ -67,8 +67,11 @@ def hints(e: dict[str, Any]) -> list[dict[str, Any]]:
 def _bare_url(url: str) -> str:
     u = re.sub(r"^[a-z+]+://", "", str(url).strip().lower())
     u = re.sub(r"^git@([^:/]+):", r"\1/", u)
-    u = re.sub(r"[?#].*$", "", u)
+    u = re.sub(r"#.*$", "", u)
     return re.sub(r"\.git$", "", re.sub(r"^www\.", "", u).rstrip("/"))
+
+
+_REPO_HOSTS = ("github.com/", "gitlab.com/", "bitbucket.org/", "codeberg.org/")   # host/<owner>/<repo>
 
 
 def is_authors_code(spec: dict[str, Any], link: str) -> bool:
@@ -78,7 +81,11 @@ def is_authors_code(spec: dict[str, Any], link: str) -> bool:
     own, got = _bare_url((ac or {}).get("url") or ""), _bare_url(link)
     if not own:
         return False
-    return got == own or (own.count("/") >= 2 and got.startswith(own + "/"))   # not every repo of github.com/<lab>
+    if "?" in own:   # the query names the model (ShowModel?model=1): only the same one counts
+        return got == own
+    got = got.partition("?")[0].rstrip("/")
+    whole = own.count("/") >= (2 if own.startswith(_REPO_HOSTS) else 1)   # an owner's page isn't one repo, a bare host isn't one model
+    return got == own or (whole and got.startswith(own + "/"))
 
 
 def load_yaml(path: Path) -> dict[str, Any]:
