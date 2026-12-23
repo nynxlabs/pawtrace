@@ -198,6 +198,17 @@ def test_guards_and_routes(tmp_path, serve):
 # ---------------------------------------------------------------------------
 
 
+def test_page_without_a_url_token_sends_none(tmp_path, serve):
+    """The desktop app authenticates by request header: the page must not put a made-up token in its URLs."""
+    root, _, _ = make_project(tmp_path)
+    srv = serve(_review_session(root))
+    auth = {"X-Pawtrace-Token": srv.session.token}
+    assert _req(srv, "GET", "/image", headers=auth)[0] == 200
+    assert _req(srv, "GET", "/image?t=null", headers=auth)[0] == 403  # what the page used to ask for
+    page = _req(srv, "GET", "/", headers=auth)[2].decode()
+    assert '"image" + QUERY' in page and 'get("t") || ""' in page
+
+
 def test_new_digitization_saves_curves_json_with_provenance(tmp_path, serve):
     root, png, blob = make_project(tmp_path)
     out = tmp_path / "new.json"

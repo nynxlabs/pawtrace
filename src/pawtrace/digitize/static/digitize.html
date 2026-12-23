@@ -133,7 +133,10 @@
 </div>
 <script>
 "use strict";
-const TOKEN = new URLSearchParams(location.search).get("t");
+// The token from the page's own URL. Without one, a session cookie or the desktop app's request header carries it,
+// so requests must not send a made-up "null": the server reads ?t= before the header and would refuse it.
+const TOKEN = new URLSearchParams(location.search).get("t") || "";
+const QUERY = TOKEN ? "?t=" + encodeURIComponent(TOKEN) : "";
 // Inside a same-origin frame (a front end over `pawtrace serve`): wear the parent's --pt-* colours and hand tab keys up.
 const EMBED = window.parent !== window;
 function applyParentTheme() {
@@ -163,7 +166,7 @@ if (EMBED) {
   window.addEventListener("keyup", fwd, true);
   window.addEventListener("blur", () => window.parent.postMessage({ type: "pawtrace-key", kind: "blur" }, location.origin));
 }
-history.replaceState(null, "", location.pathname + "?t=" + TOKEN);
+history.replaceState(null, "", location.pathname + QUERY);
 const $ = (s) => document.querySelector(s);
 const PALETTE = [[214,39,40],[31,119,180],[44,160,44],[255,127,14],[148,103,189],[140,86,75],[227,119,194],[23,190,207]];
 const CAL_KEYS = ["x1","x2","y1","y2"];
@@ -179,7 +182,7 @@ const cv = $("#view"), ctx = cv.getContext("2d"), loupe = $("#loupe"), lctx = lo
 
 // ---------------------------------------------------------------- api
 async function api(path, body) {
-  const r = await fetch(path, { method: body === undefined ? "GET" : "POST", headers: { "X-Pawtrace-Token": TOKEN, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const r = await fetch(path, { method: body === undefined ? "GET" : "POST", headers: { ...(TOKEN && { "X-Pawtrace-Token": TOKEN }), "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   const j = await r.json().catch(() => ({ error: r.statusText }));
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
@@ -839,7 +842,7 @@ window.addEventListener("resize", resize);
     resize(); fit(); if (SESSION.image.view) zoomBox(SESSION.image.view);
     setTool(calProblem() ? "calib" : "add"); if (!calProblem()) afterCal();
   };
-  img.src = "image?t=" + encodeURIComponent(TOKEN);
+  img.src = "image" + QUERY;
 })().catch((err) => { document.body.innerHTML = `<p style="padding:20px">pawtrace digitize: ${esc(err.message)}</p>`; });
 </script>
 </body>
