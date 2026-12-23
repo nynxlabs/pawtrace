@@ -1,7 +1,7 @@
 [project]
 name = "pawtrace"
 version = "0.1.0"
-description = "Helps people and AI agents rebuild published papers, and tracks where every number came from."
+description = "Helps people and AI agents rebuild published papers faithfully, and checks each one against the original."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

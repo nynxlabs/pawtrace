@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use pawtrace in your research, please cite it using these metadata."
 title: "pawtrace"
-abstract: "A tool that helps people and AI agents rebuild published papers, and tracks where every number came from. Made for rl-adaptive-dbs, an open hub for adaptive brain stimulation research, and usable for other computational research too."
+abstract: "A tool that helps people and AI agents rebuild published papers faithfully, and checks each one against the original. It tracks where every number came from. Made for adaptive-dbs, an open hub for adaptive deep brain stimulation research, and usable for other computational research too."
 type: software
 authors:
   - given-names: Devin
