@@ -9,7 +9,8 @@ We made pawtrace for [adaptive-dbs](https://github.com/nynxlabs/adaptive-dbs), o
 adaptive deep brain stimulation research. The work it gathers is scattered across papers, and
 rebuilding it is a job for a community. That's a lot of papers to rebuild, and pawtrace is how we
 aim to get there sooner. The hub is its first use, but pawtrace isn't tied to brain stimulation:
-we can rebuild other computational research with it too.
+we can rebuild other computational research with it too. To see it on real papers, go to
+[worked examples](#worked-examples).
 
 pawtrace takes a paper from reading to checked figures and a faithfulness audit:
 **intake → foundations → fill the gaps → build → run → check → audit**. It's a pipeline,
@@ -509,7 +510,17 @@ pawtrace init | add-paper | modules | lint | spec show|render | extract run|show
 
 ## Worked examples
 
-Coming soon: each one will run for an outside reader, with no paper content.
+Three papers being rebuilt with pawtrace in [adaptive-dbs](https://github.com/nynxlabs/adaptive-dbs).
+Each page shows what came from the paper, what we had to fill in, and what we've checked so far.
+They're all in progress: none is a finished replication.
+
+| Paper | From the paper | Filled in | Checked so far |
+| --- | --- | --- | --- |
+| [Kumaravelu, Brocker & Grill (2016)](https://github.com/nynxlabs/adaptive-dbs/blob/main/plants/parkinsons/kumaravelu2016/README.md), a brain circuit | the equations and constants, listed [by table and section](https://github.com/nynxlabs/adaptive-dbs/blob/main/plants/parkinsons/kumaravelu2016/README.md#whats-implemented) | [what the paper leaves open or contradicts](https://github.com/nynxlabs/adaptive-dbs/blob/main/plants/parkinsons/kumaravelu2016/README.md#conventions-and-interpretations), with the choice we made and why | [our audit](https://github.com/nynxlabs/adaptive-dbs/blob/main/plants/parkinsons/kumaravelu2016/audit.md) of the code against the printed equations and tables. The [32 checks against its figures](https://github.com/nynxlabs/adaptive-dbs/blob/main/plants/parkinsons/kumaravelu2016/README.md#exit-gates-pawtrace-panels) are written down, but their results aren't published yet |
+| [van Albada & Robinson (2009)](https://github.com/nynxlabs/adaptive-dbs/blob/main/plants/parkinsons/vanalbada2009/README.md), a brain circuit | the equations, and most of the parameters | [a table cut off in the copy we read](https://github.com/nynxlabs/adaptive-dbs/blob/main/plants/parkinsons/vanalbada2009/README.md#where-we-filled-gaps): we worked its missing values back from other numbers the paper prints | with those values, the resting firing rates and loop gains match the printed ones. That's partly by design, since the values came from the same numbers. Results for its spectra aren't published yet |
+| [Join et al. (2026)](https://github.com/nynxlabs/adaptive-dbs/blob/main/plants/parkinsons/holgado2010/README.md), a controller and the circuit it runs on | the circuit's equations and values, and [the control law](https://github.com/nynxlabs/adaptive-dbs/blob/main/controllers/parkinsons/baselines/model_free_ip.py) | how one signal is estimated, how the simulation steps through time, and the sign of one input, which two papers print differently | [tests of the circuit](https://github.com/nynxlabs/adaptive-dbs/blob/main/plants/parkinsons/holgado2010/test_holgado2010.py) and [of the controller](https://github.com/nynxlabs/adaptive-dbs/blob/main/tests/test_model_free_ip.py). Results against its figures aren't published yet |
+
+The pages and code name entries in each paper's spec and ledger. Those files aren't public yet.
 
 ## Tests
 
