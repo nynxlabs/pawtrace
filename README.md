@@ -1,6 +1,12 @@
 # pawtrace
 
-> A modular pipeline for rebuilding and checking published computational research, for people and AI agents.
+> A tool that helps people and AI agents rebuild published papers, and tracks where every number came from.
+
+We made pawtrace for [rl-adaptive-dbs](https://github.com/nynxlabs/rl-adaptive-dbs), our open hub
+for adaptive brain stimulation research. The work it gathers is scattered across papers, and
+rebuilding it is a job for a community. That's a lot of papers to rebuild, and pawtrace is how we
+aim to get there sooner. The hub is its first use, but pawtrace isn't tied to brain stimulation:
+we can rebuild other computational research with it too.
 
 pawtrace takes a paper from reading to checked figures and a faithfulness audit:
 **intake → foundations → fill the gaps → build → run → check → audit**. It's a pipeline,
