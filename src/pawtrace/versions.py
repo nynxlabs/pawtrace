@@ -66,8 +66,8 @@ def repos(project: Project) -> list[dict[str, Any]]:
 
 
 def remotes(top: Path) -> dict[str, str]:
-    rows = (ln.removesuffix(" (fetch)").partition("\t") for ln in _out(top, "remote", "-v").splitlines() if ln.endswith(" (fetch)"))
-    return {name: url for name, _, url in rows}
+    rows = (re.match(r"([^\t]+)\t(.*) \(fetch\)(?: \[[^\]]*\])?$", ln) for ln in _out(top, "remote", "-v").splitlines())  # […]: a partial clone's filter
+    return {m[1]: m[2] for m in rows if m}
 
 
 def shared_remote(top: Path, shared: str | None) -> str | None:

@@ -391,7 +391,9 @@ def test_changing_a_task_scores_nothing(root, capsys, monkeypatch):
     t = add(capsys, root, "a line")
     for action, extra in (("take", ()), ("edit", ("--detail", "more")), ("release", ()), ("done", ()), ("reopen", ())):
         for ref in (f"demo/{t['id']}", t["id"], t["id"][:-1]):
-            assert jcall(capsys, root, "task", action, ref, *extra)[0] in ((0,) if ref.startswith("demo/") else (0, 1)), (action, ref)
+            code, out = jcall(capsys, root, "task", action, ref, *extra)
+            # reopening an open task is refused, but it was found
+            assert code == 0 or "isn't done" in out["error"], (action, ref, out)
     assert seen == []
     assert jcall(capsys, root, "task", "take", "demo/gaps")[0] == jcall(capsys, root, "task", "release", "demo/gaps")[0] == 0
     assert set(seen) == {("demo", "gaps")}
@@ -440,6 +442,28 @@ def test_a_task_that_lives_on_another_branch_can_be_changed(root, capsys):
     assert not (root / "papers/demo/tasks").exists()
     assert jcall(capsys, root, "task", "take", t["id"][:-2])[1]["task"]["rev"] == 2
     assert tasks(root, id=t["id"])[0]["owner"] == "Ada Example"
+
+
+def test_a_broken_spec_refuses_a_computed_task_and_nothing_else(root, capsys):
+    t = add(capsys, root, "a line")
+    for bad in ("paper: [", "- just\n- a list\n", "items:\n- {status: missing}\n"):
+        (root / SPEC).write_text(bad)
+        code, out = jcall(capsys, root, "task", "take", "demo/gaps")
+        assert code == 1 and out["result"] == "refused" and "can't be read" in out["error"]
+        assert jcall(capsys, root, "task", "take", t["id"])[0] == 0
+        assert [x["id"] for x in jcall(capsys, root, "task", "list", "--paper", "")[1]["tasks"]] == [t["id"]]
+
+
+def test_a_full_cache_loses_nothing(root, monkeypatch):
+    for i in range(6):
+        branch(root, f"b{i}")
+        (root / "papers/demo/x.txt").write_text(str(i))
+        commit(root)
+    repo = bd.open_repo(Project.load(root / "pawtrace.yaml"))
+    commits = [r.commit for r in repo.refs]
+    monkeypatch.setattr(bd, "_COMMITS", bd._Cache(3))
+    repo.trees(commits[:3])
+    assert set(repo.trees(commits)) == set(commits) and all("demo" in t for t in repo.trees(commits).values())
 
 
 def test_a_name_from_a_request_never_leaves_the_papers_folder(root, tmp_path):

@@ -172,7 +172,9 @@ class Repo:
             return (self.top, self.papers, self.runs, c, paper)
 
         commits = list(dict.fromkeys(commits))
-        new = [c for c in commits if key(c) not in _COMMITS.data]
+        with _COMMITS.lock:
+            kept = {c: _COMMITS.data[key(c)] for c in commits if key(c) in _COMMITS.data}
+        new = [c for c in commits if c not in kept]
         at = f"/{paper}" if paper else ""
         first = self.objects([f"{c}:{d}{at}" for c in new for d in (self.papers, self.runs) if d])
 
@@ -205,7 +207,7 @@ class Repo:
                     "ran": len(panels & folders.get(runs_tree or "", {}).keys())}
 
         made = {c: {name: one(t, runs[c].get(name)) for name, t in papers[c].items()} for c in new}
-        return {c: _COMMITS.get(key(c), lambda c=c: made[c]) for c in commits}
+        return {c: kept[c] if c in kept else _COMMITS.get(key(c), lambda c=c: made[c]) for c in commits}
 
     def load(self, blobs: Iterable[str]) -> None:
         """Read these blobs in one git call, so :meth:`text` finds them."""
@@ -340,8 +342,13 @@ def newest_ref(repo: Repo, paper: str, refs: list[Ref], only: str | None = None)
     best = [r for r in refs if ran[r] == max(ran.values())]
     if len(best) < 2:
         return best[0] if best else None
-    return _LOGS.get((repo.top, repo.papers, repo.runs, paper, tuple((r.label, r.commit) for r in best)),
-                     lambda: max(best, key=lambda r: (_last_touched(repo, r, paper), r.path is not None, "/" not in r.label)))
+
+    def pick() -> Ref:
+        with ThreadPoolExecutor(8) as pool:
+            at = dict(zip(best, pool.map(lambda r: _last_touched(repo, r, paper), best)))
+        return max(best, key=lambda r: (at[r], r.path is not None, "/" not in r.label))
+
+    return _LOGS.get((repo.top, repo.papers, repo.runs, paper, tuple((r.label, r.commit) for r in best)), pick)
 
 
 def _at_commit(repo: Repo, project: Project, commit: str, paper: str, use: Callable[[Project], Any]) -> Any:
@@ -1009,7 +1016,10 @@ def _computed_task(project: Project, repo: Repo | None, here: str, paper: str, k
     if home is None and paper not in project.papers():
         return {}
     v = _View(project, repo, paper, here, refs, blind, only=True)
-    facts = v.on(home, f"facts:{kind}", lambda p: _facts(p, paper, (kind,)))
+    try:
+        facts = v.on(home, f"facts:{kind}", lambda p: _facts(p, paper, (kind,)))
+    except Exception as exc:  # noqa: BLE001 - refused like any other change, with what's wrong
+        raise tk.TaskError(f"{paper}'s records can't be read ({type(exc).__name__}: {str(exc).splitlines()[0] if str(exc) else ''}); see `pawtrace lint {paper}`") from exc
     found = _computed(facts, _filled_elsewhere(v) if kind == "gaps" and facts["open_items"] and not blind else set())
     return {tid: t for tid, t in found.items() if t["auto"] == kind}
 

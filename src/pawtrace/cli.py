@@ -906,7 +906,7 @@ def cmd_task(args: argparse.Namespace) -> int:
     agent = getattr(args, "agent", None) or os.environ.get("PAWTRACE_AGENT") or None
     try:
         if args.action == "list":
-            rows = bd.all_tasks(proj, me, args.paper)
+            rows = bd.all_tasks(proj, me, args.paper or None)
             rows = [t for t in rows if (args.all or t["status"] == "open")
                     and (not args.owner or tk.same(t["owner"], args.owner)) and (not args.mine or t["who"] == "you")
                     and (not args.unassigned or t["who"] == "open")]

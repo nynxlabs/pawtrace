@@ -102,6 +102,12 @@ def test_addresses_match_however_they_are_written(mine):
     assert vs.shared_remote(mine, "https://github.com/lab/thing-two") is None
 
 
+def test_a_partial_clone_keeps_its_remotes(shared, tmp_path):
+    _git(shared, "config", "uploadpack.allowFilter", "true")
+    subprocess.run(["git", "clone", "-q", "--filter=blob:none", f"file://{shared}", str(tmp_path / "part")], check=True, capture_output=True)
+    assert vs.remotes(tmp_path / "part") == {"origin": f"file://{shared}"} and vs.compare(tmp_path / "part")["state"] == "current"
+
+
 def test_fetch_only_fetches(mine, shared, tmp_path, capsys):
     ahead_of_us(shared, tmp_path)
     before = (_git(mine, "rev-parse", "HEAD"), _git(mine, "for-each-ref", "refs/heads"), _git(mine, "status", "--porcelain"))
