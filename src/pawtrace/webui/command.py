@@ -16,6 +16,8 @@ as ``pawtrace/settings.yaml`` (offering :data:`SETTINGS_EXAMPLE` until it exists
     read_only: false                  # true: no file writes; write_checkout: true lets the API write in checkouts
     branches: false                   # true: with a tree: map in pawtrace.yaml, also show the other checkouts
     hide: ["__init__.py"]             # file/folder name globs the file tree and find skip (still open by path)
+    sidebar_button: auto              # the app's show/hide sidebar button: auto (shown), always or never
+    new_tab_button: auto              # the + in each tab bar: auto (only where there's no keyboard), always or never
     frame_ancestors: ["http://127.0.0.1:8795"]   # apps allowed to frame the digitize page
     projects:
       my-project:                     # the project's name: in pawtrace.yaml
@@ -46,6 +48,8 @@ SETTINGS_EXAMPLE = """\
 # write_checkout: false             # true: let the app write inside checkouts
 # branches: false                   # true: with a tree: map in pawtrace.yaml, also show the other checkouts
 # hide: ["__init__.py"]             # file/folder name globs the file tree skips
+# sidebar_button: auto              # the show/hide sidebar button: auto (shown), always or never
+# new_tab_button: auto              # the + in each tab bar: auto (only without a keyboard), always or never
 # projects:
 #   my-project:                     # the project's name: in pawtrace.yaml
 #     notes: [~/notes/my-project]

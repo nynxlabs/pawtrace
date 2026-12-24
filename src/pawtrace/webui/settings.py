@@ -3,11 +3,14 @@
 - ``GET /api/settings`` → ``{values, version, exists, writable, project, overrides, pending, comments}``
 - ``POST /api/settings`` ``{values, version}`` → the same, after a checked write
 
+``sidebar_button`` and ``new_tab_button`` (``auto``, ``always``, ``never``) are the app's two optional
+buttons: the page is served with them (:func:`buttons`), so they hold from the first paint.
+
 ``values`` holds the machine-wide keys plus this project's notes folders
 (``projects.<name>.notes``). Saving merges them into the file: keys the page doesn't know (and
 other projects) are kept, an empty value removes its key. The write is a compare-and-swap on
 ``version`` (the file's sha256, or ``"new"``), like the file API's. ``edit_cmd``, ``by`` and
-``hide`` (name globs the file tree skips) apply at once; the rest need ``pawtrace serve``
+``hide`` (name globs the file tree skips) and the two buttons apply at once; the rest need ``pawtrace serve``
 restarted, and ``pending`` names the ones whose saved value isn't the running one yet.
 """
 from __future__ import annotations
@@ -27,7 +30,9 @@ if TYPE_CHECKING:
 STR_KEYS = ("edit_cmd", "theme", "by")
 BOOL_KEYS = ("read_only", "write_checkout", "branches")
 LIST_KEYS = ("frame_ancestors", "hide")
-LIVE = ("edit_cmd", "by", "hide")  # applied without a restart
+CHOICE_KEYS = ("sidebar_button", "new_tab_button")
+CHOICES = ("auto", "always", "never")  # auto: the app's own default, not written down
+LIVE = ("edit_cmd", "by", "hide", *CHOICE_KEYS)  # applied without a restart
 HEADER = "# pawtrace's settings on this machine (ui.yaml), written by the Settings page. Edit freely.\n"
 
 
@@ -66,9 +71,21 @@ def _values(data: dict[str, Any], name: str) -> dict[str, Any]:
     for k in LIST_KEYS:
         v = data.get(k)
         out[k] = [str(x) for x in v] if isinstance(v, list) else []
+    for k in CHOICE_KEYS:
+        out[k] = data.get(k) if data.get(k) in CHOICES else "auto"
     notes = _project(data, name).get("notes")
     out["notes"] = [str(x) for x in notes] if isinstance(notes, list) else []
     return out
+
+
+def buttons(path: Path | None) -> dict[str, str]:
+    """The two buttons' modes as the user config has them now; a missing or broken file has none."""
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) if path else None
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    return {k: data[k] for k in CHOICE_KEYS if data.get(k) in CHOICES and data[k] != "auto"}
 
 
 def _running(state: "UiState") -> dict[str, Any]:
@@ -119,6 +136,11 @@ def _clean(values: Any) -> dict[str, Any]:
         if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
             raise BadRequest(f"{k} must be a list of text")
         out[k] = [x.strip() for x in v if x.strip()]
+    for k in CHOICE_KEYS:
+        if k in values:  # a page from before these existed doesn't send them: what's in the file stays
+            if values[k] not in CHOICES:
+                raise BadRequest(f"{k} must be one of {', '.join(CHOICES)}")
+            out[k] = values[k]
     bad = [o for o in out["frame_ancestors"] if not ORIGIN_RE.match(o)]
     if bad:
         raise BadRequest(f"frame ancestors are origins like http://127.0.0.1:8795, not {bad[0]!r}")
@@ -144,6 +166,11 @@ def save(state: "UiState", body: Any) -> dict[str, Any]:
         if values[k]:
             data[k] = True
         else:
+            data.pop(k, None)
+    for k in CHOICE_KEYS:
+        if values.get(k, "auto") != "auto":
+            data[k] = values[k]
+        elif k in values:
             data.pop(k, None)
     name = state.project_name
     projects = data.get("projects") if isinstance(data.get("projects"), dict) else {}

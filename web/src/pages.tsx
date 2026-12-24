@@ -5,7 +5,7 @@ import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from
 import { ApiError, isWorkspace, meta, ProjectCtx, setCheckout, useApi, useCheckout, useMeta, usePost, type Meta } from "./api";
 import { Overview } from "./overview";
 import { sessionTitle, useHolder } from "./handoff";
-import { newTabButtonMode, setNewTabButtonMode, setSidebarButtonMode, sidebarButtonMode } from "densk-core";
+import { applyButtons, dropOwnMode, ownMode, type ButtonKey, type ButtonMode } from "./buttons";
 
 export type OpenFile = (path: string, inNewTab?: boolean) => void;
 type FileRef = { space: string; path: string; tree: string | null } | null;
@@ -1123,6 +1123,8 @@ type SettingsValues = {
   branches: boolean;
   frame_ancestors: string[];
   hide: string[];
+  sidebar_button: ButtonMode;
+  new_tab_button: ButtonMode;
   notes: string[];
 };
 type SettingsView = {
@@ -1173,6 +1175,9 @@ function Settings({ onOpen }: { onOpen: OpenFile }) {
     setProblem(null);
     try {
       const out = await post<SettingsView>("/api/settings", { values: draft, version: view.version });
+      // choosing here is choosing for this browser too, whatever it had saved for itself
+      for (const k of ["sidebar_button", "new_tab_button"] as const) if (draft[k] !== view.values[k]) dropOwnMode(k);
+      applyButtons(out.values);
       setSaved(out);
       setDraft(out.values);
     } catch (e) {
@@ -1250,13 +1255,13 @@ function Settings({ onOpen }: { onOpen: OpenFile }) {
             </div>
             <label htmlFor="pt-set-newtab">New tab button</label>
             <div>
-              <ModeSelect id="pt-set-newtab" get={newTabButtonMode} set={setNewTabButtonMode} />
-              <div className="pt-muted pt-hint">The + at the right of each tab bar. Automatic: only on touch tablets and phones (Ctrl+K elsewhere). This device only; applies at once.</div>
+              <ModeSelect id="pt-set-newtab" name="new_tab_button" value={v.new_tab_button} onChange={(x) => set("new_tab_button", x)} />
+              <div className="pt-muted pt-hint">The + at the right of each tab bar. Automatic: only on touch tablets and phones (Ctrl+K elsewhere). Applies at once.</div>
             </div>
             <label htmlFor="pt-set-sidebarbtn">Sidebar button</label>
             <div>
-              <ModeSelect id="pt-set-sidebarbtn" get={sidebarButtonMode} set={setSidebarButtonMode} />
-              <div className="pt-muted pt-hint">The show / hide sidebar button at the right of the title row (Ctrl+B does the same). Automatic: shown. This device only; applies at once.</div>
+              <ModeSelect id="pt-set-sidebarbtn" name="sidebar_button" value={v.sidebar_button} onChange={(x) => set("sidebar_button", x)} />
+              <div className="pt-muted pt-hint">The show / hide sidebar button at the right of the title row (Ctrl+B does the same). Automatic: shown. Applies at once.</div>
             </div>
           </div>
 
@@ -1302,18 +1307,26 @@ function Settings({ onOpen }: { onOpen: OpenFile }) {
   );
 }
 
-type ButtonMode = "auto" | "always" | "never";
 
 /** A per-device button mode that densk-core keeps in localStorage (so it isn't in settings.yaml). */
-function ModeSelect({ id, get, set }: { id: string; get: () => ButtonMode; set: (mode: ButtonMode) => void }) {
-  const [mode, setMode] = useState<ButtonMode>(get);
-  const change = (next: ButtonMode) => (set(next), setMode(next));
+function ModeSelect({ id, name, value, onChange }: { id: string; name: ButtonKey; value: ButtonMode; onChange: (mode: ButtonMode) => void }) {
+  const [own, setOwn] = useState(() => ownMode(name));
   return (
-    <select id={id} className="pt-select" value={mode} onChange={(e) => change(e.target.value as ButtonMode)}>
-      <option value="auto">Automatic</option>
-      <option value="always">Always</option>
-      <option value="never">Never</option>
-    </select>
+    <>
+      <select id={id} className="pt-select" value={value} onChange={(e) => onChange(e.target.value as ButtonMode)}>
+        <option value="auto">Automatic</option>
+        <option value="always">Always</option>
+        <option value="never">Never</option>
+      </select>
+      {own && own !== value && (
+        <div className="pt-muted pt-hint">
+          This browser has its own older choice, {own}, which wins here.{" "}
+          <button type="button" className="pb-plain" onClick={() => (dropOwnMode(name), setOwn(null))}>
+            use this setting instead
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 

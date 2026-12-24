@@ -486,12 +486,21 @@ def test_root_is_the_front_end_and_data_needs_the_token(start):
     assert _req(srv, "GET", "/static/app.js")[0] == 404
 
 
+def ws_script_src(headers) -> str:
+    return next(d for d in headers["content-security-policy"].split(";") if d.strip().startswith("script-src"))
+
+
 def test_root_serves_the_committed_build_and_its_assets(start):
     import re
 
     srv = start()  # the default front end: the committed web/ build
     status, _, body = _req(srv, "GET", "/")
     assert status == 200 and b"placeholder.js" not in body
+    # the CSP allows no inline script: one in the page would silently never run
+    assert "'unsafe-inline'" not in ws_script_src(_req(srv, "GET", "/")[1])
+    scripts = re.findall(rb"<script\b([^>]*)>(.*?)</script>", body, re.S)
+    assert scripts and all(b"src=" in attrs and not inner.strip() for attrs, inner in scripts), scripts
+    assert body.index(b'src="/prepaint.js"') < body.index(b'type="module"') and b"nynxDevice" in _req(srv, "GET", "/prepaint.js")[2]
     script = re.search(rb'src="(/assets/[^"]+\.js)"', body)
     assert script, body[:400]
     status, headers, js = _req(srv, "GET", script.group(1).decode())
@@ -865,6 +874,34 @@ def test_settings_api(env, tmp_path):
             assert post({**out["values"], **bad}, out["version"])[0] == 400, bad
         cfg_file.write_text("by: [unclosed\n")
         assert _req(srv, "GET", "/api/settings", token=srv.token)[0] == 400
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_the_two_buttons_come_from_the_user_config(env, tmp_path):
+    cfg_file = tmp_path / "ui.yaml"
+    state = UiState(UiConfig(project=env.root, settings=cfg_file, state_dir=tmp_path / "st"))
+    srv = UiServer(state)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    html = lambda: _req(srv, "GET", "/")[2].decode().split(">", 2)[1]  # the <html …> tag
+    try:
+        assert "data-pt" not in html()
+        got = _json(_req(srv, "GET", "/api/settings", token=srv.token))
+        assert got["values"]["sidebar_button"] == got["values"]["new_tab_button"] == "auto"
+        post = lambda values, version: _req(srv, "POST", "/api/settings", token=srv.token, body={"values": values, "version": version})
+        out = _json(post({**got["values"], "sidebar_button": "never"}, "new"))
+        assert yaml.safe_load(cfg_file.read_text()) == {"sidebar_button": "never"} and out["pending"] == []
+        assert 'data-pt-sidebar-button="never"' in html()  # before the first paint, and no restart
+        # a page from before these settings doesn't send them: they stay
+        old = {k: v for k, v in out["values"].items() if k not in ("sidebar_button", "new_tab_button")}
+        out = _json(post({**old, "by": "Me"}, out["version"]))
+        assert yaml.safe_load(cfg_file.read_text()) == {"sidebar_button": "never", "by": "Me"}
+        assert post({**out["values"], "sidebar_button": "maybe"}, out["version"])[0] == 400
+        cfg_file.write_text('sidebar_button: "\\"><script>"\nnew_tab_button: always\n')  # only the three words ever reach the page
+        assert "script" not in html() and 'data-pt-new-tab-button="always"' in html()
+        cfg_file.write_text("sidebar_button: [unclosed\n")
+        assert _req(srv, "GET", "/")[0] == 200 and "data-pt" not in html()
     finally:
         srv.shutdown()
         srv.server_close()

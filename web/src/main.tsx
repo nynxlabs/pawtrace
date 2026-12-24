@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { configurePlatform, configureStorage, setButtons, setHost, startShell, startTheme, type DesktopBridge } from "densk-core";
 import { App, pawtraceHost } from "./App";
+import { applyButtons } from "./buttons";
 import "densk-core/styles.css";
 import "./pawtrace.css";
 
@@ -29,6 +30,8 @@ setButtons(true);
 configurePlatform({ desktop: window.pawtraceDesktop });
 startShell();
 startTheme();
+// The user config's choice for the two buttons, which pawtrace serve writes on <html>.
+applyButtons({ sidebar_button: document.documentElement.dataset.ptSidebarButton, new_tab_button: document.documentElement.dataset.ptNewTabButton });
 
 // data-pt-device is pawtrace's name for this device's class; densk-core keeps its own
 // data-nynx-device current (on resize too), so ours follows it.

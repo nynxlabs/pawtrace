@@ -20,6 +20,7 @@ import {
   createHttpHost,
   flushAllSaves,
   hasUnsavedEdits,
+  host,
   setTabTitles,
   Workbench,
   type Host,
@@ -31,6 +32,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { holdTabs, sessionTitles, subscribeSessionTitles, unsavedIn } from "./handoff";
 import { currentCheckoutId, get, isWorkspace, meta, projectBase } from "./api";
+import { applyButtons } from "./buttons";
 import { PawtracePage, pagePath, pageTitle } from "./pages";
 
 export const SCHEME = "pawtrace:";
@@ -139,6 +141,15 @@ function usePawtrace(context: WorkbenchContext) {
       context.open(first ?? `${SCHEME}overview`);
     }
   }, [context.tree, context.everyTab, context]);
+  // The two button settings follow the user config, whichever window or editor changed it.
+  useEffect(
+    () =>
+      host().subscribe((change) => {
+        if (!change.all && !change.paths.includes("pawtrace/settings.yaml")) return;
+        void get<{ values: Parameters<typeof applyButtons>[0] }>("/api/settings").then((s) => applyButtons(s.values), () => {});
+      }),
+    [],
+  );
   // What the desktop app asks of this window (desktop/windows.js), and nothing in a browser.
   useEffect(() => {
     if (!window.pawtraceDesktop) return;

@@ -896,7 +896,15 @@ class _Handler(GuardedHandler):
                 return
             target = base / "index.html"
         ctype = APP_TYPES.get(target.suffix.lower(), "application/octet-stream")
-        self.send_bytes(200, target.read_bytes(), ctype, {"Content-Security-Policy": APP_CSP})
+        body = target.read_bytes()
+        if target.name == "index.html":
+            from .settings import buttons
+
+            # the app's two button settings, on <html> so the page has them before it draws anything (prepaint.js)
+            sp = self.server.state.settings
+            attrs = "".join(f' data-pt-{k.replace("_", "-")}="{v}"' for k, v in buttons(sp.root / sp.label if sp else None).items())
+            body = body.replace(b"<html", b"<html" + attrs.encode(), 1)
+        self.send_bytes(200, body, ctype, {"Content-Security-Policy": APP_CSP})
 
     def _file(self, key: str) -> None:
         p = self.st.files.get(key.split("?", 1)[0])

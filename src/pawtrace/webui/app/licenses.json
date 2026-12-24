@@ -1,5 +1,5 @@
 {
- "densk_core": "cea5d65501d669f3d2b45d1bf9055c1bb283224b",
+ "densk_core": "9c41577460be11b776447b8aa5e82b3568a150b1",
  "packages": [
   {
    "name": "@babel/runtime",
@@ -1155,6 +1155,14 @@
    ]
   },
   {
+   "name": "mathjax-full",
+   "version": "3.2.2",
+   "license": "Apache-2.0",
+   "license_files": [
+    "LICENSE"
+   ]
+  },
+  {
    "name": "mdurl",
    "version": "2.1.0",
    "license": "MIT",
@@ -1168,6 +1176,14 @@
    "license": "MIT",
    "license_files": [
     "LICENSE"
+   ]
+  },
+  {
+   "name": "mhchemparser",
+   "version": "4.2.1",
+   "license": "Apache-2.0",
+   "license_files": [
+    "LICENSE.txt"
    ]
   },
   {
