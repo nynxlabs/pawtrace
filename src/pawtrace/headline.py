@@ -38,7 +38,7 @@ def _f(v: Any) -> float | None:
 
 def data_hash(rec: dict[str, Any]) -> str:
     """Hash of a record's data: what a frozen seed set pins."""
-    return hashlib.sha256(json.dumps(rec.get("data"), sort_keys=True, default=str).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps(rec["data"], sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
 def seed_set(records: list[dict[str, Any]]) -> dict[str, Any]:

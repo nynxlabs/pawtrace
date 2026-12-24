@@ -35,7 +35,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
+import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -130,6 +132,53 @@ _HEADERS: dict[Path, dict[Path, tuple[tuple[int, int, int], dict[str, Any]]]] = 
 _HEADERS_LOCK = threading.Lock()
 
 
+# A folder with this many records to read at once keeps its headers on disk too (HEADERS_DIR), so the next
+# process (a restarted server, a CLI call) doesn't parse gigabytes of data again to list verdicts.
+HEADERS_ON_DISK = 50
+
+
+def cache_dir() -> Path:
+    """Where rebuildable caches go: ``$PAWTRACE_CACHE_DIR``, else ``$XDG_CACHE_HOME/pawtrace``. Safe to delete."""
+    env = os.environ.get("PAWTRACE_CACHE_DIR")
+    return Path(env) if env else Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pawtrace"
+
+
+def _headers_file(folder: Path) -> Path:
+    return cache_dir() / "headers" / f"{hashlib.sha256(str(folder.resolve()).encode()).hexdigest()[:24]}.json"
+
+
+def _read_headers(folder: Path) -> dict[Path, tuple[tuple[int, int, int], dict[str, Any]]]:
+    try:
+        raw = json.loads(_headers_file(folder).read_text())
+        return {folder / name: (tuple(key), head) for name, (key, head) in raw.items()}
+    except (OSError, ValueError, TypeError, AttributeError):  # none yet, or not ours: read the records
+        return {}
+
+
+def _write_headers(folder: Path, seen: dict[Path, tuple[tuple[int, int, int], dict[str, Any]]]) -> None:
+    f = _headers_file(folder)
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd, tmp = tempfile.mkstemp(dir=f.parent, suffix=".tmp")  # mode 0600
+        with os.fdopen(fd, "w") as fh:
+            json.dump({p.name: v for p, v in seen.items()}, fh)
+        os.replace(tmp, f)
+    except OSError:  # a read-only home: the cache only saves time
+        pass
+
+
+class _Record(dict):
+    """A record whose ``data`` is read from its file the first time it's asked for (``rec["data"]``)."""
+
+    path: Path
+
+    def __missing__(self, key: str) -> Any:
+        if key != "data":
+            raise KeyError(key)
+        self["data"] = json.loads(self.path.read_text())["data"]
+        return self["data"]
+
+
 class RunStore:
     def __init__(self, root: Path):
         self.root = Path(root)
@@ -171,9 +220,13 @@ class RunStore:
         if not d.is_dir():
             return []
         with _HEADERS_LOCK:
-            old = _HEADERS.get(d, {})
+            old = _HEADERS.get(d)
+        files = list(d.glob("*.json"))
+        if old is None:
+            old = _read_headers(d) if len(files) >= HEADERS_ON_DISK else {}
+        fresh = 0
         seen: dict[Path, tuple[tuple[int, int, int], dict[str, Any]]] = {}
-        for p in d.glob("*.json"):
+        for p in files:
             try:
                 st = p.stat()
             except OSError:  # removed while we looked
@@ -182,10 +235,23 @@ class RunStore:
             hit = old.get(p)
             if hit is None or hit[0] != key:
                 hit = (key, {k: v for k, v in json.loads(p.read_text()).items() if k != "data"})
+                fresh += 1
             seen[p] = hit
         with _HEADERS_LOCK:
             _HEADERS[d] = seen
+        if fresh >= HEADERS_ON_DISK:
+            _write_headers(d, seen)
         return sorted((h for _, h in seen.values()), key=lambda r: (r.get("created_at") or "", r["id"]))
+
+    def lazy(self, panel_id: str) -> list[dict[str, Any]]:
+        """:meth:`list`, with each record's ``data`` read only when ``rec["data"]`` is asked for: for
+        picking a few records out of hundreds. Copies, so they're safe to change."""
+        out = []
+        for h in self.headers(panel_id):
+            r = _Record(h)
+            r.path = self.path(panel_id, h["id"])
+            out.append(r)
+        return out
 
     def latest(self, panel_id: str) -> dict[str, Any] | None:
         recs = self.list(panel_id)

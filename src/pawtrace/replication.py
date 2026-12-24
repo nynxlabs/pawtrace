@@ -553,7 +553,7 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
         mode = "first-seed" if seed is not None else panel.headline()
         want_seed = seed if seed is not None else panel.seeds()[0]
         row["config"] = default
-        all_recs = [r for r in meaningful(store.list(pid), wiring_names(project, pid))
+        all_recs = [r for r in meaningful(store.lazy(pid), wiring_names(project, pid))
                     if _stage_of_record(r) == stage or (legacy and not _stage_of_record(r))]
         heads = [r for r in all_recs if not is_sensitivity(r)]
         # unnamed imports (from before `import --config`) count as before, until the panel has a
