@@ -142,6 +142,10 @@ body { --danger: var(--strong); --success: var(--strong); --warning: var(--stron
 .pb-line .pb-text { flex: 1 1 300px; }
 .pb-acts { display: inline-flex; gap: 5px; }
 .pb-acts .pt-button { padding: 1px 8px; }
+.pb-owner { border: 0; padding: 0; background: none; cursor: pointer; display: inline-flex; }
+.pb-owner:hover .pb-tag { outline: 1px solid var(--strong); }
+.pb-card { flex-basis: 100%; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; padding: 8px 12px; border: 1px solid var(--pb-line); background: var(--bg); }
+.pb-card .pt-button { padding: 1px 8px; }
 .pb-add { display: flex; gap: 6px; margin: 6px 0; }
 .pb-add .pt-input { flex: 1; }
 .pb-plain { border: 0; padding: 0; background: none; color: var(--text); text-decoration: underline; cursor: pointer; }

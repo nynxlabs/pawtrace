@@ -279,6 +279,15 @@ from the records: they show up and go away by themselves. People take open tasks
 someone else. An agent takes one for the person it works for (`--by "Ada Smith" --agent helper`). Your name is `by` in the user config, or
 `$PAWTRACE_CLAIMANT`.
 
+A task owner's name opens their contact card: `people/<name>.yaml`, which each person writes for
+themselves, or not at all. Every field is optional. **Whoever can read the repo can read the cards, so in
+a public repo they're public.**
+
+```bash
+uv run pawtrace people set --github adasmith --discord ada_s --link "Site=https://example.org"
+uv run pawtrace people                                          # everyone's
+```
+
 Headings and grouping are the project's own, in `pawtrace.yaml`:
 
 ```yaml

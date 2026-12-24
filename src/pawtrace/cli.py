@@ -851,6 +851,28 @@ def cmd_overview(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_people(args: argparse.Namespace) -> int:
+    from . import people as pp
+    from .tasks import TaskError
+
+    proj = _project(args)
+    if args.action == "set":
+        try:
+            path, c = pp.write(proj, args.by or _me(proj), github=args.github, discord=args.discord, discord_id=args.discord_id, links=args.link)
+        except TaskError as exc:
+            raise CliError(str(exc)) from None
+        _emit(args, {"file": str(path), "card": c}, f"wrote {path}\nwhoever can read this repo can read it")
+        return 0
+    rows = pp.cards(proj)
+    lines = []
+    for c in rows:
+        reach = [c.get("github_url"), f"Discord {c['discord']}" if c.get("discord") else None, c.get("discord_url"), *(x["url"] for x in c.get("links") or [])]
+        lines += [f"  {c['name']}  " + "  ".join(x for x in reach if x)] if c["name"] else []
+        lines += [f"  ! {x}" for x in c["problems"]]
+    _emit(args, {"people": rows}, "\n".join(lines) or "no contact cards (`pawtrace people set` writes yours)")
+    return 0
+
+
 def _me(proj: Project) -> str:
     """Who is asking: $PAWTRACE_CLAIMANT, else ``by`` in the user config, else user@host."""
     from .claims import default_holder
@@ -1319,6 +1341,15 @@ def build_parser() -> argparse.ArgumentParser:
     a = act.add_parser("edit", parents=[common, by, one, more], help="change its words (an empty value clears one)")
     a.add_argument("--text")
     s.set_defaults(fn=cmd_task)
+
+    s = sub.add_parser("people", parents=[common], help="contact cards for task owners: list them, or write your own (readable by whoever can read the repo)")
+    s.add_argument("action", nargs="?", choices=["list", "set"], default="list")
+    s.add_argument("--by", help="set: your name as it stands on tasks (default $PAWTRACE_CLAIMANT, else `by` in the user config)")
+    s.add_argument("--github", help="set: your GitHub username")
+    s.add_argument("--discord", help="set: your Discord username, to copy")
+    s.add_argument("--discord-id", help="set: your numeric Discord user id; only this can link to your profile")
+    s.add_argument("--link", action="append", metavar="LABEL=https://…", help="set: anything else you want listed (repeatable; replaces the ones there)")
+    s.set_defaults(fn=cmd_people)
 
     for name, hlp in (("claim", "panel-claims module: claim a panel before working on it (renews your own claim)"),
                       ("release", "panel-claims module: release a panel claim"),

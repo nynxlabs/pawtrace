@@ -63,6 +63,7 @@ from typing import Any, Callable
 import yaml
 
 from . import claims as cl
+from . import people as pp
 from . import provenance as pv
 from . import replication as rp
 from . import tasks as tk
@@ -710,6 +711,8 @@ def stamp(project: Project) -> str:
             pass
 
     add(project.config_path)
+    for f in pp.people_dir(project).glob("*.yaml"):
+        add(f)
     out += [(p, _disk_key(project, p)) for p in _paper_folders(project)]
     common, worktrees = _git_places(project)
     folders = {project.papers_dir}
@@ -815,6 +818,8 @@ def _collect(project: Project) -> dict[str, Any]:
     joined = {x: pid for pid, p in cfg["papers"].items() for x in p["with"]}
     order = [p for p in cfg["papers"] if p in everything] + [p for p in everything if p not in cfg["papers"] and p not in joined]
     problems = [*cfg["problems"], *(f"overview.papers.{p}: no such paper on any branch" for p in cfg["papers"] if p not in everything)]
+    people = pp.cards(project)
+    problems += [x for c in people for x in c["problems"]]
     papers: dict[str, dict[str, Any]] = {}
     for pid in order:
         conf = cfg["papers"].get(pid) or {"name": pid, "cite": None, "role": None, "runs_on": [], "confirmed": True, "with": [], "marks": {}}
@@ -844,7 +849,8 @@ def _collect(project: Project) -> dict[str, Any]:
     groups, folded = _groups(cfg, papers)
     return {"project": project.name, "title": project.title, "by": cfg["by"], "stages": list(rp.STAGE_ORDER), "here": here,
             "papers": papers, "groups": groups, "folded": folded, "problems": problems,
-            "remote": behind(repo, project.root) if repo else None}
+            "remote": behind(repo, project.root) if repo else None,
+            "people": [{k: v for k, v in c.items() if k != "problems"} for c in people if c["name"]]}
 
 
 def paper_tasks(project: Project, paper: str) -> Callable[[], dict[str, dict[str, Any]]]:

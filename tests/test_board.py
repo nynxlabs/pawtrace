@@ -318,6 +318,37 @@ def test_what_a_row_shows_first():
     assert [x["id"] for x in tk.rank(order)] == ["e", "d", "c", "b", "a", "f"]
 
 
+# -- contact cards ---------------------------------------------------------------------------------------
+
+
+def test_a_person_writes_their_own_card(root, capsys, monkeypatch):
+    code, out = jcall(capsys, root, "people", "set", "--github", "@ada-example", "--discord", "ada_e", "--link", "Site=https://example.org")
+    assert code == 0 and out["card"]["github_url"] == "https://github.com/ada-example" and out["card"]["discord_url"] is None
+    code, out = jcall(capsys, root, "people", "set", "--discord-id", "123456789012345678", "--discord", "")
+    assert out["card"]["github"] == "ada-example" and out["card"]["discord"] is None
+    assert out["card"]["discord_url"] == "https://discord.com/users/123456789012345678"
+    assert [c["name"] for c in board(root)["people"]] == ["Ada Example"]
+    monkeypatch.setenv("PAWTRACE_CLAIMANT", "Ada-Example")  # another person whose file would have the same name
+    assert jcall(capsys, root, "people", "set", "--github", "x")[0] == 2
+
+
+def test_cards_only_carry_what_is_safe(root):
+    d = root / "people"
+    d.mkdir()
+    (d / "x.yaml").write_text("""
+name: <b>Bo</b>
+github: ../evil
+discord_id: "12; x"
+email: bo@example.org
+links: [{label: a, url: "javascript:alert(1)"}, {label: b, url: "http://example.org"}, {label: ok, url: "https://example.org"}, 3]
+""")
+    (d / "broken.yaml").write_text("name: [")
+    b = board(root)
+    (c,) = b["people"]
+    assert c["github"] is c["github_url"] is c["discord_url"] is None and c["links"] == [{"label": "ok", "url": "https://example.org"}]
+    assert "email" not in c and "bo@example.org" not in json.dumps(b) and len(b["problems"]) == 6
+
+
 # -- grouping -----------------------------------------------------------------------------------------
 
 

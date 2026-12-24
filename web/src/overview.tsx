@@ -61,6 +61,7 @@ type BoardPaper = {
   claims: { panel: string; by: string; task: string }[];
   problems: string[];
 };
+type Person = { name: string; github: string | null; github_url: string | null; discord: string | null; discord_url: string | null; links: { label: string; url: string }[] };
 type Board = {
   title: string;
   by: string | null;
@@ -68,6 +69,7 @@ type Board = {
   me: string | null;
   can_write: boolean;
   papers: Record<string, BoardPaper>;
+  people: Person[];
   groups: { id: string; name: string; paper: string | null; papers: string[] }[];
   folded: { role: string; papers: string[] }[];
   remote: { upstream: string; ahead: number; behind: number; fetched_at: string | null } | null;
@@ -126,6 +128,8 @@ function CellBox({ stage, c }: { stage: string; c: Cell }) {
     </span>
   );
 }
+
+const sameName = (a: string, b: string) => a.trim().split(/\s+/).join(" ").toLowerCase() === b.trim().split(/\s+/).join(" ").toLowerCase();
 
 const Tag = ({ t }: { t: Pick<Task, "who" | "owner"> }) => (
   <span className={`pb-tag pb-${t.who}`}>{t.who === "you" ? "you" : t.who === "open" ? "open" : t.who === "job" ? "running" : t.who === "authors" ? "authors" : t.owner}</span>
@@ -276,7 +280,7 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
       <Tried b={b} rows={rows.filter((p) => !folded.has(p.id))} />
       {b.problems.map((x) => (
         <p key={x} className="pt-muted">
-          pawtrace.yaml: {x}
+          {x}
         </p>
       ))}
       <div className="pb-legend">
@@ -363,13 +367,20 @@ function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen
     }
   };
   const can = b.can_write && !!b.me;
+  const [card, setCard] = useState<string | null>(null); // the task whose owner's card is open
   const done = p.tasks.filter((t) => t.status === "done");
   const text = (id: string) => p.tasks.find((t) => t.id === id)?.text ?? id;
   return (
     <div className="pb-details">
       {open(p).map((t) => (
         <div key={`${t.paper}/${t.id}`} className="pb-line">
-          <Tag t={t} />
+          {t.owner ? (
+            <button className="pb-owner" aria-expanded={card === t.id} data-tip={`Reach ${t.owner}`} onClick={() => setCard(card === t.id ? null : t.id)}>
+              <Tag t={t} />
+            </button>
+          ) : (
+            <Tag t={t} />
+          )}
           <div className="pb-text">
             {t.text}
             {t.detail && <span className="pb-dim"> · {t.detail}</span>}
@@ -411,6 +422,7 @@ function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen
               ))}
             </span>
           )}
+          {card === t.id && t.owner && <Card b={b} p={p} t={t} />}
         </div>
       ))}
       <Problem error={error} />
@@ -451,6 +463,47 @@ function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen
         {p.branch ? <div>only on branch {p.branch}</div> : [p.id, ...p.with].map((id) => <div key={id}><PageLink to={`paper/${id}`} onOpen={onOpen}>open {id}’s page</PageLink></div>)}
       </div>
     </div>
+  );
+}
+
+/** How to reach a task's owner: what they chose to list, and a message to paste. */
+function Card({ b, p, t }: { b: Board; p: BoardPaper; t: Task }) {
+  const c = b.people.find((x) => sameName(x.name, t.owner!));
+  const about = [p.name, p.cite].filter(Boolean).join(" · ");
+  const message = `Hi ${t.owner}, about “${t.text}” (${about}, ${b.title}):${t.link ? ` ${t.link}` : ""}`;
+  const link = (url: string, text: string) => (
+    <a className="pt-link" href={url} target="_blank" rel="noreferrer">
+      {text}
+    </a>
+  );
+  return (
+    <div className="pb-card">
+      <b>{t.owner}</b>
+      {c?.github && c.github_url && <span>GitHub {link(c.github_url, c.github)}</span>}
+      {(c?.discord || c?.discord_url) && (
+        <span>
+          Discord {c.discord_url ? link(c.discord_url, c.discord ?? "profile") : c.discord} {c.discord && <Copy text={c.discord} label="copy name" />}
+        </span>
+      )}
+      {c?.links.map((l) => <span key={l.url}>{link(l.url, l.label)}</span>)}
+      {!c && <span className="pb-dim">no contact card</span>}
+      <Copy text={message} label="copy a message" />
+    </div>
+  );
+}
+
+function Copy({ text, label }: { text: string; label: string }) {
+  const [said, setSaid] = useState("");
+  return (
+    <button
+      className="pt-button"
+      data-tip={text}
+      onClick={() => {
+        void navigator.clipboard.writeText(text).then(() => setSaid("copied"), () => setSaid("couldn’t copy")).then(() => setTimeout(() => setSaid(""), 1500));
+      }}
+    >
+      {said || label}
+    </button>
   );
 }
 
