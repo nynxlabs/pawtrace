@@ -295,6 +295,61 @@ place such contributors can all write to is the host's issue tracker, so a task 
   file and the issue disagree (the issue wins on who and whether, the file on what), and tasks without
   an issue staying as they are. Computed tasks get an issue only when someone wants outside help on them.
 
+## Running now (dec 23 2026)
+
+People want to see what's being simulated or trained, theirs and each other's. pawtrace shows it (and may
+later share it); a job runner is only one place it learns it from.
+
+| question | default | why |
+| --- | --- | --- |
+| where it learns about runs | `pawtrace run` records itself; `pawtrace job -- <command>` does it for anything else; a job runner's JSON when this machine's user config names one | the first needs no setup and no runner. Another runner needs only a small command that prints the JSON (`jobs.py`) |
+| what a record is | a small file in the machine's state folder, kept 48 h after the end. Not in git, not a run record, in no hash, id or verdict; no command line | showing a run must not change it |
+| when recording fails | one line on stderr, and the run goes on | the run matters, the note about it doesn't |
+| a crash | a run is alive while its process is, known by pid, start time and boot. Gone without a word reads "stopped, unknown result" | nothing has to clean up, and nothing runs forever on paper |
+| who may set the runner's command | the user config, never a project's file | opening someone's project must not run their command |
+| whose jobs show | labelled with the project's name; started in its folder with no project label; or holding a recorded run of it. The rest is a number, and a reason that names another job loses the name | other work on the machine is nobody's business here |
+| one run seen twice | a run keeps the id of the runner's job it's in (`jobs_id:` names the variable) and of the `pawtrace job` around it. The outer one gives the state and times, the inner ones the paper, person and count | a sweep of 1000 runs is one line |
+| a slow or missing runner | the last answer stands with its time and what went wrong; asked in the background with a time limit, and only while someone looks at the page | the page never waits, and never guesses |
+| a job that ended | its task says "finished, check the results" or "failed" and stays open | a finished process isn't a finished piece of work |
+| the "running" total | the runner's word when one is set, else recorded runs plus tasks marked `waits_on: job` | hand-kept marks go stale |
+
+### Other people's machines (chosen, not built)
+
+Each person's pawtrace posts a small status to the project's shared data repo, if they turn it on. The page
+already takes several sources, each with its host and the time of its last answer, so theirs will be more of
+the same. pawtrace merges its own records with the runner's and posts the result; the runner never talks to
+the repo's host.
+
+- **Where:** one ref per person and machine, `refs/pawtrace/status/<person>/<machine>`. It's outside
+  `refs/heads`, so no branch list, clone, pull or merge sees it. Each post is a single commit without a parent, holding
+  one file, and replaces the last with a forced push of that ref alone, on condition that it's still the one
+  this machine posted (`--force-with-lease`). No history builds up, and main and everyone's checkout stay as they are.
+- **What:** the same JSON as the local source, with only this project's jobs. Folders, the count of other jobs and
+  reasons that name one are left out, as on the page. Names and labels are what people typed, and the setting says so.
+- **On and off:** off by default. One setting in the user config, per project (`share_jobs: true`), since a project's
+  file must not turn it on. One command, `pawtrace jobs --stop-sharing`, turns it off and deletes the ref. The host may
+  keep an unreachable commit for a while, so "removed" means nobody finds it any more, not that it never was.
+- **When it posts:** when something changed (started, ended, paused, failed), at most once a minute, with progress
+  rounded to a tenth of the way; and every 15 minutes while anything runs, so a silent machine can be told from a quiet
+  one. When the last run ends it posts once more and stops. The page calls a status old after 45 minutes, three
+  missed posts, and shows it greyed with its time, never as running. After two days it's not shown.
+- **Who posts:** `pawtrace serve`, or `pawtrace job` and `pawtrace run` themselves while they go. A failed push is
+  tried again at the next post and never delays a run.
+- **Reading:** a background fetch of `refs/pawtrace/status/*` and nothing else, every two minutes while the page is
+  looked at. **This is an exception:** pawtrace fetches nothing in the background today, and code and data still
+  won't be. It's its own setting (`watch_jobs: true`), off by default, apart from sharing one's own.
+- **What it gives away:** when someone works and for how long, what they run and what fails, to everyone who can read
+  the repo. In a public repo that's everyone, so sharing refuses there, and also when it can't tell. A person can
+  allow it for one repo in the user config (`share_jobs: public`), after a warning that says this.
+- **Forks:** a status is a push to the shared repo, so someone without write access can't post one. They can
+  read. The issue sketch above has the same limit and the same way out.
+- **Trust:** a status says what its writer says. Anyone who can push can write under any name; the host's log knows
+  who did. It's read like any outside file: size limits, checked values, https links only, no markup.
+
+**Later, instead:** one shared server that everyone's page connects to would show runs live, without commits or
+polling, and could check who's who. It needs the accounts and hosting described under Several people, so the refs
+come first; the JSON would be the same.
+
 ## Not built yet
 
 13 of the 18 optional modules (extract, seed-stats, preregistration, panel-claims and

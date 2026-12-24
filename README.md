@@ -279,6 +279,23 @@ from the records: they show up and go away by themselves. People take open tasks
 someone else. An agent takes one for the person it works for (`--by "Ada Smith" --agent helper`). Your name is `by` in the user config, or
 `$PAWTRACE_CLAIMANT`.
 
+"Running now" on the overview, and `pawtrace jobs`, show what's going for the project on this machine.
+`pawtrace run` shows by itself; put `pawtrace job` in front of anything else. It passes the command's input,
+output, signals and exit code through, and its record is a small local file that changes no result.
+
+```bash
+uv run pawtrace job --paper base2016 --task ask-for --name "parameter sweep" -- ./sweep.sh 1000
+```
+
+The command can write its progress, like `412/1000`, to the file named in `$PAWTRACE_PROGRESS`. With a job
+runner, name what prints its jobs as JSON (the format is in `src/pawtrace/jobs.py`) in this machine's
+`ui.yaml`; a project's own config can't set it:
+
+```yaml
+jobs: [myrunner, status, --json]   # or a file's path
+jobs_id: MYRUNNER_JOB              # the variable its jobs find their own id in, so a run isn't shown twice
+```
+
 A task owner's name opens their contact card: `people/<name>.yaml`, which each person writes for
 themselves, or not at all. Every field is optional. **Whoever can read the repo can read the cards, so in
 a public repo they're public.**
