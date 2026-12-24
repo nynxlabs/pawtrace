@@ -310,6 +310,16 @@ def test_a_task_older_than_the_records_is_flagged(root, capsys, monkeypatch):
     assert tasks(root, id=t["id"])[0]["maybe_old"]["subject"] == "new item"
 
 
+def test_a_task_waiting_on_an_open_one_is_not_up_for_grabs(root, capsys):
+    one = add(capsys, root, "first this")
+    two = add(capsys, root, "then this", "--waits-on", one["id"])
+    who = lambda: {t["id"]: t["who"] for t in tasks(root)}
+    assert who() == {one["id"]: "open", two["id"]: "later"}
+    assert len(jcall(capsys, root, "task", "list", "--unassigned")[1]["tasks"]) == 2  # still nobody's
+    jcall(capsys, root, "task", "done", one["id"])
+    assert who()[two["id"]] == "open"
+
+
 def test_what_a_row_shows_first():
     def t(i, **k):
         return {"id": i, "status": "open", "owner": None, "at": i, **k}

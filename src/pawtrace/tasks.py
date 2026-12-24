@@ -68,7 +68,7 @@ TASKS_DIR = "tasks"
 AUTHORS, JOB = "authors", "job"   # what a task may wait on that isn't a person here
 QUIET_DAYS = 14                   # a taken task untouched this long may be released by anyone
 AUTO = "auto-"
-AUTO_KINDS = ("plots", "compare", "candidates", "gaps", "recheck")
+AUTO_KINDS = ("plots", "compare", "gaps", "candidates", "recheck")
 FIELDS = ("text", "detail", "owner", "blocks", "waits_on", "link", "status")
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,79}$")
 KEEP_HISTORY = 20
@@ -88,6 +88,17 @@ def party(task: dict[str, Any], me: str | None) -> str:
     if task.get("owner"):
         return "you" if same(task["owner"], me) else "other"
     return next((w for w in (AUTHORS, JOB) if same(task.get("waits_on"), w)), "open")
+
+
+def for_viewer(tasks: list[dict[str, Any]], me: str | None) -> list[dict[str, Any]]:
+    """Tasks with ``who`` (:func:`party`) and ``quiet``. One nobody has that waits on another open task of
+    its paper is ``later``, not ``open``: there's nothing to take up yet."""
+    waiting = {(t["paper"], t["id"]) for t in tasks if t["status"] == "open"}
+    out = []
+    for t in tasks:
+        who = party(t, me)
+        out.append({**t, "who": "later" if who == "open" and (t["paper"], t.get("waits_on")) in waiting else who, "quiet": quiet(t)})
+    return out
 
 
 def person(raw: Any) -> str:

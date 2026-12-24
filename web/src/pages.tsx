@@ -35,7 +35,7 @@ export function splitPage(path: string): { slug: string; route: string; query: s
 /** A page of one project (`slug` ""= the server's first project). */
 export const pagePath = (slug: string, page: string) => SCHEME + (slug ? `@${encodeURIComponent(slug)}/` : "") + page;
 /** Paths to pages of this page's project. */
-function usePagePath() {
+export function usePagePath() {
   const slug = useContext(ProjectCtx);
   return (page: string) => pagePath(slug, page);
 }

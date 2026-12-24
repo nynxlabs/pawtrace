@@ -6,7 +6,7 @@
 import { Fragment, useContext, useEffect, useState, type ReactNode } from "react";
 import { ProjectCtx, useApi, usePost } from "./api";
 import { lastPart } from "./names";
-import { CheckoutPicker, PageLink, Problem, useProject, type OpenFile } from "./pages";
+import { CheckoutPicker, PageLink, Problem, usePagePath, useProject, type OpenFile } from "./pages";
 
 type Score = { passed: number; required: number; run: number; panels: number };
 type Cell = {
@@ -21,7 +21,7 @@ type Cell = {
   shared?: boolean | null;
   others?: { label: string; score: Score | null; at: string | null }[];
 } | null;
-type Who = "you" | "other" | "open" | "job" | "authors";
+type Who = "you" | "other" | "open" | "later" | "job" | "authors";
 type Task = {
   id: string;
   paper: string;
@@ -120,6 +120,9 @@ const writer = (t: Task) => (t.agent ? `${t.agent} for ${t.by}` : t.by);
 /** The agent that took it for its owner, if one did. */
 const takenBy = (t: Task) => (t.owner ? t.history?.filter((h) => "owner" in h.was).at(-1)?.agent : undefined);
 
+const AUTO = ["plots", "compare", "gaps", "candidates", "recheck"];
+const GRABS = 4; // lines before "+N more"
+
 /** Redraws once a minute, so ages stay right on a page nobody touches. */
 function useMinute() {
   const [, tick] = useState(0);
@@ -154,7 +157,7 @@ function CellBox({ stage, c }: { stage: string; c: Cell }) {
 const sameName = (a: string, b: string) => a.trim().split(/\s+/).join(" ").toLowerCase() === b.trim().split(/\s+/).join(" ").toLowerCase();
 
 const Tag = ({ t }: { t: Pick<Task, "who" | "owner"> }) => (
-  <span className={`pb-tag pb-${t.who}`}>{t.who === "you" ? "you" : t.who === "open" ? "open" : t.who === "job" ? "running" : t.who === "authors" ? "authors" : t.owner}</span>
+  <span className={`pb-tag pb-${t.who}`}>{t.who === "you" ? "you" : t.who === "open" ? "open" : t.who === "job" ? "running" : t.who === "authors" ? "authors" : t.who === "later" ? "later" : t.owner}</span>
 );
 
 export function Overview({ onOpen }: { onOpen: OpenFile }) {
@@ -166,6 +169,12 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
   const [filter, setFilter] = useState<Who | null>(null);
   const [shown, setShown] = useState<string | null>(null); // the row opened, as `<section>/<paper>`
   useMinute();
+  const page = usePagePath();
+  const [jump, setJump] = useState(0); // a click elsewhere on the page that opened a row: bring it into view
+  useEffect(() => {
+    if (!jump) return;
+    document.querySelector(".pb-shown")?.scrollIntoView({ block: "nearest" });
+  }, [jump]);
   const b = res.data;
   if (!b) return res.error ? <Problem error={res.error} /> : <p className="pt-muted">Reading the project…</p>;
 
@@ -183,6 +192,14 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
     const id = `${section}/${p.id}`;
     return <Row key={id} b={b} p={p} pick={pick} kid={kid} shown={shown === id} toggle={() => setShown(shown === id ? null : id)} onOpen={onOpen} co={co} reload={res.reload} />;
   };
+  /** Opens a paper's row, wherever the page shows it now, and brings it into view. */
+  const reveal = (id: string, section: string) => {
+    if (!rows.some((p) => p.id === id)) return onOpen(page(`paper/${id}`), true); // listed on one line: it has no row
+    if (!byWho && only && !open(b.papers[id]!).some((t) => t.who === only)) setFilter(null);
+    if (byWho && only && only !== section) setFilter(null);
+    setShown(`${byWho ? section : ""}/${id}`);
+    setJump((n) => n + 1);
+  };
   const wanted = (t: Task) => !only || t.who === only;
 
   let body: ReactNode;
@@ -192,6 +209,7 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
       { id: "you", title: "yours", who: "you", pick: (t) => t.who === "you" },
       ...people.map((n) => ({ id: `@${n}`, title: n, who: "other" as Who, pick: (t: Task) => t.who === "other" && t.owner === n })),
       { id: "open", title: "up for grabs", who: "open", pick: (t) => t.who === "open" },
+      { id: "later", title: "waiting on another task", who: "later", pick: (t) => t.who === "later" },
       { id: "job", title: "running", who: "job", pick: (t) => t.who === "job" },
       { id: "authors", title: "waiting on authors", who: "authors", pick: (t) => t.who === "authors" },
     ];
@@ -260,6 +278,8 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
           ))}
         </div>
       )}
+      <Grabs b={b} tasks={every.filter((t) => t.who === "open")} reveal={(id) => reveal(id, "open")} co={co} reload={res.reload} />
+      <h2 className="pb-part">where things stand</h2>
       <div className="pb-cols">
         <span>
           group by
@@ -315,6 +335,48 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
         </span>
       </div>
     </div>
+  );
+}
+
+/** Open tasks nobody has, across papers, each with its take button: what holds something up first, then
+ *  what people wrote, then what the records say. A few lines, the rest on request. */
+function Grabs({ b, tasks, reveal, co, reload }: { b: Board; tasks: Task[]; reveal: (paper: string) => void; co: string; reload: () => void }) {
+  const [all, setAll] = useState(false);
+  const { act, busy, error } = useTaskAction(co, reload);
+  if (!tasks.length) return null;
+  const rank = (t: Task) => (t.blocks ? 0 : t.auto ? 2 + AUTO.indexOf(t.auto) : 1);
+  const list = [...tasks].sort((x, y) => rank(x) - rank(y));
+  const few = list.length > GRABS + 1 && !all ? list.slice(0, GRABS) : list;
+  const rowOf = (paper: string) => Object.values(b.papers).find((p) => p.id === paper || p.with.includes(paper))!;
+  return (
+    <section>
+      <h2 className="pb-part">up for grabs</h2>
+      {few.map((t) => {
+        const p = rowOf(t.paper);
+        return (
+          <div key={`${t.paper}/${t.id}`} className="pb-short">
+            <button className="pb-open-row" onClick={() => reveal(p.id)}>
+              <b>{p.name}</b>
+              <span>
+                {t.text}
+                {t.blocks && <span className="pb-dim"> · blocks {p.tasks.find((x) => x.id === t.blocks)?.text ?? t.blocks}</span>}
+              </span>
+            </button>
+            {b.can_write && b.me && (
+              <button className="pt-button" disabled={busy} aria-label={`take: ${p.name}, ${t.text}`} onClick={() => act({ action: "take", paper: t.paper, id: t.id, rev: t.rev })}>
+                take
+              </button>
+            )}
+          </div>
+        );
+      })}
+      {list.length > GRABS + 1 && (
+        <button className="pb-plain pb-rest" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? "show fewer" : `+${list.length - GRABS} more`}
+        </button>
+      )}
+      <Problem error={error} />
+    </section>
   );
 }
 
@@ -445,24 +507,15 @@ function Row({ b, p, pick, kid, shown, toggle, ...rest }: { b: Board; p: BoardPa
   );
 }
 
-/** What the viewer may do to an open task: take an open one, put back or finish their own, finish one that
- *  waits on a job or the authors, release one its owner left untouched for long (tasks.py says no otherwise). */
-function actions(t: Task): string[] {
-  const finish = t.auto ? [] : ["done"];
-  if (t.who === "you") return ["release", ...finish];
-  if (t.who === "open") return ["take", ...finish];
-  if (t.who === "other") return t.quiet ? ["release"] : [];
-  return finish;
-}
-
-function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen: OpenFile; co: string; reload: () => void }) {
+/** Changes a task on the server, then reads the overview again; `error` says why one was refused. */
+function useTaskAction(co: string, reload: () => void) {
   const post = usePost();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const act = async (body: Record<string, unknown>) => {
+  const act = async (body: { action: string; paper: string } & Record<string, unknown>) => {
     setBusy(true);
     try {
-      await post("/api/task", { co, paper: p.id, ...body });
+      await post("/api/task", { co, ...body });
       setError(null);
       return true;
     } catch (e) {
@@ -473,6 +526,21 @@ function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen
       reload();
     }
   };
+  return { act, busy, error };
+}
+
+/** What the viewer may do to an open task: take an open one, put back or finish their own, finish one that
+ *  waits on a job or the authors, release one its owner left untouched for long (tasks.py says no otherwise). */
+function actions(t: Task): string[] {
+  const finish = t.auto ? [] : ["done"];
+  if (t.who === "you") return ["release", ...finish];
+  if (t.who === "open" || t.who === "later") return ["take", ...finish];
+  if (t.who === "other") return t.quiet ? ["release"] : [];
+  return finish;
+}
+
+function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen: OpenFile; co: string; reload: () => void }) {
+  const { act, busy, error } = useTaskAction(co, reload);
   const can = b.can_write && !!b.me;
   const [card, setCard] = useState<string | null>(null); // the task whose owner's card is open
   const done = p.tasks.filter((t) => t.status === "done");
@@ -536,7 +604,7 @@ function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen
       ))}
       <Problem error={error} />
       {can ? (
-        <AddTask busy={busy} add={(t) => act({ action: "add", text: t })} />
+        <AddTask busy={busy} add={(t) => act({ action: "add", paper: p.id, text: t })} />
       ) : (
         b.can_write && <p className="pt-muted pt-small">Set your name in Settings to take, finish or add tasks.</p>
       )}

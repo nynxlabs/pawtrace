@@ -909,7 +909,7 @@ def cmd_task(args: argparse.Namespace) -> int:
             rows = bd.all_tasks(proj, me, args.paper or None)
             rows = [t for t in rows if (args.all or t["status"] == "open")
                     and (not args.owner or tk.same(t["owner"], args.owner)) and (not args.mine or t["who"] == "you")
-                    and (not args.unassigned or t["who"] == "open")]
+                    and (not args.unassigned or t["who"] in ("open", "later"))]
             _emit(args, {"me": me, "tasks": rows}, "\n".join(bd.task_line(t) for t in rows) or "no tasks")
             return 0
         if args.action == "add":

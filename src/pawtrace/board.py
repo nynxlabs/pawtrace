@@ -873,7 +873,7 @@ def collect(project: Project, me: str | None = None) -> dict[str, Any]:
     """Everything the overview shows, for ``me`` (whose tasks are "you")."""
     key = stamp(project)
     out = _BOARDS.get((project.root, key), lambda: _collect(project))
-    papers = {pid: {**p, "tasks": [{**t, "who": tk.party(t, me), "quiet": tk.quiet(t)} for t in p["tasks"]]} for pid, p in out["papers"].items()}
+    papers = {pid: {**p, "tasks": tk.for_viewer(p["tasks"], me)} for pid, p in out["papers"].items()}
     # who has a panel claimed runs out by the clock, not by a file change
     live: dict[str, list[dict[str, Any]]] = {}
     for c in cl.list_claims(project) if project.modules().get("panel-claims") else ():
@@ -1008,7 +1008,7 @@ def all_tasks(project: Project, me: str | None = None, paper: str | None = None)
                 facts = NO_FACTS
             rows += rd.tasks(v, facts)
         out += tk.rank(rows)
-    return [{**t, "who": tk.party(t, me), "quiet": tk.quiet(t)} for t in out]
+    return tk.for_viewer(out, me)
 
 
 def _computed_task(project: Project, repo: Repo | None, here: str, paper: str, kind: str) -> dict[str, dict[str, Any]]:
