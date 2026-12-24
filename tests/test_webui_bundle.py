@@ -79,3 +79,10 @@ def test_build_matches_the_pinned_densk_core():
     if not out:
         pytest.skip("no densk-core gitlink")
     assert json.loads((APP / "licenses.json").read_text())["densk_core"] == out[1]
+
+
+def test_digitize_page_carries_the_scrollbars():
+    """web/digitize-scrollbars.ts writes densk-core's scrollbars into the self-contained page."""
+    page = (Path(ws.__file__).parents[1] / "digitize/static/digitize.html").read_text()
+    code = re.search(r'<script id="ovsb">(.*?)</script>', page, re.S)
+    assert code and "__nynxOvsb" in code[1] and "/*" not in code[1]

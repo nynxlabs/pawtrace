@@ -18,6 +18,9 @@ uv run pawtrace digitize --panel smith2024/fig3 --figure "Fig. 3B"   # guided ch
   per point; list them once and clicks take them in order). Error bars per point. Drag to
   move, Delete to remove, Ctrl+Z / Ctrl+Shift+Z, Ctrl+S to save. Pinch or Ctrl+wheel
   zooms, two-finger scroll or drag pans, a loupe shows the pixels under the cursor.
+- **layout:** the menu sits beside the figure, on the window's side of the screen, or in a
+  short bar under it. Auto picks whichever shows the figure larger; Auto / Side / Bar at the
+  bottom right sets it by hand. Switching never touches your points or typed values.
 - **colour snap (off by default):** moves a click to the nearest pixel of a picked colour.
   It's plain pixel matching, and the saved file records when it was used. For papers whose
   `rights.rules.ai_tools` is `never`, the command prints a note.
