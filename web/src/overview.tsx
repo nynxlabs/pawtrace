@@ -32,6 +32,7 @@ type Task = {
   shared?: boolean;
   link?: string | null;
   agent?: string | null;
+  history?: { by: string; agent?: string; was: Record<string, unknown> }[];
   blocks?: string | null;
   waits_on?: string | null;
   status: "open" | "done";
@@ -115,6 +116,9 @@ const open = (p: BoardPaper) => p.tasks.filter((t) => t.status === "open");
 
 /** Who wrote it: the person, and the agent that did it for them. */
 const writer = (t: Task) => (t.agent ? `${t.agent} for ${t.by}` : t.by);
+
+/** The agent that took it for its owner, if one did. */
+const takenBy = (t: Task) => (t.owner ? t.history?.filter((h) => "owner" in h.was).at(-1)?.agent : undefined);
 
 /** Redraws once a minute, so ages stay right on a page nobody touches. */
 function useMinute() {
@@ -495,6 +499,7 @@ function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen
                 t.auto ? "from the paper’s records" : t.by && `${writer(t)}, ${ago(t.at)}${ago(t.at) === "now" ? "" : " ago"}`,
                 t.blocks && `blocks ${text(t.blocks)}`,
                 t.shared === false && "not shared yet: only in this copy",
+                takenBy(t) && `taken by ${takenBy(t)} for ${t.owner}`,
                 t.quiet && `untouched for ${ago(t.updated)}, so anyone may release it`,
                 t.waits_on && t.who !== "authors" && t.who !== "job" && `after: ${text(t.waits_on)}`,
                 t.maybe_old && `maybe old: records changed ${ago(t.maybe_old.at)} ago (${t.maybe_old.subject})`,

@@ -31,7 +31,8 @@ lock shared by the clone's worktrees, so two changes at once both land, one afte
 the ``rev`` it showed, and is refused if the task moved on.
 
 **People take tasks; nobody hands one to someone else.** A task starts open. ``take`` puts your own name
-on it, ``release`` puts it back, and only its owner changes it or marks it done. An agent takes one for
+on it, ``release`` puts it back, and only its owner changes it or marks it done. Anyone may reopen a
+finished one: it starts open again, nobody's. An agent takes one for
 the person it works for: their name as ``owner``, its own as ``agent``. A taken task nobody has touched
 for :data:`QUIET_DAYS` days may be released by anyone, so a quiet owner doesn't block it; taking your own
 again says you're still on it. Names are what people typed and the files are theirs to edit, so all this
@@ -292,7 +293,9 @@ def change(project: Project, paper: str, tid: str, read: Any, action: str, *, by
         if rev is not None and rev != cur["rev"]:
             raise TaskError(f"{ref} changed since you read it ({_last(cur)})")
         owner = cur.get("owner")
-        if owner and not same(owner, who) and not (action == "release" and quiet(cur)):
+        if action == "reopen" and cur["status"] != "done":
+            raise TaskError(f"{ref} isn't done")
+        if owner and not same(owner, who) and action != "reopen" and not (action == "release" and quiet(cur)):
             left = f"; anyone may release it once it's gone {QUIET_DAYS} days untouched" if action in ("take", "release") else ""
             raise TaskError(f"{ref} is {owner}'s; ask them to release it{left}")
         want: dict[str, Any] = {}

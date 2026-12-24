@@ -167,6 +167,17 @@ def _write_headers(folder: Path, seen: dict[Path, tuple[tuple[int, int, int], di
         pass
 
 
+def forget_headers(root: Path) -> None:
+    """Drop what's kept about record folders under ``root``: for a throwaway copy that's going away."""
+    root = Path(root).resolve()
+    with _HEADERS_LOCK:
+        gone = [d for d in _HEADERS if d.resolve().is_relative_to(root)]
+        for d in gone:
+            del _HEADERS[d]
+    for d in gone:
+        _headers_file(d).unlink(missing_ok=True)
+
+
 class _Record(dict):
     """A record whose ``data`` is read from its file the first time it's asked for (``rec["data"]``)."""
 

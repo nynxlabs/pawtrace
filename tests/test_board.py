@@ -183,7 +183,7 @@ def test_task_cli_round_trip(root, capsys, monkeypatch):
     listed = jcall(capsys, root, "task", "list", "--mine")[1]["tasks"]
     assert [x["id"] for x in listed] == [t["id"]] and listed[0]["history"][-1]["agent"] == "helper"
     monkeypatch.setenv("PAWTRACE_CLAIMANT", "Bo Sample")
-    for action in ("take", "release", "done", "reopen"):
+    for action in ("take", "release", "done"):
         code, out = jcall(capsys, root, "task", action, ref)
         assert code == 1 and "Ada Example's" in out["error"], action
     assert jcall(capsys, root, "task", "edit", ref, "--text", "mine now")[0] == 1
@@ -318,6 +318,60 @@ def test_what_a_row_shows_first():
     assert [x["id"] for x in tk.rank(order)] == ["e", "d", "c", "b", "a", "f"]
 
 
+def test_anyone_reopens_a_finished_task_and_it_starts_open(root, capsys, monkeypatch):
+    t = add(capsys, root, "a line")
+    jcall(capsys, root, "task", "take", t["id"])
+    monkeypatch.setenv("PAWTRACE_CLAIMANT", "Bo Sample")
+    assert jcall(capsys, root, "task", "reopen", t["id"])[0] == 1  # not done: this would take it from its owner
+    monkeypatch.setenv("PAWTRACE_CLAIMANT", "Ada Example")
+    jcall(capsys, root, "task", "done", t["id"])
+    monkeypatch.setenv("PAWTRACE_CLAIMANT", "Bo Sample")
+    out = jcall(capsys, root, "task", "reopen", t["id"])[1]["task"]
+    assert out["status"] == "open" and out["owner"] is None
+
+
+def test_a_run_in_another_worktree_changes_the_stamp(root, tmp_path):
+    _git(root, "worktree", "add", "-q", "-b", "side", str(tmp_path / "side"))
+    proj = Project.load(root / "pawtrace.yaml")
+    before = bd.stamp(proj)
+    assert bd.stamp(proj) == before
+    (tmp_path / "side/runs/demo/p1/new.json").write_text("{}")
+    assert bd.stamp(proj) != before
+
+
+def test_runs_kept_outside_the_repo(root, tmp_path):
+    (root / "runs").rename(tmp_path / "elsewhere")
+    with (root / "pawtrace.yaml").open("a") as fh:
+        fh.write(f"\npaths: {{runs: {tmp_path / 'elsewhere'}}}\n")
+    assert demo(root)["cells"]["paper-only"]["kind"] == "live"
+
+
+def test_a_throwaway_copy_leaves_nothing_kept(root, monkeypatch):
+    monkeypatch.setattr(rn, "HEADERS_ON_DISK", 1)
+    _git(root, "tag", "-m", "x", "pawtrace/demo/paper-only/by-hand")
+    assert demo(root)["cells"]["paper-only"]["kind"] == "tagged"
+    assert not [d for d in rn._HEADERS if "pawtrace-board-" in str(d)]
+    assert len(list((rn.cache_dir() / "headers").glob("*.json"))) <= 1
+
+
+def test_a_blind_pass_sees_nothing_from_other_branches(root, capsys, monkeypatch):
+    t = add(capsys, root, "a line")
+    commit(root)
+    branch(root, "later")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", f"@{int(time.time()) + 3600} +0000")
+    edit_yaml(root, SPEC, add_gap)
+    commit(root, "what the code says")
+    add(capsys, root, "their task")
+    commit(root)
+    _git(root, "switch", "-q", "-")
+    monkeypatch.setattr(bd, "_blind", lambda *_: False)
+    assert "what the code says" in json.dumps(board(root))
+    monkeypatch.setattr(bd, "_blind", lambda *_: True)
+    bd._BOARDS.data.clear()
+    seen = json.dumps(board(root))
+    assert "what the code says" not in seen and "their task" not in seen and t["id"] in seen
+
+
 # -- contact cards ---------------------------------------------------------------------------------------
 
 
@@ -328,6 +382,8 @@ def test_a_person_writes_their_own_card(root, capsys, monkeypatch):
     assert out["card"]["github"] == "ada-example" and out["card"]["discord"] is None
     assert out["card"]["discord_url"] == "https://discord.com/users/123456789012345678"
     assert [c["name"] for c in board(root)["people"]] == ["Ada Example"]
+    (root / "people/broken.yaml").write_text("name: [")
+    assert jcall(capsys, root, "people", "set", "--discord", "ada_e")[0] == 0
     monkeypatch.setenv("PAWTRACE_CLAIMANT", "Ada-Example")  # another person whose file would have the same name
     assert jcall(capsys, root, "people", "set", "--github", "x")[0] == 2
 

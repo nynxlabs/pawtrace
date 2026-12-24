@@ -94,7 +94,10 @@ def write(project: Project, name: str, *, github: str | None = None, discord: st
     old: dict[str, Any] = {"name": name}
     path = folder / f"{re.sub(r'[^a-z0-9]+', '-', name.casefold()).strip('-') or 'person-' + secrets.token_hex(2)}.yaml"
     for f in folder.glob("*.yaml") if folder.is_dir() else ():
-        got = yamlio.safe_load(f.read_text())
+        try:
+            got = yamlio.safe_load(f.read_text())
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):  # someone else's, and listed as a problem
+            continue
         if isinstance(got, dict) and same(got.get("name"), name):
             path, old = f, got
             break

@@ -104,7 +104,7 @@ def compare(top: Path, shared: str | None = None, main: str | None = None) -> di
     """One repo's standing. ``state``: ``current``, ``ahead``, ``behind``, ``diverged``, ``unrelated``,
     ``no-remote`` (nothing named or found to compare with) or ``no-shared`` (named, but no remote points there)."""
     branch = _out(top, "branch", "--show-current") or None
-    dirty = len([ln for ln in _git(top, "status", "--porcelain").stdout.splitlines() if ln.strip()])
+    dirty = len([ln for ln in _git(top, "--no-optional-locks", "status", "--porcelain").stdout.splitlines() if ln.strip()])
     out: dict[str, Any] = {"path": str(top), "branch": branch, "head": _out(top, "rev-parse", "--short", "HEAD") or None, "changes": dirty,
                            "shared": shared, "remote": None, "base": None, "ahead": None, "behind": None, "fetched_at": None,
                            "command": None, "clear": False}

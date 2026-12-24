@@ -72,7 +72,7 @@ from . import yamlio
 from .data import PanelData
 from .panel import Panel
 from .project import CONFIG_NAME, Project, git_top
-from .runs import RunStore, last_report, latest_verdict
+from .runs import RunStore, forget_headers, last_report, latest_verdict
 from .spec import Paper, hints
 
 LIVE_ENTRY = ("adopted", "testing", "proposed")
@@ -121,11 +121,15 @@ class Ref:
 class Repo:
     top: Path
     papers: str           # the papers and runs folders, from the top of the repo
-    runs: str
+    runs: str             # "" when run records are kept outside the repo
     prefix: str           # the project folder, "" when it's the top
     refs: list[Ref] = field(default_factory=list)
     tags: list[tuple[str, str]] = field(default_factory=list)  # (name, commit)
     state: str = ""       # every ref and what it points at
+
+    def paths(self, paper: str = "") -> list[str]:
+        """The folders in the repo that hold records (one paper's)."""
+        return [f"{d}/{paper}".rstrip("/") for d in (self.papers, self.runs) if d]
 
     def git(self, *args: str, data: bytes | None = None) -> bytes:
         r = subprocess.run(["git", "-C", str(self.top), *args], input=data, capture_output=True, timeout=120)
@@ -148,7 +152,7 @@ class Repo:
                 p["sum"].append(f"{rel}:{blob}")
             if rel in ("spec.yaml", "ledger.yaml") or re.match(rf"^({rp.STAGES_DIR}|{tk.TASKS_DIR})/[^/]+\.yaml$", rel):
                 p["files"][rel] = blob
-        for row in self.git("ls-tree", "-z", commit, "--", f"{self.runs}/").decode(errors="replace").split("\0"):
+        for row in self.git("ls-tree", "-z", commit, "--", f"{self.runs}/").decode(errors="replace").split("\0") if self.runs else ():
             meta, _, path = row.partition("\t")
             if path and path.rsplit("/", 1)[-1] in out:
                 out[path.rsplit("/", 1)[-1]]["sum"].append(f"runs:{meta.split()[2]}")
@@ -205,7 +209,7 @@ def open_repo(project: Project) -> Repo | None:
     if papers is None:
         return None
     prefix = project.root.relative_to(top).as_posix()
-    repo = Repo(top, papers, runs or "\0", "" if prefix == "." else prefix)
+    repo = Repo(top, papers, runs or "", "" if prefix == "." else prefix)
     out = repo.git("for-each-ref", "--format=%(refname) %(objectname) %(*objectname) %(symref)",
                    "refs/heads", "refs/remotes", f"refs/tags/{rp.TAG_PREFIX}").decode()
     trees = _worktrees(top, repo.prefix)
@@ -258,12 +262,12 @@ def changes(repo: Repo) -> dict[str, dict[str, Any]]:
     def read() -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
         raw = repo.git("log", "--branches", "--remotes", "--no-renames", "--format=%x01%at%x02%H%x02%s", "--name-only", "-z",
-                       "--", repo.papers, repo.runs).decode(errors="replace")
+                       "--", *repo.paths()).decode(errors="replace")
         for block in raw.split("\x01")[1:]:
             head, *files = block.replace("\n", "\0").split("\0")
             at, sha, subject = head.split("\x02", 2)
             for f in files:
-                base = next((b for b in (repo.papers, repo.runs) if f.startswith(b + "/")), None)
+                base = next((b for b in repo.paths() if f.startswith(b + "/")), None)
                 if base is None:
                     continue
                 paper, _, rel = f[len(base) + 1:].partition("/")
@@ -279,7 +283,7 @@ def changes(repo: Repo) -> dict[str, dict[str, Any]]:
 
 
 def _last_touched(repo: Repo, ref: Ref, paper: str) -> int:
-    out = repo.git("log", "-1", "--format=%at", ref.commit, "--", f"{repo.papers}/{paper}", f"{repo.runs}/{paper}",
+    out = repo.git("log", "-1", "--format=%at", ref.commit, "--", *repo.paths(paper),
                    f":(exclude){repo.papers}/{paper}/{tk.TASKS_DIR}")
     return int(out) if out.strip() else 0
 
@@ -289,7 +293,7 @@ def _panels_run(repo: Repo, ref: Ref, paper: str) -> int:
     def names(folder: str) -> set[str]:
         return {row.rsplit("/", 1)[-1].removesuffix(".yaml") for row in repo.git("ls-tree", "--name-only", "-z", ref.commit, "--", f"{folder}/").decode().split("\0") if row}
 
-    return len(names(f"{repo.papers}/{paper}/panels") & names(f"{repo.runs}/{paper}"))
+    return len(names(f"{repo.papers}/{paper}/panels") & names(f"{repo.runs}/{paper}")) if repo.runs else 0
 
 
 def newest_ref(repo: Repo, paper: str, refs: list[Ref]) -> Ref | None:
@@ -303,7 +307,7 @@ def newest_ref(repo: Repo, paper: str, refs: list[Ref]) -> Ref | None:
 def _at_commit(repo: Repo, project: Project, commit: str, paper: str, use: Callable[[Project], Any]) -> Any:
     """``use(project)`` on a throwaway copy of one paper's files as they are at ``commit``."""
     pre = f"{repo.prefix}/" if repo.prefix else ""
-    want = [f"{pre}{CONFIG_NAME}", f"{repo.papers}/{paper}", f"{repo.runs}/{paper}"]
+    want = [f"{pre}{CONFIG_NAME}", *repo.paths(paper)]
     have = [w for w in want if repo.git("ls-tree", commit, "--", w).strip()]
     data = repo.git("archive", "--format=tar", commit, "--", *have)
     with tempfile.TemporaryDirectory(prefix="pawtrace-board-") as tmp:
@@ -311,7 +315,10 @@ def _at_commit(repo: Repo, project: Project, commit: str, paper: str, use: Calla
             tar.extractall(tmp, filter="data")
         root = Path(tmp) / repo.prefix
         cfg = yamlio.safe_load((root / CONFIG_NAME).read_text()) if (root / CONFIG_NAME).is_file() else project.cfg
-        return use(Project(root, cfg or {}))
+        try:
+            return use(Project(root, cfg or {}))
+        finally:
+            forget_headers(Path(tmp))
 
 
 # -- one paper ------------------------------------------------------------------------------
@@ -706,11 +713,11 @@ def _paper_tasks(v: _View, copies: list[tuple[str, dict[str, Any]]], facts: dict
 def _dirty(repo: Repo, project: Project) -> dict[str, float]:
     """When records changed in this checkout without a commit yet, by paper."""
     out: dict[str, float] = {}
-    r = subprocess.run(["git", "-C", str(repo.top), "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", repo.papers, repo.runs],
+    r = subprocess.run(["git", "-C", str(repo.top), "--no-optional-locks", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", *repo.paths()],
                        capture_output=True, text=True, timeout=60)
     for row in r.stdout.split("\0"):
         f = row[3:]
-        base = next((b for b in (repo.papers, repo.runs) if f.startswith(b + "/")), None)
+        base = next((b for b in repo.paths() if f.startswith(b + "/")), None)
         if base is None or f.endswith(".md"):
             continue
         paper, _, rel = f[len(base) + 1:].partition("/")
@@ -756,8 +763,11 @@ def stamp(project: Project) -> str:
             for f in d.glob("*.yaml"):
                 add(f)
         if papers != project.papers_dir:  # a paper may be shown from there: its spec, ledger and panels
-            for f in (*papers.glob("*/*.yaml"), *papers.glob("*/panels/*.yaml"), *papers.glob("*/digitization")):
+            for f in (*papers.glob("*/*.yaml"), *papers.glob("*/panels/*.yaml"), *papers.glob("*/stages/*.yaml"), *papers.glob("*/digitization")):
                 add(f)
+            if project.runs_dir.is_relative_to(project.root):  # its runs too: a record is a new file in its panel's folder
+                for f in (papers.parents[len(rel.parts) - 1] / project.runs_dir.relative_to(project.root)).glob("*/*"):
+                    add(f)
     for f in cl.claims_dir(project).glob("*/*.yaml") if common is not None or (project.root / ".pawtrace-claims").is_dir() else ():
         add(f)
     return rp._hash(out)
@@ -867,7 +877,7 @@ def _collect(project: Project) -> dict[str, Any]:
             except Exception as exc:  # noqa: BLE001 - one broken paper mustn't take the page down
                 facts = {"items": 0, "candidates": 0, "open_items": [], "plots": [], "compare": [], "verdicts": []}
                 cells, wrong, broken = {s: None for s in rp.STAGE_ORDER}, [], f"{type(exc).__name__}: {exc}"
-            part = {"cells": cells, "tasks": [{**t, "paper": one} for t in _paper_tasks(v, copies, facts, log.get(one, {}))],
+            part = {"cells": cells, "tasks": [{**t, "paper": one} for t in _paper_tasks(v, copies, facts, {} if blind else log.get(one, {}))],
                     "verdicts": facts["verdicts"], "problems": [*wrong, *([broken] if broken else [])], "branch": home.label if home else None}
             if row is None:
                 title = "" if one not in mine else str((Paper(one, project.paper_dir(one)).spec.get("paper") or {}).get("title") or "") if not broken else ""
