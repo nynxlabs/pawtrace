@@ -47,6 +47,7 @@ memory (nothing is written) and names the ones that come out differently.
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import subprocess
@@ -56,7 +57,7 @@ import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -75,6 +76,7 @@ from .project import CONFIG_NAME, Project, git_top
 from .runs import RunStore, forget_headers, last_report, latest_verdict
 from .spec import Paper, hints
 
+TRACES_DIR = "digitization"      # papers/<paper>/digitization/: figures traced with `pawtrace digitize`
 LIVE_ENTRY = ("adopted", "testing", "proposed")
 _MARK = re.compile(r"^[A-Za-z][A-Za-z -]{0,11}$")
 
@@ -305,7 +307,8 @@ class Shared:
 
 def changes(repo: Repo) -> dict[str, dict[str, Any]]:
     """Per paper, the newest commit on any branch that changed its records (spec, ledger, panels, stages,
-    runs; notes in markdown and task files don't count), and per task file its newest commit."""
+    runs; notes in markdown and task files don't count), per task file its newest commit, and where to
+    read each traced figure as last committed."""
     def read() -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
         raw = repo.git("log", "--branches", "--remotes", "--no-renames", "--format=%x01%at%x02%H%x02%s", "--name-only", "-z",
@@ -318,7 +321,10 @@ def changes(repo: Repo) -> dict[str, dict[str, Any]]:
                 if base is None:
                     continue
                 paper, _, rel = f[len(base) + 1:].partition("/")
-                row = out.setdefault(paper, {"at": 0, "tasks": {}})
+                row = out.setdefault(paper, {"at": 0, "tasks": {}, "traces": {}})
+                if base == repo.papers and rel.startswith(f"{TRACES_DIR}/") and rel.endswith(".json"):
+                    if int(at) > row["traces"].get(rel, (0, ""))[0]:
+                        row["traces"][rel] = (int(at), f"{sha}:{f}")
                 if base == repo.papers and rel.startswith(f"{tk.TASKS_DIR}/"):
                     tid = Path(rel).stem
                     row["tasks"][tid] = max(row["tasks"].get(tid, 0), int(at))
@@ -823,7 +829,7 @@ def stamp(project: Project) -> str:
             for f in d.glob("*.yaml"):
                 add(f)
         if papers != project.papers_dir:  # a paper may be shown from there: its spec, ledger and panels
-            for f in (*papers.glob("*/*.yaml"), *papers.glob("*/panels/*.yaml"), *papers.glob("*/stages/*.yaml"), *papers.glob("*/digitization")):
+            for f in (*papers.glob("*/*.yaml"), *papers.glob("*/panels/*.yaml"), *papers.glob("*/stages/*.yaml"), *papers.glob(f"*/{TRACES_DIR}"), *papers.glob(f"*/{TRACES_DIR}/**/*.json")):
                 add(f)
             if project.runs_dir.is_relative_to(project.root):  # its runs too: a record is a new file in its panel's folder
                 for f in (papers.parents[len(rel.parts) - 1] / project.runs_dir.relative_to(project.root)).glob("*/*"):
@@ -881,7 +887,8 @@ def collect(project: Project, me: str | None = None) -> dict[str, Any]:
             live.setdefault(c["panel"].split("/", 1)[0], []).append({k: c.get(k) for k in ("panel", "by", "task", "claimed_at")})
     for pid, p in papers.items():
         p["claims"] = [c for x in (pid, *p["with"]) for c in live.get(x, [])]
-    return {**out, "me": me, "papers": papers}
+    since = datetime.now(timezone.utc) - timedelta(days=RECENT_DAYS)
+    return {**out, "me": me, "papers": papers, "recent": [r for r in out["recent"] if datetime.fromisoformat(r["at"]) >= since]}
 
 
 @dataclass
@@ -955,6 +962,144 @@ def _read(project: Project, paper: str | None = None) -> _Read:
                  Shared(repo, remote, paper) if repo and remote else None, dirty, cfg, paper is not None)
 
 
+# -- done recently ---------------------------------------------------------------------------------------
+
+RECENT_DAYS = 30
+RECENT_MAX = 60
+TOGETHER = 3600   # seconds between two things one person did on a paper that make them one line
+
+
+def _trace_events(doc: Any, name: str) -> list[dict[str, Any]]:
+    """Who traced a figure and who checked it, as its file says (:func:`pawtrace.provenance.file_record`).
+    What an agent read off a figure isn't a trace; it counts once a person has checked it."""
+    meta = doc.get("meta") if isinstance(doc, dict) else None
+    made, seen = ((meta or {}).get(k) for k in ("digitization", "review")) if isinstance(meta, dict) else (None, None)
+    out = []
+    if isinstance(made, dict) and made.get("by") == "human" and made.get("date"):
+        out.append({"at": str(made["date"]), "who": made.get("name"), "verb": "traced", "what": name})
+    if isinstance(seen, dict) and seen.get("complete", True) and seen.get("reviewed_by") == "human" and seen.get("date"):
+        out.append({"at": str(seen["date"]), "who": seen.get("name"), "verb": "checked", "what": name})
+    return out
+
+
+def _traces(rd: "_Read", papers_dirs: list[Path]) -> dict[str, list[dict[str, Any]]]:
+    """Each paper's traced and checked figures: this checkout's files, the other worktrees', and what was last
+    committed on any branch."""
+    out: dict[str, list[dict[str, Any]]] = {}
+
+    def read(text: str, name: str) -> list[dict[str, Any]]:
+        try:
+            return _trace_events(json.loads(text), name)
+        except ValueError:
+            return []
+
+    blind = {p for p in rd.mine if _blind(rd.project, p)}
+    for i, folder in enumerate(papers_dirs):
+        for f in folder.glob(f"*/{TRACES_DIR}/**/*.json"):
+            paper, name = f.relative_to(folder).parts[0], f.relative_to(folder / f.relative_to(folder).parts[0] / TRACES_DIR).with_suffix("").as_posix()
+            if i and paper in blind:
+                continue
+            try:
+                st = f.stat()
+                found = _BLOBS.get(("trace", f, st.st_mtime_ns, st.st_size, st.st_ino), lambda f=f, name=name: read(f.read_text(encoding="utf-8"), name))
+            except (OSError, UnicodeDecodeError):
+                continue
+            out.setdefault(paper, []).extend(found)
+    if rd.repo is not None:
+        where = {at: (paper, rel) for paper, row in rd.log.items() if paper not in blind for rel, (_, at) in row.get("traces", {}).items()}
+        new = [at for at in where if (rd.repo.top, "trace", at) not in _BLOBS.data]
+        got = rd.repo.objects(new)
+        for at, (paper, rel) in where.items():
+            name = rel.removeprefix(f"{TRACES_DIR}/").removesuffix(".json")
+            out.setdefault(paper, []).extend(_BLOBS.get((rd.repo.top, "trace", at),
+                                                        lambda at=at, name=name: read(got[at][2].decode(errors="replace"), name) if at in got else []))
+    return out
+
+
+def _task_events(tasks: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Tasks finished, and taken by whoever still has them, from what each change to them replaced."""
+    out = []
+    for t in tasks:
+        if t.get("broken"):
+            continue
+        text = t.get("text") or KIND_WORDS.get(str(t.get("auto")), str(t.get("auto")))
+        for verb, was in (("finished", {"status": "open"}), ("took", {"owner": None})):
+            if (t["status"] == "done") != (verb == "finished") or (verb == "took" and not t.get("owner")):
+                continue
+            rows = [h for h in t["history"] if isinstance(h.get("was"), dict) and all(k in h["was"] and h["was"][k] == x for k, x in was.items())]
+            if rows and rows[-1].get("at"):
+                by, agent = rows[-1].get("by"), rows[-1].get("agent")
+                if verb == "took" and not tk.same(by, t["owner"]):  # written under the agent's own name
+                    by, agent = t["owner"], agent or by
+                out.append({"at": str(rows[-1]["at"]), "who": by, "agent": agent, "verb": verb, "what": text})
+    return out
+
+
+KIND_WORDS = {"plots": "plots to trace or check", "compare": "traced plots to compare", "gaps": "gaps to fill",
+              "candidates": "extracted items to check", "recheck": "saved verdicts to check again"}
+
+
+def _freeze_events(snaps: list[dict[str, Any]], names: dict[str, str]) -> list[dict[str, Any]]:
+    """Each freeze with its score, and the score of the freeze before it in the same stage. Both were recorded
+    when they were frozen, so nothing is judged again. ``names``: who git says made each tag; the snapshot's
+    ``actor`` is the agent that froze it, when it says."""
+    out: list[dict[str, Any]] = []
+    last: dict[str, dict[str, Any]] = {}
+    for s in sorted(snaps, key=lambda s: str(s.get("frozen_at") or "")):
+        now, was = _snap_score(s), last.get(rp.stage_label(s))
+        last[rp.stage_label(s)] = now
+        if s.get("frozen_at"):
+            out.append({"at": str(s["frozen_at"]), "who": names.get(s["_tag"]), "agent": s.get("actor"), "verb": "froze", "what": rp.snap_label(s),
+                        "score": now, "was": was if was and now and (was["passed"], was["required"], bool(was["run"])) != (now["passed"], now["required"], bool(now["run"])) else None})
+    return out
+
+
+def _together(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Newest first, one line for what one person did on one paper with no long pause: ``{at, paper, who, agent,
+    done: [{verb, what, score?, was?}]}``. The same thing seen on two branches counts once."""
+    lines: list[dict[str, Any]] = []
+    seen: set[Any] = set()
+    for e in sorted(events, key=lambda e: _ago(e["at"]), reverse=True):
+        at = _ago(e["at"])
+        same = (e["paper"], e["verb"], e["what"], at)
+        if not at or same in seen:
+            continue
+        seen.add(same)
+        item = {k: e[k] for k in ("verb", "what", "score", "was") if e.get(k) is not None}
+        line = next((x for x in lines if (x["paper"], x["who"], x["agent"]) == (e["paper"], e.get("who"), e.get("agent")) and x["_from"] - at <= TOGETHER), None)
+        if line:
+            line["done"].append(item)
+            line["_from"] = at
+        else:
+            lines.append({"at": datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds"), "paper": e["paper"], "who": e.get("who"),
+                          "agent": e.get("agent"), "done": [item], "_from": at})
+    return [{k: v for k, v in x.items() if k != "_from"} for x in lines[:RECENT_MAX]]
+
+
+def _recent(rd: "_Read") -> list[dict[str, Any]]:
+    """What got done lately, from what's on disk: finished and taken tasks, freezes, figures traced or checked."""
+    events: list[dict[str, Any]] = []
+    names: dict[str, str] = {}
+    folders = [rd.project.papers_dir]
+    if rd.repo is not None:
+        # an annotated tag says who tagged, a plain one only who made its commit
+        for row in rd.repo.git("for-each-ref", "--format=%(refname:strip=2)%00%(taggername)%00%(authorname)", f"refs/tags/{rp.TAG_PREFIX}").decode(errors="replace").splitlines():
+            tag, tagger, author = (row.split("\0") + ["", ""])[:3]
+            names[tag] = tagger or author
+        if rd.project.papers_dir.is_relative_to(rd.project.root):
+            rel = rd.project.papers_dir.relative_to(rd.project.root)
+            folders += [r.path / rel for r in rd.repo.refs if r.path is not None and r.path.resolve() != rd.project.root]
+    logins = {str(c["github"]).casefold(): c["name"] for c in pp.cards(rd.project) if c.get("github")}  # git often knows only the login
+    names = {t: logins.get(n.casefold(), n) for t, n in names.items()}
+    traces = _traces(rd, folders)
+    for pid, conf in rd.order:
+        for v, _home in rd.views(pid, conf):
+            kept = _merged(rd.copies[:1] if v.blind else rd.copies, v.paper)
+            for e in (*_task_events(kept.values()), *_freeze_events(_snapshots(v)[0], names), *traces.get(v.paper, [])):
+                events.append({**e, "paper": pid})
+    return _together(events)
+
+
 def _collect(project: Project) -> dict[str, Any]:
     rd = _read(project)
     if rd.repo is not None:  # the scores read every tag's snapshots and every branch's stages too
@@ -987,6 +1132,7 @@ def _collect(project: Project) -> dict[str, Any]:
     groups, folded = _groups(rd.cfg, papers)
     return {"project": project.name, "title": project.title, "by": rd.cfg["by"], "stages": list(rp.STAGE_ORDER), "here": rd.here,
             "papers": {pid: {k: v for k, v in p.items() if k != "runs_on"} for pid, p in papers.items()}, "groups": groups, "folded": folded, "problems": problems,
+            "recent": _recent(rd),
             "people": [{k: v for k, v in c.items() if k != "problems"} for c in people if c["name"]]}
 
 

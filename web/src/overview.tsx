@@ -65,6 +65,7 @@ type BoardPaper = {
   problems: string[];
 };
 type Person = { name: string; github: string | null; github_url: string | null; discord: string | null; discord_url: string | null; links: { label: string; url: string }[] };
+type Done = { verb: "finished" | "took" | "froze" | "traced" | "checked"; what: string; score?: Score; was?: Score };
 type Board = {
   title: string;
   by: string | null;
@@ -73,6 +74,7 @@ type Board = {
   can_write: boolean;
   papers: Record<string, BoardPaper>;
   people: Person[];
+  recent?: { at: string; paper: string; who: string | null; agent: string | null; done: Done[] }[];
   groups: { id: string; name: string; paper: string | null; papers: string[] }[];
   folded: { role: string; papers: string[] }[];
   problems: string[];
@@ -121,6 +123,7 @@ const writer = (t: Task) => (t.agent ? `${t.agent} for ${t.by}` : t.by);
 const takenBy = (t: Task) => (t.owner ? t.history?.filter((h) => "owner" in h.was).at(-1)?.agent : undefined);
 
 const AUTO = ["plots", "compare", "gaps", "candidates", "recheck"];
+const RECENT = 6;
 const GRABS = 4; // lines before "+N more"
 
 /** Redraws once a minute, so ages stay right on a page nobody touches. */
@@ -193,11 +196,12 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
     return <Row key={id} b={b} p={p} pick={pick} kid={kid} shown={shown === id} toggle={() => setShown(shown === id ? null : id)} onOpen={onOpen} co={co} reload={res.reload} />;
   };
   /** Opens a paper's row, wherever the page shows it now, and brings it into view. */
-  const reveal = (id: string, section: string) => {
+  const reveal = (id: string, section: string | null) => {
     if (!rows.some((p) => p.id === id)) return onOpen(page(`paper/${id}`), true); // listed on one line: it has no row
-    if (!byWho && only && !open(b.papers[id]!).some((t) => t.who === only)) setFilter(null);
-    if (byWho && only && only !== section) setFilter(null);
-    setShown(`${byWho ? section : ""}/${id}`);
+    if (byWho && !section) group(false); // no task to look under: the row in its plain place
+    const under = byWho && section ? section : "";
+    if (only && (under ? only !== section : !open(b.papers[id]!).some((t) => t.who === only))) setFilter(null);
+    setShown(`${under}/${id}`);
     setJump((n) => n + 1);
   };
   const wanted = (t: Task) => !only || t.who === only;
@@ -334,6 +338,7 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
           <i className="pb-cell pb-none" /> not started
         </span>
       </div>
+      <Recent b={b} reveal={(id) => reveal(id, null)} />
     </div>
   );
 }
@@ -376,6 +381,55 @@ function Grabs({ b, tasks, reveal, co, reload }: { b: Board; tasks: Task[]; reve
         </button>
       )}
       <Problem error={error} />
+    </section>
+  );
+}
+
+/** What one line of "done recently" says: each thing by itself, or how many when there were several. */
+function doneText(done: Done[]): string {
+  const verbs = [...new Set(done.map((d) => d.verb))];
+  const several = { finished: "tasks", took: "tasks", froze: "snapshots", traced: "figures", checked: "figures" };
+  return verbs
+    .map((verb) => {
+      const these = done.filter((d) => d.verb === verb);
+      const d = these[0]!; // the newest
+      if (these.length > 1 && verb !== "froze") return `${verb} ${these.length} ${several[verb]}`;
+      const score = d.score ? `, ${d.score.run ? frac(d.score) : "nothing run"}` : "";
+      return `${verb} ${these.length > 1 ? `${these.length} ${several[verb]}, last ` : ""}${d.what}${score}${d.was ? `, from ${d.was.run ? frac(d.was) : "nothing run"}` : ""}`;
+    })
+    .join("; ");
+}
+
+function Recent({ b, reveal }: { b: Board; reveal: (paper: string) => void }) {
+  const [all, setAll] = useState(false);
+  const list = b.recent ?? [];
+  if (!list.length) return null;
+  // the short list is for what got done: a line that only says someone took a task comes in when there's room
+  const took = (r: (typeof list)[number]) => r.done.every((d) => d.verb === "took");
+  const first = new Set([...list.filter((r) => !took(r)), ...list.filter(took)].slice(0, RECENT));
+  return (
+    <section>
+      <h2 className="pb-part">done recently</h2>
+      {(all || list.length <= RECENT + 1 ? list : list.filter((r) => first.has(r))).map((r) => (
+        <div key={`${r.at}${r.paper}${r.who}${r.agent}`} className="pb-short">
+          <span className="pb-when" data-tip={when(r.at)}>
+            {ago(r.at)}
+          </span>
+          <button className="pb-open-row" onClick={() => reveal(r.paper)} data-tip={r.done.length > 1 ? r.done.map((d) => doneText([d])).join(" · ") : undefined}>
+            <b>{b.papers[r.paper]?.name ?? r.paper}</b>
+            <span>{doneText(r.done)}</span>
+          </button>
+          <span className="pb-by" data-tip={r.agent && r.agent.length > 20 ? r.agent : undefined}>
+            {/* an agent's own id can be long and says little */}
+            {r.agent ? `${r.agent.length > 20 ? "an agent" : r.agent}${r.who ? ` for ${r.who}` : ""}` : r.who}
+          </span>
+        </div>
+      ))}
+      {list.length > RECENT + 1 && (
+        <button className="pb-plain pb-rest" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? "show fewer" : `show ${list.length - RECENT} more`}
+        </button>
+      )}
     </section>
   );
 }

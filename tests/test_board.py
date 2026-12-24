@@ -489,6 +489,75 @@ def test_a_name_from_a_request_never_leaves_the_papers_folder(root, tmp_path):
     assert "owner" not in (out / "x-1.yaml").read_text()
 
 
+# -- done recently ----------------------------------------------------------------------------------------
+
+
+def did(root):
+    return [(r["paper"], r["who"], r["agent"], sorted((d["verb"], d["what"]) for d in r["done"])) for r in board(root)["recent"]]
+
+
+def test_nothing_done_yet(root, capsys):
+    assert board(root)["recent"] == []
+    t = add(capsys, root, "a line")
+    jcall(capsys, root, "task", "edit", t["id"], "--detail", "more")
+    assert board(root)["recent"] == []  # written and edited isn't done
+
+
+def test_tasks_taken_and_finished(root, capsys):
+    a, b = add(capsys, root, "one"), add(capsys, root, "two")
+    jcall(capsys, root, "task", "take", a["id"], "--agent", "helper")
+    assert did(root) == [("demo", "Ada Example", "helper", [("took", "one")])]
+    jcall(capsys, root, "task", "release", a["id"])
+    assert did(root) == []  # nobody has it any more
+    for t in (a, b):
+        jcall(capsys, root, "task", "take", t["id"])
+        jcall(capsys, root, "task", "done", t["id"])
+    assert did(root) == [("demo", "Ada Example", None, [("finished", "one"), ("finished", "two")])]
+    jcall(capsys, root, "task", "reopen", b["id"])
+    assert did(root) == [("demo", "Ada Example", None, [("finished", "one")])]
+
+
+def test_a_long_pause_or_another_person_is_another_line():
+    e = lambda h, who: {"at": f"2026-01-01T{h}:00+00:00", "paper": "p", "who": who, "verb": "finished", "what": h}
+    got = bd._together([e("10:00", "Ada"), e("10:50", "Ada"), e("11:40", "Ada"), e("13:00", "Ada"), e("10:20", "Bo"), e("10:20", "Bo")])
+    assert [(x["who"], len(x["done"])) for x in got] == [("Ada", 1), ("Ada", 3), ("Bo", 1)]
+
+
+def test_a_freeze_says_what_the_score_was(root, capsys, monkeypatch):
+    jcall(capsys, root, "stage", "start", "demo")
+    commit(root)
+    freeze(capsys, root, "first")
+    monkeypatch.setattr(bd, "TOGETHER", 0)
+    monkeypatch.setenv("PAWTRACE_ACTOR", "helper-1")
+    freeze(capsys, root, "second")
+    new, old = board(root)["recent"]
+    assert (new["who"], new["agent"], old["agent"]) == ("Test Runner", "helper-1", None)
+    assert "was" not in new["done"][0] and new["done"][0]["score"]["passed"] > 0  # the same score didn't move
+    one, two = ({"stage": "code", "name": n, "frozen_at": f"2026-01-0{i}T00:00:00+00:00", "_tag": n,
+                 "score": {"gates_passed": g, "gates_required": 9, "panels_run": 1}} for n, i, g in (("a", 1, 3), ("b", 2, 5)))
+    a, b = bd._freeze_events([two, one], {})
+    assert "was" not in {k for k, v in a.items() if v} and (b["was"]["passed"], b["score"]["passed"]) == (3, 5)
+
+
+def test_traced_and_checked_figures(root):
+    d = root / "papers/demo/digitization"
+    d.mkdir()
+    now = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+    trace = lambda by, **review: json.dumps({"series": {}, "meta": {"digitization": {"by": by, "name": "Ada Example", "date": now}, **review}})
+    (d / "fig1.json").write_text(trace("human"))
+    (d / "fig2.json").write_text(trace("agent"))
+    (d / "bad.json").write_text("{")
+    (d / "odd.json").write_text('{"meta": {"digitization": 3, "review": []}}')
+    assert did(root) == [("demo", "Ada Example", None, [("traced", "fig1")])]
+    (d / "fig2.json").write_text(trace("agent", review={"reviewed_by": "human", "name": "Bo", "date": now, "complete": True}))
+    assert ("demo", "Bo", None, [("checked", "fig2")]) in did(root)
+    # on a branch that isn't checked out, too, and once however many branches hold it
+    branch(root, "traces")
+    commit(root)
+    _git(root, "switch", "-q", "-")
+    assert not d.exists() and {x[3][0] for x in did(root)} == {("traced", "fig1"), ("checked", "fig2")}
+
+
 # -- contact cards ---------------------------------------------------------------------------------------
 
 
