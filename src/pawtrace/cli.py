@@ -1273,7 +1273,23 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--url-file", help="write the server URL (it holds the session token as ?t=) to this file, mode 0600; it's printed only to a terminal")
     s.add_argument("--json", action="store_true", help=argparse.SUPPRESS)
     s.set_defaults(fn=cmd_serve)
+
+    s = sub.add_parser("open", parents=[common], help="open tabs in the running desktop app, in the background (through its `pawtrace serve`)")
+    s.add_argument("page", nargs="+", help="a page (digitize/<session>, paper/<id>, panel/<paper>/<panel>, @<project>/overview, …) or a file's path in the app's tree")
+    s.add_argument("--window", default="main", help="main (default), second (the newest second window, made if there's none), new, or a window's id from an earlier answer")
+    s.add_argument("--show", action="store_true", help="bring the window and the tab forward (default: nothing on screen changes focus)")
+    s.add_argument("--url-file", help="the file `pawtrace serve --url-file` wrote (default: $PAWTRACE_URL)")
+    s.set_defaults(fn=cmd_open)
     return p
+
+
+def cmd_open(args: argparse.Namespace) -> int:
+    from .webui.opencmd import OpenError, run
+
+    try:
+        return run(args, lambda obj, text: _emit(args, obj, text))
+    except OpenError as exc:
+        raise CliError(str(exc)) from None
 
 
 def cmd_serve(args: argparse.Namespace) -> int:

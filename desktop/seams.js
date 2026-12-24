@@ -60,11 +60,45 @@ function seamSettings(raw, platform = process.platform, env = process.env) {
   return null;
 }
 
-/** Linux: a seams-service file's text → seams. Anything malformed = no seams. */
-function seamsFromFile(text) {
+/** A seams-service file's window list: every key, the focused window's and the one the top-level
+ *  sides are about (null: the service doesn't say, or several windows show). */
+function windowsInFile(text) {
   try {
-    const v = JSON.parse(text);
+    const { windows, active, window: sole } = JSON.parse(text);
+    return {
+      keys: windows && typeof windows === "object" ? Object.keys(windows) : [],
+      active: typeof active === "string" ? active : null,
+      sole: typeof sole === "string" ? sole : null,
+    };
+  } catch {
+    return { keys: [], active: null, sole: null };
+  }
+}
+
+/** Which of the file's windows each of ours is. Nothing tells a Wayland app its window's address, so a
+ *  window without a key yet takes the one new key, or the focused window takes the focused key; anything
+ *  less certain waits. `dead`: closed windows' keys the file may still list for a moment. */
+function claimKeys(states, { keys, active }, dead = new Set()) {
+  for (const k of [...dead]) if (!keys.includes(k)) dead.delete(k);
+  const taken = new Set(states.map((s) => s.key).filter(Boolean));
+  let free = keys.filter((k) => !taken.has(k) && !dead.has(k));
+  let open = states.filter((s) => !s.key);
+  const focused = open.find((s) => s.focused());
+  if (focused && free.includes(active)) {
+    focused.key = active;
+    free = free.filter((k) => k !== active);
+    open = open.filter((s) => s !== focused);
+  }
+  if (open.length === 1 && free.length === 1) open[0].key = free[0];
+}
+
+/** Linux: a seams-service file's text → seams of the app's one window, or of window `of` among several
+ *  (its own record in `windows`). Anything malformed = no seams. */
+function seamsFromFile(text, of) {
+  try {
+    let v = JSON.parse(text);
     if (!v || typeof v !== "object") return NO_SEAMS;
+    if (of !== undefined && of !== v.window) v = { ...((v.windows || {})[of] || {}), window: of, windows: v.windows };
     const { left, right, leftPid, rightPid, window: key, windows } = v;
     const idOk = (id) => id === null || id === undefined || Number.isInteger(id);
     if (typeof left !== "boolean" || typeof right !== "boolean" || !idOk(leftPid) || !idOk(rightPid)) return NO_SEAMS;
@@ -150,6 +184,8 @@ function payloadOf(seams, own, edgesOf) {
   return { ...out, ...joinedOf(seams, own, edgesOf) };
 }
 
+const groups = new Map(); // id → the windows that share it
+
 function windowId(win, platform = process.platform) {
   if (platform === "linux") return process.pid; // the pid the seams service keys by
   const h = win.getNativeWindowHandle();
@@ -183,6 +219,13 @@ function startSeams(win, raw, send) {
   const settings = seamSettings(raw);
   if (!settings) return null;
   const id = windowId(win);
+  // Linux: the app's windows share one id (its pid), so one neighbours file and one edges file.
+  const group = groups.get(id) || { states: new Set(), dead: new Set(), sole: null, written: "" };
+  groups.set(id, group);
+  const state = { key: null, own: NO_EDGES, focused: () => !win.isDestroyed() && win.isFocused() };
+  group.states.add(state);
+  /** The window whose tabs a neighbour can share a line with: the only one, or the only one showing. */
+  const shares = () => (group.states.size === 1 ? state : [...group.states].find((s) => s.key && s.key === group.sole));
   const edgesFile = (other) => (settings.edgesDir ? path.join(settings.edgesDir, `${other}.json`) : null);
   const readEdges = (other) => {
     const f = edgesFile(other);
@@ -194,8 +237,6 @@ function startSeams(win, raw, send) {
     }
   };
   let seams = NO_SEAMS;
-  let own = NO_EDGES;
-  let written = "";
   let sent = "";
   let stopped = false;
   let timer;
@@ -204,18 +245,19 @@ function startSeams(win, raw, send) {
   const writeOwn = () => {
     const f = edgesFile(id);
     if (!f) return;
-    const text = JSON.stringify({ left: own.left, right: own.right });
-    if (text === written && fs.existsSync(f)) return;
+    const { left, right } = (shares() || { own: NO_EDGES }).own;
+    const text = JSON.stringify({ left, right });
+    if (text === group.written && fs.existsSync(f)) return;
     try {
       fs.mkdirSync(settings.edgesDir, { recursive: true, mode: 0o700 });
       fs.writeFileSync(`${f}.tmp`, text);
       fs.renameSync(`${f}.tmp`, f);
-      written = text;
+      group.written = text;
     } catch {
-      written = ""; // a neighbour reading it can block the rename on Windows; retried next update
+      group.written = ""; // a neighbour reading it can block the rename on Windows; retried next update
     }
   };
-  const current = () => payloadOf(seams, own, readEdges);
+  const current = () => payloadOf(seams, shares() === state ? state.own : NO_EDGES, readEdges);
   const update = () => {
     if (stopped || win.isDestroyed()) return;
     writeOwn();
@@ -229,7 +271,14 @@ function startSeams(win, raw, send) {
   const readNeighbors = () =>
     new Promise((resolve) => {
       if (settings.kind === "file") {
-        fs.readFile(path.join(settings.neighborsDir, `${id}.json`), "utf8", (err, text) => resolve(err ? NO_SEAMS : seamsFromFile(text)));
+        fs.readFile(path.join(settings.neighborsDir, `${id}.json`), "utf8", (err, text) => {
+          if (err || stopped) return resolve(NO_SEAMS);
+          const listed = windowsInFile(text);
+          claimKeys([...group.states], listed, group.dead);
+          group.sole = listed.sole;
+          if (group.states.size === 1) return resolve(seamsFromFile(text));
+          resolve(state.key ? seamsFromFile(text, state.key) : NO_SEAMS);
+        });
         return;
       }
       execFile(settings.komorebic, ["state"], { windowsHide: true, timeout: 1500, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
@@ -266,13 +315,17 @@ function startSeams(win, raw, send) {
   return {
     current,
     setEdges(edges) {
-      own = { left: !!(edges && edges.left === true), right: !!(edges && edges.right === true) };
+      state.own = { left: !!(edges && edges.left === true), right: !!(edges && edges.right === true) };
       update();
     },
     stop() {
       stopped = true;
       clearTimeout(timer);
       for (const u of unwatch) u();
+      group.states.delete(state);
+      if (state.key) group.dead.add(state.key);
+      if (group.states.size) return; // the windows left write the file from here
+      groups.delete(id);
       const f = edgesFile(id);
       for (const p of f ? [f, `${f}.tmp`] : []) {
         try {
@@ -285,4 +338,4 @@ function startSeams(win, raw, send) {
   };
 }
 
-module.exports = { startSeams, seamSettings, seamsFromFile, seamsFromKomorebi, parseEdges, joinedOf, payloadOf, expandPath, NO_SEAMS };
+module.exports = { startSeams, seamSettings, seamsFromFile, windowsInFile, claimKeys, seamsFromKomorebi, parseEdges, joinedOf, payloadOf, expandPath, NO_SEAMS };

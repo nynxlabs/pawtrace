@@ -10,6 +10,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test test/*.test.js",
+    "test:windows": "xvfb-run -a electron --no-sandbox --ozone-platform=x11 test/e2e/windows.js",
     "dist:linux": "electron-builder --linux dir --x64",
     "dist:linux-arm64": "electron-builder --linux dir --arm64",
     "dist:win": "electron-builder --win dir --x64",
@@ -23,7 +24,7 @@
     "appId": "app.pawtrace.desktop",
     "productName": "pawtrace",
     "directories": { "output": "release" },
-    "files": ["main.js", "preload.js", "connection.js", "seams.js", "device.js", "waiting.html", "package.json"],
+    "files": ["main.js", "preload.js", "connection.js", "commands.js", "seams.js", "device.js", "waiting.html", "package.json"],
     "extraResources": [{ "from": "resources/icon.png", "to": "icon.png" }],
     "linux": { "executableName": "pawtrace", "icon": "resources/icon.png", "category": "Science" },
     "win": { "icon": "resources/icon.png", "signExecutable": false },

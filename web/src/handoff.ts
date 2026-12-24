@@ -1,0 +1,73 @@
+// Tabs moving between the desktop app's windows. A tab's view loads afresh in the other window, so
+// whatever it holds that isn't saved has to be handed over first: a trace's page keeps its clicks on the
+// server (digitize.html `pawtraceTrace`), a form with edits says it must be saved. Also the names of the
+// open digitize sessions, for their tabs' titles.
+
+import { hasUnsavedEdits, type Tab, tabTitle } from "densk-core";
+import { useEffect } from "react";
+import { get } from "./api";
+
+/** What a mounted view with state of its own offers. `hold` resolves to why it can't move, or null. */
+type Holder = { unsaved: () => boolean; hold: () => Promise<string | null>; release: () => void };
+const holders = new Map<string, Set<Holder>>(); // by tab path
+const holdersOf = (tabs: readonly Tab[]) => tabs.flatMap((t) => [...(holders.get(t.path ?? "") ?? [])]);
+
+/** Registers the view at `path` while it's mounted (null: nothing to hand over right now). */
+export function useHolder(path: string, holder: Holder | null): void {
+  useEffect(() => {
+    if (!holder) return;
+    const set = holders.get(path) ?? new Set();
+    holders.set(path, set.add(holder));
+    return () => {
+      set.delete(holder);
+      if (!set.size) holders.delete(path);
+    };
+  }, [path, holder]);
+}
+
+/** The Workbench's `holdTabs`. */
+export async function holdTabs(tabs: readonly Tab[]): Promise<{ problem?: string; release: () => void }> {
+  const all = holdersOf(tabs);
+  const release = () => all.forEach((h) => h.release());
+  const problems = await Promise.all(all.map((h) => h.hold().catch((err: Error) => `Not moved: ${err.message}`)));
+  const problem = problems.find((p) => p !== null);
+  return problem ? { problem, release } : { release };
+}
+
+/** Titles of the tabs holding something that isn't in a file. */
+export const unsavedIn = (tabs: readonly Tab[]): string[] => [
+  ...new Set(tabs.filter((t) => hasUnsavedEdits(t.path) || holdersOf([t]).some((h) => h.unsaved())).map((t) => tabTitle(t.path))),
+];
+
+// -- digitize sessions' names ("Biswas 2024 · Fig. 6") --------------------------------------------------
+
+let names: ReadonlyMap<string, string> = new Map();
+const asked = new Set<string>();
+const listeners = new Set<() => void>();
+let timer = 0;
+
+/** A session's name once known; asks the server for it the first time (the tab says "Digitize" until then). */
+export function sessionTitle(id: string): string | undefined {
+  if (!names.has(id) && !asked.has(id)) {
+    asked.add(id);
+    window.clearTimeout(timer);
+    timer = window.setTimeout(load, 0); // one request for a strip full of them
+  }
+  return names.get(id);
+}
+
+async function load(): Promise<void> {
+  try {
+    const { sessions } = await get<{ sessions: { id: string; name: string }[] }>("/api/digitize/sessions");
+    names = new Map([...names, ...sessions.map((s) => [s.id, s.name] as const)]);
+    for (const l of listeners) l();
+  } catch {
+    timer = window.setTimeout(load, 5000); // the server is away: ask again
+  }
+}
+
+export const sessionTitles = () => names;
+export const subscribeSessionTitles = (listener: () => void) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};

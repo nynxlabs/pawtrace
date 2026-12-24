@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const os = require("node:os");
 const path = require("node:path");
-const { seamSettings, seamsFromFile, seamsFromKomorebi, joinedOf, payloadOf, parseEdges, expandPath, NO_SEAMS } = require("../seams");
+const { seamSettings, seamsFromFile, windowsInFile, claimKeys, seamsFromKomorebi, joinedOf, payloadOf, parseEdges, expandPath, NO_SEAMS } = require("../seams");
 
 test("seams are off without settings", () => {
   for (const raw of [undefined, null, false, "yes", [], {}]) assert.equal(seamSettings(raw, "linux"), null);
@@ -49,4 +49,40 @@ test("joined lines and the page payload", () => {
   });
   assert.deepEqual(parseEdges('{"left":true,"right":false}'), { left: true, right: false });
   assert.equal(parseEdges('{"left":true}'), null);
+});
+
+test("two windows of one process: each reads its own record", () => {
+  const rec = (left, leftPid, right, rightPid) => ({ left, leftPid, right, rightPid, screenLeft: !left, screenRight: !right });
+  const both = JSON.stringify({ left: false, right: false, leftPid: null, rightPid: null, window: null, active: "0xb", windows: { "0xa": rec(true, 7, false, null), "0xb": rec(false, null, true, 8) } });
+  assert.deepEqual(seamsFromFile(both, "0xa"), { left: true, right: false, leftId: 7, rightId: null, screenLeft: false, screenRight: true });
+  assert.deepEqual(seamsFromFile(both, "0xb"), { left: false, right: true, leftId: null, rightId: 8, screenLeft: true, screenRight: false });
+  assert.deepEqual(seamsFromFile(both, "0xc"), NO_SEAMS); // hidden or gone
+  assert.deepEqual(windowsInFile(both), { keys: ["0xa", "0xb"], active: "0xb", sole: null });
+  assert.deepEqual(windowsInFile("nope"), { keys: [], active: null, sole: null });
+});
+
+test("which window is which: the new key goes to the new window", () => {
+  const a = { key: null, focused: () => true };
+  const b = { key: null, focused: () => false };
+  claimKeys([a], { keys: ["0xa"], active: null });
+  assert.equal(a.key, "0xa");
+  claimKeys([a, b], { keys: ["0xa"], active: "0xa" }); // b isn't mapped yet
+  assert.equal(b.key, null);
+  claimKeys([a, b], { keys: ["0xa", "0xb"], active: "0xa" });
+  assert.deepEqual([a.key, b.key], ["0xa", "0xb"]);
+  // two unknown at once: only the focused one can be told
+  const c = { key: null, focused: () => false };
+  const d = { key: null, focused: () => true };
+  claimKeys([c, d], { keys: ["0xc", "0xd"], active: null });
+  assert.deepEqual([c.key, d.key], [null, null]);
+  claimKeys([c, d], { keys: ["0xc", "0xd"], active: "0xd" });
+  assert.deepEqual([c.key, d.key], ["0xc", "0xd"]);
+  // a closed window's key, still listed, isn't the next window's
+  const e = { key: null, focused: () => false };
+  const dead = new Set(["0xb"]);
+  claimKeys([a, e], { keys: ["0xa", "0xb"], active: null }, dead);
+  assert.equal(e.key, null);
+  claimKeys([a, e], { keys: ["0xa"], active: null }, dead);
+  claimKeys([a, e], { keys: ["0xa", "0xb"], active: null }, dead); // the address used again
+  assert.equal(e.key, "0xb");
 });

@@ -1,6 +1,6 @@
 # pawtrace desktop
 
-A desktop window over `pawtrace serve` ([docs/api.md](../docs/api.md)). The shell is small on
+Desktop windows over `pawtrace serve` ([docs/api.md](../docs/api.md)). The shell is small on
 purpose: it finds or starts a server, keeps the session token in memory, and shows whatever
 front end that server serves at `/`. So when the front end changes, the app doesn't.
 That front end is pawtrace's web app on densk-core (`../web/`). The preload also hands the page
@@ -42,6 +42,26 @@ machine with the data starts the connection, so this one needs no ssh key and no
 port, and nothing listens beyond loopback on either end.
 
 **An already running server:** `PAWTRACE_URL=http://127.0.0.1:P/?t=<token> pawtrace`.
+
+## Several windows
+
+Right-click a tab for **Move to new window**, **Move this and tabs to the right to new window** and
+**Move to main window** (or whichever other window is open), or drag a tab out of the window. Each
+window keeps its own tabs. Closing one while others are open gives its tabs back: to the main window,
+or, when it's the main window that closes, to the one used last. A window that gives its last tab
+away closes. Four windows at most: each keeps a connection open, and Chromium allows six per server.
+
+**Unsaved clicks move with a trace.** The digitize page keeps its state on the server, in memory only
+(the clicks, axis values, undo steps and view), so the page in the other window carries on where this
+one was. If that can't be done (the server is away, or the same trace changed in two windows), the tab
+stays and says so. Edited files are saved before a move; settings with edits must be saved first. The
+last window, and quitting, ask before anything unsaved is lost. A trace's clicks also survive closing
+its tab: open it again from Figures, *Open digitize sessions*, until the server stops.
+
+**Opening tabs from outside:** `pawtrace open` ([docs/api.md](../docs/api.md) § The desktop app) asks
+the app through its server. It works in the background by default. A window opened that way has the
+title `pawtrace (background)` until it's on screen. Wayland lets the window manager decide what gets
+focus, so on one that focuses new windows, add a rule that doesn't for that initial title.
 
 ## What stays where
 
@@ -87,14 +107,18 @@ the two windows draw one shared line between them (each draws half). It's off un
   `{"left": bool, "right": bool, "leftPid": int|null, "rightPid": int|null}`. `left`/`right`
   say that side touches a partner app; `leftPid`/`rightPid` name it. It may add
   `"window": addr, "windows": {addr: {"screenLeft": bool, "screenRight": bool}}` to say which
-  sides are the monitor's edge.
+  sides are the monitor's edge. For an app with several windows, each `windows` record also holds that
+  window's own `left`/`right`/`leftPid`/`rightPid`, `"active"` is the focused window's address, and
+  `"window"` the only one showing (null when several are; the top-level sides are about it). Without
+  those records, a second window turns the seams off.
 - **Windows:** pawtrace asks the komorebi tiling window manager (`komorebic state`) and treats
   the windows of `"apps": ["other.exe", …]` as partners. `"komorebic"` sets the path (default:
   from `PATH`).
 - **Shared lines:** with `edgesDir`, pawtrace writes `<edgesDir>/<id>.json` =
   `{"left": bool, "right": bool}` (its first / last tab is active at that edge; id = pid on
   Linux, window handle on Windows) and reads its neighbour's. Without `edgesDir` you get the
-  dropped outline only.
+  dropped outline only. On Linux one file stands for the whole app, so while two of its windows show,
+  it says neither edge is active and each window draws its own line.
 
 `{runtime}` is `$XDG_RUNTIME_DIR` (else the OS temp folder), `{tmp}` the OS temp folder, and a
 leading `~` your home. The files hold booleans and ids only, no titles or content. Not on macOS.
@@ -107,7 +131,8 @@ npm run dist:linux          # release/linux-unpacked (x64)
 npm run dist:linux-arm64    # release/linux-arm64-unpacked
 npm run dist:win            # release/win-unpacked
 npm run dist:mac            # release/mac-arm64 (unsigned)
-npm test                    # the connection tests (plain node)
+npm test                    # plain node: connection, commands, seams
+npm run test:windows        # the real app with several windows, on a private X server (Linux, xvfb)
 ```
 
 The window has no frame, and the front end draws its own title row. Keys follow the front

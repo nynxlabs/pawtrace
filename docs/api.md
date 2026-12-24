@@ -153,6 +153,7 @@ checkouts are read-only unless `--write-checkout`. Generated files (`STATUS.md`,
 | POST | `/api/files/open` | `{space, path}`: runs `--edit-cmd` with `{path}` = the absolute path (argv, no shell); 409 when there's no `--edit-cmd` |
 | GET | `/api/state?key=` | `{key, value}` (without `key`: `{state: {…}}`) |
 | POST | `/api/state` | `{key, value}`: stores a JSON value (`null` deletes it). Keys are 1–64 chars of `a-z 0-9 . _ -`; each value is at most 256 KiB, the whole store at most 1 MiB. One 0600 file per project under `$XDG_STATE_HOME/pawtrace/ui/`, outside the project |
+| GET | `/api/digitize/sessions` | `{sessions: [{id, name, unsaved}]}`: every open digitize session, whichever project's; `name` is the tab's title ("Doe 2024 · Fig. 6"), `unsaved` = it holds clicks that aren't in a file |
 | GET | `/api/stamp?co=` | `{stamp, theme}`: both change when the project's files, the notes or the theme change, so a front end knows when to refetch |
 | POST | `/api/quit` | stops the server |
 
@@ -189,12 +190,30 @@ identical requests in flight share one build, and run records are read once whil
 | GET | `/api/review?co=` | `pawtrace review --json`: `{root, pending, unknown, items: [{paper, panel, kind, name, state, detail, figure, made, source, gates, path, ai_never, also?, command?, start?, problems?}], compare: [{paper, panel, figure, path, gates, start}], errors}`. `start` is the body for `/api/digitize/start` that opens the entry's guided check; `compare` lists figures a person traced whose gates still wait for a compare decision |
 | GET | `/f/<key>?t=` | an image or PDF a view listed, by the opaque key in its `url` field (also for files outside every space, e.g. an images folder set with `${var}`) |
 | POST | `/api/overlay` | `{co, panel}`: `pawtrace overlay` for the latest run; returns `{out, run, url, file, warnings}` |
-| POST | `/api/digitize/start` | `{co, mode: new|review, image: {root, rel}, panel, reference, figure, out, by, page, crop, options}` → `{id, title, out, note}`. The output must land in a checkout or a notes folder. `figure` (a label from the panel's `figures:` or its gates' `source.figure`) makes it a guided check: no image needed, `out` defaults to the gates' digitization file |
-| GET/POST | `/dz/<id>/…` | one digitize session: its page (`/dz/<id>/?t=`), `image`, `api/session` (with `guide`, the step list, for a guided check), `api/place`, `api/preview`, `api/save`, `api/compare` (guided check: `{figure, rows: [{gate, check, required, why, read, trace, passes, thresholds, suggest, suggest_note?, decided, error}], panel_sha256, digitization_sha256, can_decide}`), `api/decide` (`{gate, action: accept|keep, thresholds?, panel_sha256?, digitization_sha256?, note?}`: writes that gate in the panel YAML; refused for agent sessions, read-only servers, a changed panel or trace, and threshold changes on a preregistered panel), `api/quit` |
+| POST | `/api/digitize/start` | `{co, mode: new|review, image: {root, rel}, panel, reference, figure, out, by, page, crop, options}` → `{id, title, name, out, note}`. The output must land in a checkout or a notes folder. `figure` (a label from the panel's `figures:` or its gates' `source.figure`) makes it a guided check: no image needed, `out` defaults to the gates' digitization file |
+| GET/POST | `/dz/<id>/…` | one digitize session: its page (`/dz/<id>/?t=`), `image`, `api/session` (with `guide`, the step list, for a guided check), `api/draft` (the page's state, saved or not, in memory only, so it can carry on in another window: GET → `{rev, state}`; POST `{base, state}` → `{rev}`, or 409 `{error, rev}` when `base` isn't the newest rev), `api/place`, `api/preview`, `api/save`, `api/compare` (guided check: `{figure, rows: [{gate, check, required, why, read, trace, passes, thresholds, suggest, suggest_note?, decided, error}], panel_sha256, digitization_sha256, can_decide}`), `api/decide` (`{gate, action: accept|keep, thresholds?, panel_sha256?, digitization_sha256?, note?}`: writes that gate in the panel YAML; refused for agent sessions, read-only servers, a changed panel or trace, and threshold changes on a preregistered panel), `api/quit` |
 
 The digitize page is the one page the server still serves. A front end shows it in a frame.
 Its CSP allows framing by this server's own origin and by any origin listed with
 `--frame-ancestor` (wildcards are refused).
+
+## The desktop app
+
+Tabs can be opened in the running desktop app ([desktop/](../desktop/README.md)) from outside, for
+example by a script that lines up figures to trace:
+
+```bash
+pawtrace open digitize/<session> paper/<id> --window new --url-file FILE   # or PAWTRACE_URL
+```
+
+`FILE` is what `pawtrace serve --url-file` wrote. It works in the background: tabs go to the end of the
+window, the tab in front stays, and no window is raised unless `--show` is given.
+
+| Method | Path | Returns / does |
+|---|---|---|
+| POST | `/api/app/open` | `{pages, window?, show?}` → `{window, opened: [page], already: [{page, window}]}` once the app has done it. `pages` (up to 50): pawtrace pages (`digitize/<id>`, `paper/<id>`, `panel/<paper>/<panel>`, `@<slug>/overview`, …, with or without `pawtrace:`) or files' tree paths. `window`: `main` (default), `second` (the newest other window, made if there's none), `new`, or an id from an earlier answer. A page that's open in some window stays there (`already`). 404 for an unknown page, session or file, 409 when no app is connected or it can't, 504 when it doesn't answer in 20 s |
+| GET | `/api/app/events` | the app's side: server-sent `command` events `{id, do: "open", pages, window, show}`. With several apps connected, the newest gets them |
+| POST | `/api/app/answer` | the app's answer: `{id, result}` or `{id, error}` |
 
 **Review forms** in notes folders are markdown: a block per item with a bold head line
 (``**`item.id`** · §2``) and a mark line (`- [ ] agree  - [ ] disagree  - [ ] unsure  note: …`).

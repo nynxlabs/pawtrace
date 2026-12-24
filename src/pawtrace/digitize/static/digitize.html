@@ -184,7 +184,7 @@ const cv = $("#view"), ctx = cv.getContext("2d"), loupe = $("#loupe"), lctx = lo
 async function api(path, body) {
   const r = await fetch(path, { method: body === undefined ? "GET" : "POST", headers: { ...(TOKEN && { "X-Pawtrace-Token": TOKEN }), "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   const j = await r.json().catch(() => ({ error: r.statusText }));
-  if (!r.ok) throw new Error(j.error || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { status: r.status });
   return j;
 }
 
@@ -225,19 +225,104 @@ const fmt = (v) => v == null || !isFinite(v) ? "—" : (Math.abs(v) >= 1e5 || (M
 
 // ---------------------------------------------------------------- state + undo
 function snapshot() { return JSON.stringify({ cal: S.cal, series: S.series, active: S.active }); }
-function pushUndo() { undoStack.push(snapshot()); if (undoStack.length > 300) undoStack.shift(); redoStack = []; dirty = true; }
+function pushUndo() { undoStack.push(snapshot()); if (undoStack.length > 300) undoStack.shift(); redoStack = []; dirty = true; touch(); }
 function restore(s) { const o = JSON.parse(s); S.cal = o.cal; S.series = o.series; S.active = Math.min(o.active, S.series.length - 1); sel = null; syncSide(); draw(); schedulePreview(); }
-function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()); dirty = true; }
-function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()); dirty = true; }
+function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()); dirty = true; touch(); }
+function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()); dirty = true; touch(); }
 const active = () => S.series[S.active];
 function newSeries(name, kind, color) {
   const i = S.series.length;
   return { name: name || "series" + (i + 1), kind: kind || "curve", color: color || [...PALETTE[i % PALETTE.length], 255], labels: "", points: [] };
 }
 
+// ---------------------------------------------------------------- draft: the clicks not saved yet, kept on the server
+// The server holds this page's state in memory (never in a file), so the trace carries on in another
+// window, in a reopened tab or after a reload. Sent a moment after each edit, and in full (with the undo
+// steps) by hold(), which a front end calls before it moves the tab. Two pages on one session follow each other.
+let draftRev = 0, edits = 0, sentEdits = 0, held = false, clash = false, draftTimer = null, draftQueue = Promise.resolve(true);
+const draftChan = new BroadcastChannel("pawtrace-draft:" + location.pathname);
+function touch() { edits++; clearTimeout(draftTimer); if (!held) draftTimer = setTimeout(() => sendDraft(false), 400); }
+function draftState(full) {
+  return { cal: S.cal, series: S.series, active: S.active, dirty, saved, placedOnce, tool, calNext, reviewed: $("#reviewed").checked,
+           snap: { on: $("#snap").checked, color: $("#snapcolor").value, tol: $("#snaptol").value, rad: $("#snaprad").value },
+           view: { k: view.k, at: toImg(stageSize[0] / 2, stageSize[1] / 2) }, ...(full && { undo: undoStack.slice(-100), redo: redoStack.slice(-100) }) };
+}
+// Resolves whether the server has everything done up to now.
+function sendDraft(full) {
+  clearTimeout(draftTimer);
+  draftQueue = draftQueue.then(async () => {
+    if (clash) return false;
+    if (!dirty && !draftRev) return true;  // nothing but what the files already say
+    const n = edits;
+    try {
+      const r = await api("api/draft", { base: draftRev, state: draftState(full) });
+      draftRev = r.rev; sentEdits = n; draftChan.postMessage(draftRev);
+      return true;
+    } catch (err) {
+      if (err.status === 409) showClash();
+      else if (!held && err.status !== 404) draftTimer = setTimeout(() => sendDraft(false), 5000);  // the server is away: try again
+      return false;
+    }
+  });
+  return draftQueue;
+}
+function applyDraft(d) {
+  S.cal = d.cal; S.series = d.series; S.active = Math.min(d.active, S.series.length - 1); sel = null;
+  dirty = d.dirty; saved = d.saved; placedOnce = d.placedOnce; tool = d.tool; calNext = d.calNext; pickMode = false;
+  $("#reviewed").checked = d.reviewed;
+  $("#snap").checked = d.snap.on; $("#snapcolor").value = d.snap.color; $("#snaptol").value = d.snap.tol; $("#snaprad").value = d.snap.rad;
+  if (d.undo) { undoStack = d.undo; redoStack = d.redo; }
+}
+// The newest state another window sent.
+async function pullDraft() {
+  const d = await api("api/draft").catch(() => null);
+  if (!d?.state || d.rev <= draftRev) return;
+  const before = snapshot();
+  applyDraft(d.state); draftRev = d.rev; sentEdits = edits;
+  if (!d.state.undo) undoStack.push(before);  // Ctrl+Z goes back to what this window showed
+  syncSide(); draw();
+}
+draftChan.onmessage = (e) => {
+  if (held || clash || !SESSION || !(e.data > draftRev)) return;
+  if (edits !== sentEdits) showClash(); else pullDraft();
+};
+function showClash() {
+  if (clash) return;
+  clash = true;
+  const d = document.createElement("div"); d.className = "note"; d.id = "clash";
+  d.innerHTML = 'This trace also changed in another window, and only one version can go on. <button data-v="theirs">Use the other window\'s</button> <button data-v="mine">Keep this one</button>';
+  d.addEventListener("click", async (e) => {
+    const v = e.target.dataset?.v; if (!v) return;
+    const latest = await api("api/draft").catch(() => null); if (!latest) return;
+    clash = false; d.remove();
+    if (v === "theirs") { draftRev = 0; await pullDraft(); }
+    else { draftRev = latest.rev; sendDraft(true); }
+  });
+  $("#notes").appendChild(d);
+}
+// For the front end around this page (same origin).
+window.pawtraceTrace = {
+  unsaved: () => dirty,
+  /** Sends what isn't there yet; resolves whether the server has it all. */
+  flush: () => sendDraft(true),
+  /** The tab is about to move: finish a half-typed value, stop taking input, send everything. Resolves
+   *  to null, or to why it can't move (then it takes input again). */
+  async hold() {
+    document.activeElement?.blur?.();
+    if (drag) return "Not moved: let go of the mouse in the trace first";
+    held = true; $("#app").inert = true;
+    if (await sendDraft(true)) return null;
+    this.release();
+    return clash ? "Not moved: this trace also changed in another window; pick a version in it first" : "Not moved: its newest clicks couldn't be kept. Save it first (Ctrl+S)";
+  },
+  release() { held = false; $("#app").inert = false; if (edits !== sentEdits) touch(); else pullDraft(); },
+};
+
 // ---------------------------------------------------------------- view
+let stageSize = [0, 0];  // the last one on screen (a hidden tab measures 0)
 function resize() {
   const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  if (r.width) stageSize = [r.width, r.height];
   cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); draw();
 }
@@ -593,6 +678,7 @@ function endPointer(e) {
   pointers.delete(e.pointerId);
   if (!drag) return;
   const d = drag; drag = null; stage.classList.remove("pan");
+  if (d.moved && d.type !== "pan") touch();
   if (d.type === "pinch") return;
   if (d.type === "point") {
     if (d.moved) { const p = S.series[d.h.s].points[d.h.i]; const s = snap(p.px); p.px = s.px; p.snapped = s.snapped; schedulePreview(); }
@@ -658,6 +744,7 @@ function pickColour(p) {
 
 // ---------------------------------------------------------------- keyboard
 document.addEventListener("keydown", (e) => {
+  if (held) return;
   const inField = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
   const key = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && key === "s") { e.preventDefault(); save(); return; }
@@ -738,7 +825,7 @@ $("#replace").addEventListener("click", async () => {
 
 // ---------------------------------------------------------------- residual preview + save
 let previewTimer = null;
-function schedulePreview() { if (SESSION?.mode !== "review") return; clearTimeout(previewTimer); previewTimer = setTimeout(preview, 500); }
+function schedulePreview() { if (dirty) touch(); if (SESSION?.mode !== "review") return; clearTimeout(previewTimer); previewTimer = setTimeout(preview, 500); }
 function payload() {
   const series = S.series.map((s) => ({ name: s.name, kind: s.kind, color: s.color, points: s.points.map((p) => {
     const o = { px: p.px }; if (p.label != null) o.label = p.label; if (p.err_px) o.err_px = p.err_px; if (p.src != null) o.src = p.src; if (p.moved) o.moved = true; if (p.snapped) o.snapped = true; return o; }) }));
@@ -764,7 +851,7 @@ async function save() {
   const prob = calProblem(); if (prob) { $("#savemsg").innerHTML = `<span class="err">can't save: ${esc(prob)}</span>`; return; }
   try {
     const r = await api("api/save", payload());
-    dirty = false; saved = true; cmpData = null;
+    dirty = false; saved = true; cmpData = null; touch();
     const n = Object.entries(r.series).map(([k, v]) => `${k} ${v}`).join(", ");
     $("#savemsg").innerHTML = `<span class="okc">saved ${esc(SESSION.out)}</span> <span class="muted">(${esc(n)}${r.reviewed ? ", reviewed" : ""}) ${new Date().toLocaleTimeString()}</span>`
       + (SESSION.guide?.compare ? ' <button id="go-cmp">Next: compare with the checks →</button>' : "");
@@ -774,7 +861,7 @@ async function save() {
   } catch (err) { $("#savemsg").innerHTML = `<span class="err">${esc(err.message)}</span>`; }
 }
 $("#save").addEventListener("click", save);
-$("#reviewed").addEventListener("change", () => { dirty = true; renderSteps(); });
+$("#reviewed").addEventListener("change", () => { dirty = true; touch(); renderSteps(); });
 $("#quit").addEventListener("click", async () => {
   if (dirty && !confirm("Unsaved changes. Stop anyway?")) return;
   await api("api/quit", {}).catch(() => {}); dirty = false;
@@ -836,11 +923,19 @@ window.addEventListener("resize", resize);
     S.active = Math.max(0, S.series.findIndex((s) => s.points.length < 2));
   }
   if (!S.series.length) S.series.push(newSeries());
+  const D = SESSION.draft;
+  if (D) { applyDraft(D.state); draftRev = D.rev; }
   img.onload = () => {
     const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
     const cc = c.getContext("2d", { willReadFrequently: true }); cc.drawImage(img, 0, 0); pix = cc.getImageData(0, 0, c.width, c.height);
     resize(); fit(); if (SESSION.image.view) zoomBox(SESSION.image.view);
-    setTool(calProblem() ? "calib" : "add"); if (!calProblem()) afterCal();
+    if (D) {  // carry on where the other window (or this one, before a reload) was
+      const r = cv.getBoundingClientRect(), v = D.state.view;
+      view = { k: v.k, ox: r.width / 2 - v.at[0] * v.k, oy: r.height / 2 - v.at[1] * v.k };
+      syncSide(); draw();
+      if (dirty) msg("Your unsaved clicks are here. Ctrl+S saves them.", "");
+    } else setTool(calProblem() ? "calib" : "add");
+    if (!calProblem()) afterCal();
   };
   img.src = "image" + QUERY;
 })().catch((err) => { document.body.innerHTML = `<p style="padding:20px">pawtrace digitize: ${esc(err.message)}</p>`; });

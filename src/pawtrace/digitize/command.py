@@ -66,6 +66,25 @@ def _paper_note(proj: Project | None, paper: str | None) -> str | None:
     return None
 
 
+def session_name(proj: Project | None, paper: str | None, what: str) -> str:
+    """A short name for a session's tab: "Biswas 2024 · Fig. 6" (first author and year from the paper's
+    spec, else its id), or just the figure without a paper."""
+    if not paper:
+        return what
+    meta = (Paper(paper, proj.paper_dir(paper)).spec.get("paper") if proj else None) or {}
+    authors = meta.get("authors") if isinstance(meta, dict) else None
+    first = authors[0] if isinstance(authors, list) and authors else authors
+    if not isinstance(first, str) or not first.strip() or not meta.get("year"):
+        return f"{paper} · {what}"
+    words = first.split(",")[0].split()
+    if "," not in first:  # "Given Names van der Surname": the last word and the lowercase particles before it
+        i = len(words) - 1
+        while i > 1 and words[i - 1].islower():
+            i -= 1
+        words = words[i:]
+    return f"{' '.join(words)} {meta['year']} · {what}"
+
+
 def build_session(args: Any) -> Session:
     proj = _project(args)
     panel: Panel | None = None
@@ -137,7 +156,7 @@ def build_session(args: Any) -> Session:
             title=f"check {panel.id} · {ref_name}" + (f" — {label}" if label else ""), original=original, original_info=info,
             previous=doc if out.resolve() == src.resolve() else None, focus=focus, root=proj.root,
             guide=guide(panel, label, mode="review", focus=focus, series_names=list(original)),
-            project=proj, panel_id=panel.id, figure_label=label,
+            project=proj, panel_id=panel.id, figure_label=label, name=session_name(proj, paper, label or ref_name),
         )
 
     if not args.out and not (label and panel is not None):
@@ -161,7 +180,8 @@ def build_session(args: Any) -> Session:
     return Session(figure=figure, out=out, mode="new", by=args.by, note=note, title=f"trace {title}",
                    agent=bool(getattr(args, "agent", False)), previous=previous, root=proj.root if proj else None,
                    guide=guide(panel, label, mode="new") if (panel is not None and label) else None,
-                   project=proj, panel_id=panel.id if panel else None, figure_label=label)
+                   project=proj, panel_id=panel.id if panel else None, figure_label=label,
+                   name=session_name(proj, paper, label or ref_name or image_path.name))
 
 
 def _rel(path: Path, root: Path) -> str:

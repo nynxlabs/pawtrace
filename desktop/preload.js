@@ -20,6 +20,15 @@ contextBridge.exposeInMainWorld("pawtraceDesktop", {
   seams: () => ipcRenderer.invoke("pawtrace:seams"),
   onSeams: (callback) => ipcRenderer.on("pawtrace:seams", (_event, seams) => callback(seams)),
   tabEdges: (edges) => ipcRenderer.send("pawtrace:tab-edges", { left: !!(edges && edges.left === true), right: !!(edges && edges.right === true) }),
+  // This window's id: absent for the main window, else "2", "3", …, which keys its saved tabs.
+  windowId: info.windowId || undefined,
+  // Tabs into another window (`to`: its id, "" = the main one; null = a new one); resolves whether they opened there.
+  moveTabs: (paths, to) => ipcRenderer.invoke("pawtrace:move-tabs", Array.isArray(paths) ? paths.map(String) : [], typeof to === "string" ? to : null),
+  // The app's other windows, [{id, label}], now and on every change.
+  onWindows: (callback) => {
+    ipcRenderer.on("pawtrace:windows", (_event, windows) => callback(windows));
+    ipcRenderer.send("pawtrace:windows-listen");
+  },
   // Ask the shell to reconnect (e.g. after the server restarted).
   reconnect: () => ipcRenderer.send("pawtrace:reconnect"),
 });

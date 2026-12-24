@@ -1,4 +1,4 @@
-// pawtrace desktop: one window over `pawtrace serve` (docs/api.md). The window shows whatever front end
+// pawtrace desktop: windows over `pawtrace serve` (docs/api.md). A window shows whatever front end
 // the server serves at /, so a new front end needs no change here.
 //
 //   pawtrace                         local: start `pawtrace serve` for the last project (or pick a folder)
@@ -13,6 +13,12 @@
 // "/path/to/pawtrace", "pawtrace"]); serveArgs go after `pawtrace serve <project>` (e.g. --notes DIR);
 // windowSeams turns on shared window edges with neighbouring apps (seams.js; off without it).
 //
+// Several windows: tabs move between them (the tab menu, or dragged out), each window keeps its own.
+// The first one is the main window (id ""), later ones are "2", "3", …. Closing a window while others
+// stay hands its tabs to the main one (or, for the main one, to the one used last). A trace's unsaved
+// clicks go along (digitize.html); what can't is asked about before a window closes or the app quits.
+// Commands from outside (`pawtrace open`) come through the server (commands.js).
+//
 // Secrets stay in memory: the token is held by this process and added to the server's requests
 // (X-Pawtrace-Token), never put in a URL the page keeps. On Linux Chromium's own profile (cache,
 // history, local storage) goes to $XDG_RUNTIME_DIR, a RAM-backed folder, and the page's session is
@@ -23,6 +29,7 @@ const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell } = require("e
 const fs = require("node:fs");
 const path = require("node:path");
 const conn = require("./connection");
+const { followCommands } = require("./commands");
 const { deviceClassOf, userAgentSuffix } = require("./device");
 const { startSeams } = require("./seams");
 
@@ -69,16 +76,32 @@ const projectFlag = flag("--project");
 const mode = process.env.PAWTRACE_URL ? "url" : remote.present ? "remote" : "local";
 const sessionFile = remote.value || conn.defaultSessionFile();
 
-let win = null;
-let seams = null; // seams.js, when the settings turn them on
+const MAX_WINDOWS = 4; // each keeps a change stream open, and Chromium allows 6 connections to one server
+// A window opened by a command has this title until it's on screen, so a window manager that focuses new
+// windows can be told not to (match the initial title).
+const QUIET_TITLE = "pawtrace (background)";
+const windows = new Map(); // BrowserWindow → {id, seams, opening, quiet, title}
+let lastFocused = null;
+let nextId = 2;
+let leaving = false; // the app is quitting, and may
+let stopCommands = () => {};
 let server = null; // {origin, token, child?}
+let background = "#1c1c1c";
 let tokenFor = { origin: null, token: null }; // what the request hook adds
 
+const live = () => [...windows.keys()].filter((w) => !w.isDestroyed());
+const byId = (id) => live().find((w) => windows.get(w).id === id);
+const mainWindow = () => byId("") || live()[0];
+const current = () => (live().includes(lastFocused) ? lastFocused : mainWindow());
+
 async function waiting(message) {
-  if (!win || win.isDestroyed()) return;
   const file = path.join(__dirname, "waiting.html");
-  if (!win.webContents.getURL().startsWith("file:")) await win.loadFile(file).catch(() => {});
-  await win.webContents.executeJavaScript(`document.getElementById("msg").textContent = ${JSON.stringify(message)}`).catch(() => {});
+  await Promise.all(
+    live().map(async (w) => {
+      if (!w.webContents.getURL().startsWith("file:")) await w.loadFile(file).catch(() => {});
+      await w.webContents.executeJavaScript(`document.getElementById("msg").textContent = ${JSON.stringify(message)}`).catch(() => {});
+    }),
+  );
 }
 
 // Whether the server answers: /api/health does no project work, so a server busy building a big view
@@ -96,6 +119,8 @@ async function reachable(s) {
 }
 
 async function show(s) {
+  stopCommands();
+  stopCommands = followCommands(s, runCommand);
   server = s;
   tokenFor = { origin: s.origin, token: s.token };
   try {
@@ -104,11 +129,15 @@ async function show(s) {
     const cls = deviceClassOf(app.userAgentFallback);
     const oled = snap && snap.oled && (typeof snap.oled[cls] === "boolean" ? snap.oled[cls] : snap.oled.desktop === true);
     const bg = oled ? "#000000" : snap && snap.available && snap.theme && snap.theme.colors && snap.theme.colors.bg;
-    if (typeof bg === "string" && /^#[0-9a-f]{6}$/i.test(bg)) win.setBackgroundColor(bg);
+    if (typeof bg === "string" && /^#[0-9a-f]{6}$/i.test(bg)) {
+      background = bg;
+      for (const w of live()) w.setBackgroundColor(bg);
+    }
   } catch {
     /* default colour */
   }
-  await win.loadURL(`${s.origin}/`);
+  // A page may refuse to go (a trace whose clicks aren't saved): it stays as it is.
+  await Promise.all(live().map((w) => w.loadURL(`${s.origin}/`).catch(() => {})));
 }
 
 // remote: follow the session file; reconnect when it changes or the server stops answering.
@@ -117,7 +146,7 @@ async function followRemote() {
   const missing = `Waiting for the pawtrace server.\n\nA helper on the machine with your data writes its address to\n${sessionFile}\nThis window connects on its own once it's there.`;
   await waiting(missing);
   for (;;) {
-    if (!win || win.isDestroyed()) return;
+    if (leaving || !live().length) return;
     const s = conn.readSessionFile(sessionFile);
     const key = s ? `${s.origin}|${s.token}` : null;
     if (!s) {
@@ -140,7 +169,7 @@ async function startLocal() {
   let project = projectFlag.value || config.project;
   if (!project || !fs.existsSync(path.join(project, "pawtrace.yaml"))) {
     await waiting("Pick a pawtrace project folder (the one with pawtrace.yaml).");
-    const pick = await dialog.showOpenDialog(win, { title: "Open a pawtrace project", properties: ["openDirectory"] });
+    const pick = await dialog.showOpenDialog(mainWindow(), { title: "Open a pawtrace project", properties: ["openDirectory"] });
     if (pick.canceled || !pick.filePaths[0]) return app.quit();
     project = pick.filePaths[0];
   }
@@ -152,7 +181,7 @@ async function startLocal() {
   try {
     const s = await conn.startLocal({ command, project, args, log: (line) => process.stderr.write(line) });
     s.child.on("exit", () => {
-      if (!app.isQuitting) void waiting("pawtrace serve stopped. Reopen the app to start it again.");
+      if (!leaving) void waiting("pawtrace serve stopped. Reopen the app to start it again.");
     });
     await show(s);
   } catch (err) {
@@ -170,10 +199,13 @@ function buildMenu() {
             label: "Open project…",
             visible: mode === "local",
             click: () => {
-              config.project = undefined;
-              saveConfig(config);
-              app.relaunch();
-              app.quit();
+              void inTurn(() =>
+                quit(() => {
+                  config.project = undefined;
+                  saveConfig(config);
+                  app.relaunch();
+                }),
+              );
             },
           },
           { label: "Open settings file", click: () => void shell.openPath(configFile) },
@@ -191,14 +223,223 @@ function buildMenu() {
   );
 }
 
-async function main() {
-  if (!app.requestSingleInstanceLock()) return app.quit();
-  app.on("second-instance", () => {
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.focus();
+// -- the windows' pages (web/src/App.tsx `pawtraceWindow`) --------------------------------------------
+
+/** Calls `pawtraceWindow.<name>(…args)` in a window's page once it's there; rejects after `ms`. */
+function inPage(w, name, args = [], ms = 10000) {
+  const call = `new Promise((done, fail) => {
+    const until = Date.now() + ${ms};
+    const go = () => {
+      const page = window.pawtraceWindow;
+      if (page) Promise.resolve().then(() => page[${JSON.stringify(name)}](...${JSON.stringify(args)})).then(done, fail);
+      else if (Date.now() < until) setTimeout(go, 50);
+      else fail(new Error("the page isn't ready"));
+    };
+    go();
+  })`;
+  let timer;
+  const late = new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("the window isn't answering")), ms)));
+  return Promise.race([w.webContents.executeJavaScript(call, true), late]).finally(() => clearTimeout(timer));
+}
+const hasPage = (w) => !!server && !w.isDestroyed() && w.webContents.getURL().startsWith(`${server.origin}/`);
+const openTabs = (w, paths, activate) => inPage(w, "openTabs", [paths, activate]).catch(() => false);
+
+/** Each window hears of the others, for the tab menu's "Move to …". */
+function tellWindows() {
+  const label = (w) => (windows.get(w).id === "" ? "main window" : `window ${windows.get(w).id} (${w.getTitle()})`);
+  for (const w of live()) {
+    const others = live().filter((o) => o !== w && !windows.get(o).opening);
+    w.webContents.send("pawtrace:windows", others.map((o) => ({ id: windows.get(o).id, label: label(o) })));
+  }
+}
+
+/** A new window holding `paths`, shown once they're in it; null when it can't be. `quiet`: it doesn't take focus. */
+async function openWindow(paths, { quiet = false } = {}) {
+  if (!server || leaving || windows.size >= MAX_WINDOWS) return null;
+  const near = current();
+  const at = near ? near.getNormalBounds() : {};
+  const w = createWindow({ ...at, x: at.x === undefined ? undefined : at.x + 40, y: at.y === undefined ? undefined : at.y + 40 }, String(nextId++), quiet);
+  const loaded = await w.loadURL(`${server.origin}/`).then(() => true, () => false);
+  if (!loaded || !(await openTabs(w, paths, false)) || w.isDestroyed()) {
+    if (!w.isDestroyed()) w.destroy();
+    return null;
+  }
+  windows.get(w).opening = false;
+  reveal(w, quiet);
+  tellWindows();
+  return w;
+}
+
+function reveal(w, quiet) {
+  if (!quiet) return w.show();
+  w.showInactive();
+  setTimeout(() => {
+    if (w.isDestroyed()) return;
+    windows.get(w).quiet = false;
+    w.setTitle(windows.get(w).title);
+    tellWindows();
+  }, 1000);
+}
+
+/** `pawtrace open`: pages into a window, in the background unless `show`. A page open in some window stays there. */
+async function runCommand({ do: what, pages, window: where, show: front }) {
+  if (what !== "open") throw new Error(`this pawtrace app can't do ${JSON.stringify(what)}`);
+  const holding = new Map();
+  for (const w of live()) {
+    if (hasPage(w)) for (const p of await inPage(w, "tabs").catch(() => [])) if (!holding.has(p)) holding.set(p, w);
+  }
+  const idOf = (w) => windows.get(w).id || "main";
+  const already = pages.filter((p) => holding.has(p)).map((page) => ({ page, window: idOf(holding.get(page)) }));
+  const fresh = pages.filter((p) => !holding.has(p));
+  let target = null;
+  if (fresh.length) {
+    if (where === "main") target = mainWindow();
+    else if (where === "second") target = live().filter((w) => windows.get(w).id !== "").at(-1) || null;
+    else if (where !== "new") {
+      target = byId(where);
+      if (!target) throw new Error(`no window ${where}`);
+    }
+    if (target ? !(await openTabs(target, fresh, front)) : !(target = await openWindow(fresh, { quiet: !front }))) {
+      throw new Error(windows.size >= MAX_WINDOWS ? `the app has its ${MAX_WINDOWS} windows open already` : "the window didn't open them");
+    }
+  }
+  if (front) {
+    if (!fresh.length) {
+      target = holding.get(pages.at(-1));
+      await openTabs(target, [pages.at(-1)], true);
+    }
+    raise(target);
+  }
+  return { window: target ? idOf(target) : already[0].window, opened: fresh, already };
+}
+
+function raise(w) {
+  if (!w || w.isDestroyed()) return;
+  if (w.isMinimized()) w.restore();
+  w.show();
+  w.focus();
+}
+
+// -- closing and quitting --------------------------------------------------------------------------------
+
+/** Asks before losing `what` (tab titles); true = go ahead. */
+async function mayLose(w, what, quitting) {
+  if (!what.length) return true;
+  const kept = mode === "local" ? "They'll be lost." : "Clicks in a trace stay on the pawtrace server until it restarts (Figures, Open digitize sessions). Anything else is lost.";
+  const { response } = await dialog.showMessageBox(w, {
+    type: "warning",
+    title: "pawtrace",
+    message: `Not saved: ${what.join(", ")}`,
+    detail: kept,
+    buttons: ["Keep it open", quitting ? "Quit anyway" : "Close anyway"],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return response === 1;
+}
+const unsavedOf = (w) => (hasPage(w) ? inPage(w, "unsaved", [], 5000).catch(() => ["a window that isn't answering"]) : []);
+
+async function closeWindow(w) {
+  if (w.isDestroyed()) return;
+  const others = live().filter((o) => o !== w && hasPage(o) && !windows.get(o).opening);
+  if (!others.length || !hasPage(w)) {
+    if (await mayLose(w, await unsavedOf(w), false)) gone(w);
+    return;
+  }
+  const left = await inPage(w, "handOff").catch(() => ({ paths: [], unsaved: ["a window that isn't answering"], problem: "stuck" }));
+  const to = others.find((o) => windows.get(o).id === "") || (others.includes(lastFocused) ? lastFocused : others[0]);
+  const moved = !left.problem && (!left.paths.length || (await openTabs(to, left.paths, false)));
+  if (moved || (await mayLose(w, left.unsaved, false))) gone(w);
+  else await inPage(w, "release").catch(() => {});
+}
+/** Closes for real, past the page's own "unsaved" guard: what it held is handed over or given up. */
+function gone(w) {
+  if (!w.isDestroyed()) w.destroy();
+}
+
+async function quit(first = () => {}) {
+  const what = (await Promise.all(live().map(unsavedOf))).flat();
+  if (!(await mayLose(current(), [...new Set(what)], true))) return;
+  leaving = true;
+  first();
+  if (byId("")) saveBounds(byId(""));
+  app.quit();
+}
+function saveBounds(w) {
+  config.bounds = w.getNormalBounds();
+  saveConfig(config);
+}
+
+// One at a time, so two windows closing together don't hand their tabs to each other.
+let closing = Promise.resolve();
+const inTurn = (fn) => (closing = closing.then(fn).catch((err) => console.error(err)));
+
+// -- a window ----------------------------------------------------------------------------------------------
+
+function createWindow(bounds, id, quiet = false) {
+  const w = new BrowserWindow({
+    title: quiet ? QUIET_TITLE : "pawtrace",
+    width: bounds.width || 1280,
+    height: bounds.height || 850,
+    x: bounds.x,
+    y: bounds.y,
+    backgroundColor: background,
+    autoHideMenuBar: true,
+    titleBarStyle: "hidden", // the front end draws the title row
+    icon: [path.join(process.resourcesPath || "", "icon.png"), path.join(__dirname, "resources", "icon.png")].find((f) => fs.existsSync(f)),
+    show: false,
+    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, partition: PARTITION, spellcheck: false },
+  });
+  const state = { id, seams: null, opening: id !== "", quiet, title: "pawtrace" };
+  windows.set(w, state);
+  if (process.platform === "darwin") w.setWindowButtonVisibility(false);
+  w.on("page-title-updated", (event, title) => {
+    state.title = title;
+    if (state.quiet) event.preventDefault();
+    setImmediate(tellWindows);
+  });
+  w.on("focus", () => (lastFocused = w));
+  let asked = false;
+  w.on("close", (event) => {
+    if (id === "") saveBounds(w);
+    if (leaving) return void setImmediate(() => gone(w));
+    event.preventDefault();
+    if (asked) return;
+    asked = true;
+    void inTurn(() => closeWindow(w)).finally(() => (asked = false));
+  });
+  state.seams = startSeams(w, config.windowSeams, (payload) => {
+    if (!w.isDestroyed()) w.webContents.send("pawtrace:seams", payload);
+  });
+  w.on("closed", () => {
+    if (state.seams) state.seams.stop();
+    windows.delete(w);
+    if (lastFocused === w) lastFocused = null;
+    tellWindows();
+  });
+  // Stay on the server: anything else opens in the system browser (http and https only).
+  const external = (url) => {
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
+  };
+  w.webContents.setWindowOpenHandler(({ url }) => {
+    external(url);
+    return { action: "deny" };
+  });
+  w.webContents.on("will-navigate", (event, url) => {
+    if (!server || !url.startsWith(server.origin + "/")) {
+      event.preventDefault();
+      external(url);
     }
   });
+  return w;
+}
+
+async function main() {
+  if (!app.requestSingleInstanceLock()) {
+    leaving = true;
+    return app.quit();
+  }
+  app.on("second-instance", () => raise(current()));
   await app.whenReady();
   app.userAgentFallback = app.userAgentFallback + userAgentSuffix(app.getPath("home"));
   const ses = session.fromPartition(PARTITION);
@@ -210,65 +451,38 @@ async function main() {
   });
   ses.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === "clipboard-sanitized-write"));
 
+  const sender = (event) => {
+    const w = BrowserWindow.fromWebContents(event.sender);
+    return w && windows.has(w) ? w : null;
+  };
+  const seamsOf = (event) => (sender(event) ? windows.get(sender(event)).seams : null);
   ipcMain.on("pawtrace:info", (event) => {
-    event.returnValue = { version: app.getVersion(), mode, platform: process.platform, titleBarHeight: TITLE_BAR_HEIGHT };
+    const w = sender(event);
+    event.returnValue = { version: app.getVersion(), mode, platform: process.platform, titleBarHeight: TITLE_BAR_HEIGHT, windowId: w ? windows.get(w).id : "" };
   });
-  ipcMain.on("pawtrace:show", () => {
-    if (win) {
-      if (win.isMinimized()) win.restore();
-      win.show();
-    }
-  });
+  ipcMain.on("pawtrace:show", (event) => raise(sender(event)));
   ipcMain.on("pawtrace:reconnect", () => {
     if (server) void show(server);
   });
-  ipcMain.handle("pawtrace:seams", () => (seams ? seams.current() : { left: false, right: false, joinedLeft: false, joinedRight: false }));
-  ipcMain.on("pawtrace:tab-edges", (_event, edges) => {
-    if (seams && edges && typeof edges === "object") seams.setEdges(edges);
+  ipcMain.handle("pawtrace:seams", (event) => (seamsOf(event) ? seamsOf(event).current() : { left: false, right: false, joinedLeft: false, joinedRight: false }));
+  ipcMain.on("pawtrace:tab-edges", (event, edges) => {
+    if (seamsOf(event) && edges && typeof edges === "object") seamsOf(event).setEdges(edges);
+  });
+  ipcMain.on("pawtrace:windows-listen", () => tellWindows());
+  // Tabs of one window into another (`to`: its id) or a new one (null); resolves whether they're there.
+  ipcMain.handle("pawtrace:move-tabs", async (event, paths, to) => {
+    const from = sender(event);
+    // the window's own page only, never a frame in it (a digitize page)
+    if (!from || event.senderFrame !== event.sender.mainFrame || !hasPage(from)) return false;
+    if (!Array.isArray(paths) || !paths.length || paths.length > 500 || !paths.every((p) => typeof p === "string" && p && p.length <= 4096)) return false;
+    if (to === null) return !!(await openWindow(paths));
+    const target = typeof to === "string" ? byId(to) : null;
+    return !!target && target !== from && hasPage(target) && openTabs(target, paths, true);
   });
 
-  const bounds = config.bounds || {};
-  win = new BrowserWindow({
-    title: "pawtrace",
-    width: bounds.width || 1280,
-    height: bounds.height || 850,
-    x: bounds.x,
-    y: bounds.y,
-    backgroundColor: "#1c1c1c",
-    autoHideMenuBar: true,
-    titleBarStyle: "hidden", // the front end draws the title row
-    icon: [path.join(process.resourcesPath || "", "icon.png"), path.join(__dirname, "resources", "icon.png")].find((f) => fs.existsSync(f)),
-    show: false,
-    webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, partition: PARTITION, spellcheck: false },
-  });
-  if (process.platform === "darwin") win.setWindowButtonVisibility(false);
+  const win = createWindow(config.bounds || {}, "");
   win.once("ready-to-show", () => {
     if (!process.env.PAWTRACE_DESKTOP_SCREENSHOT) win.show();
-  });
-  win.on("close", () => {
-    config.bounds = win.getNormalBounds();
-    saveConfig(config);
-  });
-  seams = startSeams(win, config.windowSeams, (payload) => {
-    if (!win.isDestroyed()) win.webContents.send("pawtrace:seams", payload);
-  });
-  win.on("closed", () => {
-    if (seams) seams.stop();
-    seams = null;
-  });
-  // Stay on the server: anything else opens in the system browser (http and https only).
-  const external = (url) => {
-    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
-  };
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    external(url);
-    return { action: "deny" };
-  });
-  win.webContents.on("will-navigate", (event, url) => {
-    if (!server || !url.startsWith(server.origin + "/")) {
-      event.preventDefault();
-      external(url);
-    }
   });
   buildMenu();
 
@@ -297,8 +511,13 @@ async function main() {
   }
 }
 
-app.on("before-quit", () => {
-  app.isQuitting = true;
+app.on("before-quit", (event) => {
+  if (leaving || !live().length) return void (leaving = true);
+  event.preventDefault(); // ask first (closing and quitting, above)
+  void inTurn(quit);
+});
+app.on("will-quit", () => {
+  stopCommands();
   if (server && server.child) server.child.kill("SIGTERM");
 });
 app.on("window-all-closed", () => app.quit());

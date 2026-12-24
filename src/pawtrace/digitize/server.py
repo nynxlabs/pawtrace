@@ -97,6 +97,10 @@ def _render_pdf(path: Path, page: int, crop: list[float] | None, dpi: int) -> by
     return buf.getvalue()
 
 
+class StaleDraft(ValueError):
+    """A draft based on an older version than the one kept."""
+
+
 @dataclass
 class Session:
     """One digitize session: a new digitization, or a review of an existing reference."""
@@ -105,6 +109,7 @@ class Session:
     out: Path
     mode: str = "new"  # new | review
     title: str = ""
+    name: str = ""  # short, for a tab: "Biswas 2024 · Fig. 6"
     by: str | None = None
     note: str | None = None  # shown on the page (e.g. the paper's ai_tools rule)
     original: dict[str, Series] = field(default_factory=dict)
@@ -120,6 +125,10 @@ class Session:
     panel_writable: bool = True  # whether the compare step may write the panel YAML
     token: str = field(default_factory=new_token)
     saves: list[dict[str, Any]] = field(default_factory=list)
+    # The page's state as it last sent it, saved or not, so the page can carry on in another window or
+    # after a reload. In memory only; ``rev`` counts the versions.
+    draft: dict[str, Any] | None = None
+    draft_rev: int = 0
 
     # -- what the page loads ---------------------------------------------------
     def describe(self) -> dict[str, Any]:
@@ -132,10 +141,29 @@ class Session:
             "focus": self.focus,
             "original": {name: _series_json(s) for name, s in self.original.items()},
             "preload": self._preload(),
+            "draft": self.get_draft(),
             "tool_version": __version__,
             "guide": self.guide,
             "saved": load_document(self.out) is not None if self.guide and self.guide.get("compare") else False,
         }
+
+    def get_draft(self) -> dict[str, Any] | None:
+        return {"rev": self.draft_rev, "state": self.draft} if self.draft is not None else None
+
+    def put_draft(self, body: dict[str, Any]) -> int:
+        """Keep the page's state if it was based on the newest one (``base``: the rev it had), so two
+        windows on one session can't undo each other's clicks unnoticed."""
+        state = body.get("state")
+        if not isinstance(state, dict):
+            raise DigitizeError("draft: state must be an object")
+        if body.get("base") != self.draft_rev:
+            raise StaleDraft("this trace changed in another window")
+        self.draft, self.draft_rev = state, self.draft_rev + 1
+        return self.draft_rev
+
+    @property
+    def unsaved(self) -> bool:
+        return bool(self.draft and self.draft.get("dirty"))
 
     def _preload(self) -> dict[str, Any] | None:
         """Calibration + pixel points from an earlier ``pawtrace digitize`` save of the same image."""
@@ -347,6 +375,8 @@ def route_get(h: GuardedHandler, sess: Session, path: str, ancestors: tuple[str,
         h.send_bytes(200, sess.figure.data, sess.figure.mime)
     elif path == "/api/session":
         h.send_json(sess.describe())
+    elif path == "/api/draft":
+        h.send_json(sess.get_draft() or {"rev": 0, "state": None})
     else:
         return False
     return True
@@ -363,6 +393,8 @@ def route_post(h: GuardedHandler, sess: Session, path: str, body: dict[str, Any]
                 doc = sess.build(body)
                 h.send_json({"residual": (doc["meta"].get("review") or {}).get("residual"),
                              "series": {k: v["n"] for k, v in doc["series"].items()}})
+            elif path == "/api/draft":
+                h.send_json({"rev": sess.put_draft(body)})
             elif path == "/api/save":
                 h.send_json(sess.save(body))
             elif path == "/api/compare":
@@ -374,6 +406,8 @@ def route_post(h: GuardedHandler, sess: Session, path: str, body: dict[str, Any]
                 on_quit()
             else:
                 return False
+    except StaleDraft as exc:
+        h.send_json({"error": str(exc), "rev": sess.draft_rev}, 409)
     except (DigitizeError, ValueError, KeyError, TypeError) as exc:
         h.send_json({"error": str(exc)}, 400)
     return True

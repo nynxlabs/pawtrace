@@ -47,6 +47,7 @@ from ..project import CONFIG_NAME, Project, ProjectError, git_top
 from . import data as dv
 from . import notes as nts
 from . import fileapi as fa
+from .applink import AppLink, open_command
 from .files import WRITE_MAX, FilesError, Space, mime_of, parse_space, sha256_bytes
 from .state import StateError, StateStore
 from .theme import Theme
@@ -548,14 +549,19 @@ class UiState:
             self.digitize[sid] = sess
             self.dz_locks[sid] = threading.Lock()
             self.dz_mine.add(sid)
-        return {"id": sid, "title": sess.title, "out": str(sess.out), "note": sess.note}
+        return {"id": sid, "title": sess.title, "name": sess.name, "out": str(sess.out), "note": sess.note}
 
     def digitize_list(self) -> list[dict[str, Any]]:
         """This project's open digitize sessions (the dict holds every project's)."""
         with self.lock:
             self.dz_mine &= self.digitize.keys()
-            return [{"id": k, "title": s.title, "out": str(s.out), "mode": s.mode, "saves": len(s.saves)}
+            return [{"id": k, "title": s.title, "name": s.name, "out": str(s.out), "mode": s.mode, "saves": len(s.saves), "unsaved": s.unsaved}
                     for k, s in self.digitize.items() if k in self.dz_mine]
+
+    def digitize_names(self) -> list[dict[str, Any]]:
+        """Every open digitize session, any project's: what a front end needs to title its tabs."""
+        with self.lock:
+            return [{"id": k, "name": s.name or s.title, "unsaved": s.unsaved} for k, s in self.digitize.items()]
 
 
 def _int_or_none(v: Any) -> int | None:
@@ -716,6 +722,10 @@ class _Handler(GuardedHandler):
                 self.send_json(fa.find(self._tree(), q.get("q", ""), int(q.get("limit") or 50)))
             elif path == "/api/events":
                 self._events()
+            elif path == "/api/digitize/sessions":
+                self.send_json({"sessions": st.digitize_names()})
+            elif path == "/api/app/events":
+                self._app_events()
             elif path in SHARED_VIEWS:
                 # a request after a write or a file change never joins a build that started before it
                 key = (id(st), path, tuple(sorted((k, v) for k, v in q.items() if k != "t")), self.server.generation())
@@ -760,6 +770,34 @@ class _Handler(GuardedHandler):
         """Server-sent events until the client goes away: ``change`` batches and ``theme`` snapshots."""
         hub = self.server.hub if self.server.workspace and not self.prefix else self.st.hub
         q = hub.subscribe()
+        try:
+            self._stream(q.get)
+        finally:
+            hub.unsubscribe(q)
+
+    def _app_events(self) -> None:
+        """The desktop app's command stream (:mod:`pawtrace.webui.applink`): ``command`` events."""
+        q = self.server.app.attach()
+        try:
+            self._stream(lambda timeout: ("command", q.get(timeout=timeout)))
+        finally:
+            self.server.app.detach(q)
+
+    def _open(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Open pages in the desktop app: checked here, done there."""
+        def is_file(path: str) -> bool:
+            try:
+                sp, rel = self._tree().split(path)
+                return sp.resolve(rel).is_file()
+            except (FilesError, KeyError):
+                return False
+
+        with self.st.lock:
+            sessions = set(self.st.digitize)
+        return self.server.app.ask(open_command(body, session=sessions.__contains__, project=self.server.states.__contains__, file=is_file))
+
+    def _stream(self, get: Callable[..., tuple[str, Any]]) -> None:
+        """Server-sent events from ``get(timeout=…)`` until the client goes away."""
         self.close_connection = True
         try:
             self.send_response(200)
@@ -771,15 +809,13 @@ class _Handler(GuardedHandler):
             self.wfile.flush()
             while not getattr(self.server, "closing", False):
                 try:
-                    event, data = q.get(timeout=15)
+                    event, data = get(timeout=15)
                     self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode())
                 except queue.Empty:
                     self.wfile.write(b": keep-alive\n\n")
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
-        finally:
-            hub.unsubscribe(q)
 
     def _app(self, path: str) -> None:
         """A front-end file (host check only): /, /assets/…, /pdfjs/…. Unknown paths without an
@@ -898,6 +934,11 @@ class _Handler(GuardedHandler):
                 self.send_json(us.save(st, body))
             elif path == "/api/digitize/start":
                 self.send_json(st.start_digitize(body))
+            elif path == "/api/app/open":
+                self.send_json(self._open(body))
+            elif path == "/api/app/answer":
+                self.server.app.answer(body)
+                self.send_json({"ok": True})
             elif path == "/api/quit":
                 self.send_json({"ok": True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -1003,6 +1044,7 @@ class UiServer(ThreadingHTTPServer):
             self.hub = fa.Hub(self.workspace_tree, lambda: fa.theme_rev(first.theme.path), lambda: fa.theme_snapshot(first.theme.path))
         self.token = token or new_token()
         self.flight = SingleFlight()
+        self.app = AppLink()
         self.writes = 0  # bumped before and after every POST and PUT (generation())
         self.writes_lock = threading.Lock()
         super().__init__(("127.0.0.1", port), _Handler)

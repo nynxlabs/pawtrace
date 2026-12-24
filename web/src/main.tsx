@@ -9,6 +9,15 @@ declare global {
   interface Window {
     /** The desktop app's preload (desktop/preload.js): title-bar mode and window facts. */
     pawtraceDesktop?: DesktopBridge & { mode?: string; version?: string };
+    /** What the desktop app calls in this window (App.tsx): its tabs, tabs from another window, and
+     *  handing its own over before it closes. */
+    pawtraceWindow?: {
+      tabs: () => string[];
+      openTabs: (paths: string[], activate: boolean) => boolean;
+      unsaved: () => Promise<string[]>;
+      handOff: () => Promise<{ paths: string[]; unsaved: string[]; problem: string | null }>;
+      release: () => void;
+    };
   }
 }
 

@@ -18,6 +18,7 @@
 
 import {
   createHttpHost,
+  flushAllSaves,
   setTabTitles,
   Workbench,
   type Host,
@@ -25,7 +26,9 @@ import {
   type TreeNode,
   type WorkbenchContext,
 } from "densk-core";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
+import { holdTabs, sessionTitles, subscribeSessionTitles, unsavedIn } from "./handoff";
 import { currentCheckoutId, get, isWorkspace, meta, projectBase } from "./api";
 import { PawtracePage, pagePath, pageTitle } from "./pages";
 
@@ -128,12 +131,40 @@ function usePawtrace(context: WorkbenchContext) {
   useEffect(() => {
     if (opened.current || !context.tree) return;
     opened.current = true;
+    if (window.pawtraceDesktop?.windowId) return; // a second window starts with the tabs it was opened for
     if (context.everyTab.every((t) => !t.path)) {
       // the first project's overview, as the sidebar names it (pawtrace:@<slug>/overview in a workspace)
       const first = pagesIn(context.tree).find((p) => p.endsWith("overview"));
       context.open(first ?? `${SCHEME}overview`);
     }
   }, [context.tree, context.everyTab, context]);
+  // What the desktop app asks of this window (desktop/windows.js), and nothing in a browser.
+  useEffect(() => {
+    if (!window.pawtraceDesktop) return;
+    let release = () => {};
+    const tabs = () => ctx.current.everyTab.filter((t) => t.path);
+    window.pawtraceWindow = {
+      tabs: () => tabs().map((t) => t.path!),
+      openTabs: (paths, activate) => {
+        flushSync(() => ctx.current.addTabs(paths, activate));
+        return true;
+      },
+      unsaved: async () => {
+        await flushAllSaves();
+        return unsavedIn(tabs());
+      },
+      handOff: async () => {
+        await flushAllSaves();
+        const held = await holdTabs(tabs());
+        release = held.release;
+        return { paths: tabs().map((t) => t.path!), unsaved: unsavedIn(tabs()), problem: held.problem ?? null };
+      },
+      release: () => release(),
+    };
+    return () => {
+      delete window.pawtraceWindow;
+    };
+  }, []);
   useEffect(() => {
     // digitize.html (same origin, in a frame) forwards Ctrl+K/Q/R/digits/Tab/[ ]/PageUp/Down and Ctrl's release
     const onMessage = (event: MessageEvent) => {
@@ -148,11 +179,13 @@ function usePawtrace(context: WorkbenchContext) {
 }
 
 export function App() {
+  useSyncExternalStore(subscribeSessionTitles, sessionTitles); // the tab strip is drawn again when a session's name arrives
   return (
     <Workbench
       labels={{ untitled: "pawtrace", pick: "Pick a page or a file from the sidebar.", loading: "Loading the project…" }}
       useTabView={usePawtraceTab}
       useExtension={usePawtrace}
+      holdTabs={holdTabs}
     />
   );
 }

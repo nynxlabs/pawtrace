@@ -1,8 +1,9 @@
 // pawtrace's pages, each a tab in the workbench (paths in App.tsx). They read pawtrace serve's JSON
 // views (docs/api.md) and open files in the core's viewers through `onOpen(treePath, true)`.
 
-import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, isWorkspace, meta, ProjectCtx, setCheckout, useApi, useCheckout, useMeta, usePost, type Meta } from "./api";
+import { sessionTitle, useHolder } from "./handoff";
 import { newTabButtonMode, setNewTabButtonMode, setSidebarButtonMode, sidebarButtonMode } from "densk-core";
 
 type OpenFile = (path: string, inNewTab?: boolean) => void;
@@ -46,7 +47,8 @@ function pageTitleOf(path: string): string {
   if (kind === "panel") return rest.slice(1).join("/") || "Panel";
   if (kind === "reviews") return "Reviews";
   if (kind === "figures") return "Figures";
-  if (kind === "digitize") return rest.length ? "Digitize" : query ? "Digitize (new)" : "Digitize";
+  if (kind === "digitize" && rest[0]) return sessionTitle(rest[0]) ?? "Digitize";
+  if (kind === "digitize") return query ? "Digitize (new)" : "Digitize";
   if (kind === "settings") return "Settings";
   if (kind === "pages") return "pawtrace";
   return "pawtrace";
@@ -63,7 +65,7 @@ export function PawtracePage({ path, onOpen }: { path: string; onOpen: OpenFile 
   else if (kind === "settings") page = <Settings onOpen={onOpen} />;
   else if (kind === "reviews") page = <Reviews onOpen={onOpen} />;
   else if (kind === "figures") page = slug ? <Figures onOpen={onOpen} prefill={null} /> : <AllFigures onOpen={onOpen} />;
-  else if (kind === "digitize" && rest[0]) return <DigitizeSession id={rest[0]} />;
+  else if (kind === "digitize" && rest[0]) return <DigitizeSession id={rest[0]} path={path} />;
   else if (kind === "digitize") page = <Figures onOpen={onOpen} prefill={params} />;
   else page = <p className="pt-muted">No pawtrace page at {path}.</p>;
   return (
@@ -758,7 +760,7 @@ type StartBody = { mode: "new" | "review"; panel: string; reference?: string; fi
 type QueueItem = { paper: string; panel: string; kind: "reference" | "gate" | "config"; name: string; state: string; detail: string; figure: string | null; made: string; gates: string[]; also?: string[]; ai_never: boolean; command?: string; start?: StartBody };
 type CompareItem = { paper: string; panel: string; figure: string; path: string; gates: string[]; start: StartBody };
 type ReviewQueue = { root: string; pending: number; unknown: number; items: QueueItem[]; compare?: CompareItem[]; errors: { panel: string; error: string }[] };
-type FiguresView = { references: Ref[]; figures: Fig[]; readmes: { root: number; rel: string; title: string; file: FileRef }[]; sessions: { id: string; title: string; out: string; saves: number }[]; review?: ReviewQueue };
+type FiguresView = { references: Ref[]; figures: Fig[]; readmes: { root: number; rel: string; title: string; file: FileRef }[]; sessions: { id: string; title: string; name?: string; out: string; saves: number; unsaved?: boolean }[]; review?: ReviewQueue };
 
 function Provenance({ r }: { r: Ref }) {
   const p = r.provenance;
@@ -955,6 +957,7 @@ function Figures({ onOpen, prefill, title, intro = true }: { onOpen: OpenFile; p
                         <td className="pt-muted pt-mono">{s.out}</td>
                         <td className="pt-muted">
                           {s.saves} save{s.saves === 1 ? "" : "s"}
+                          {s.unsaved ? ", unsaved clicks" : ""}
                         </td>
                       </tr>
                     ))}
@@ -1153,8 +1156,18 @@ function DigitizeForm({ f, co, m, onOpen, prefill }: { f: FiguresView; co: strin
   );
 }
 
-function DigitizeSession({ id }: { id: string }) {
-  return <iframe className="pt-frame" src={`/dz/${encodeURIComponent(id)}/`} title="digitize" />;
+/** digitize.html's side of a move to another window. */
+type Trace = { unsaved: () => boolean; hold: () => Promise<string | null>; release: () => void };
+
+function DigitizeSession({ id, path }: { id: string; path: string }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const holder = useMemo(() => {
+    // absent while the page loads, or when the session is gone: nothing to hand over
+    const trace = () => (frame.current?.contentWindow as (Window & { pawtraceTrace?: Trace }) | null | undefined)?.pawtraceTrace;
+    return { unsaved: () => trace()?.unsaved() ?? false, hold: async () => (await trace()?.hold()) ?? null, release: () => trace()?.release() };
+  }, []);
+  useHolder(path, holder);
+  return <iframe ref={frame} className="pt-frame" src={`/dz/${encodeURIComponent(id)}/`} title="digitize" />;
 }
 
 // -- settings ------------------------------------------------------------------------------------
@@ -1203,6 +1216,8 @@ function Settings({ onOpen }: { onOpen: OpenFile }) {
   const [saved, setSaved] = useState<SettingsView | null>(null);
   const view = saved && data && saved.version === data.version ? saved : data;
   const dirty = !!draft && !!view && JSON.stringify(draft) !== JSON.stringify(view.values);
+  const holder = useMemo(() => (dirty ? { unsaved: () => true, hold: async () => "Not moved: save the settings first", release: () => {} } : null), [dirty]);
+  useHolder(`${SCHEME}settings`, holder);
   useEffect(() => {
     if (!dirty) setDraft(view ? view.values : null);
     // a change on disk refreshes the form unless there are unsaved edits
