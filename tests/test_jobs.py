@@ -83,11 +83,10 @@ def test_bad_answers_are_refused_and_bad_values_are_none():
 def test_only_this_projects_jobs_have_names(root):  # noqa: F811
     listed = (job("a"), job("b", labels={}, cwd=str(root / "papers")), job("c", labels={"project": "secret-thing"}, cwd=str(root), name="secret-name"),
               job("d", labels={}, cwd=str(root) + "-beside", name="other-name"), job("e", "done", labels={}, cwd="/x"),
-              job("f", "paused", reason="paused for dev work (secret-name)"), job("g", "queued", reason="behind other-name"),
-              job("h", "queued", reason="needs 8 GB"))
+              job("f", "paused", reason="paused for dev work (secret-name)"), job("g", "queued", reason="behind other-name"), job("h", "paused"))
     jobs, others = shown(root, *listed)
     assert [j["id"] for j in jobs] == ["a", "b", "f", "g", "h"] and others == 2
-    assert [j["reason"] for j in jobs[2:]] == ["paused for dev work", None, "needs 8 GB"]
+    assert [j["reason"] for j in jobs[2:]] == ["paused for other work", None, None]
     text = json.dumps(jobs)
     assert "secret" not in text and "other-name" not in text and str(root) not in text and "cwd" not in text
 
@@ -128,9 +127,43 @@ def test_a_slow_or_broken_runner_keeps_the_last_answer(root, tmp_path):  # noqa:
     with pytest.raises(jb.JobsError, match="no answer in 0.3 s"):
         jb.ask(["sh", "-c", "sleep 30 & sleep 30"], 0.3)
     assert time.time() - t < 5
-    for argv, why in ((["/no/such/runner"], "can't be started"), (["sh", "-c", "echo hi; exit 3"], "exit code 3"), (["echo", "hi"], "isn't JSON")):
+    for argv, why in ((["/no/such/runner"], "no runner where"), (["/"], "can't be started"), (["sh", "-c", "echo hi; exit 3"], "exit code 3"), (["echo", "hi"], "isn't JSON")):
         with pytest.raises(jb.JobsError, match=why):
             jb.ask(argv)
+
+
+def test_a_job_that_vanishes_is_stopped_with_an_unknown_result(root, tmp_path):  # noqa: F811
+    f = tmp_path / "jobs.json"
+    src = jb.Source(f)
+
+    def now(src, *jobs):
+        f.write_text(doc(*jobs))
+        src.refresh()
+        return {j["id"]: (j["state"], j["reason"]) for j in jb.view(Project.load(root / "pawtrace.yaml"), [root], src)["sources"][0]["jobs"]}
+
+    local = job("mine", labels={}, cwd=str(root))
+    now(src, job("a"), job("b", "queued"), job("c"), local, job("x", labels={"project": "other"}, name="other-name"))
+    assert now(src, job("c", "done")) == {"c": ("done", None), "a": ("stopped", "unknown result"), "b": ("stopped", "unknown result"), "mine": ("stopped", "unknown result")}
+    f.write_text("")  # no answer isn't an empty one
+    src.refresh()
+    assert src.problem and len(src.answer["jobs"]) == 5
+    assert now(src, job("a"), job("c", "done"))["a"] == ("running", None)  # it's back
+    again = jb.Source(f)  # the machine came back up, and with it a new server
+    assert now(again)["a"] == ("stopped", "unknown result") and "a" in now(again)
+    kept = next(Path(os.environ["PAWTRACE_STATE_DIR"]).glob("jobs-seen-*.json"))
+    assert str(root) not in kept.read_text() and kept.stat().st_mode & 0o77 == 0
+
+
+def test_an_answer_that_fails_is_not_an_empty_one(root):  # noqa: F811
+    src = jb.Source(["sh", "-c", "exit 1"])
+    src.refresh()
+    s = jb.view(Project.load(root / "pawtrace.yaml"), [root], src)["sources"][0]
+    assert not s["known"] and "exit code 1" in s["problem"] and s["others"] is None
+
+
+def test_odd_but_right_values():
+    (j,) = jb.parse(doc(job(progress={"done": 41.5, "total": 100}, gpu=None, position=None, exit_code=None)))["jobs"]
+    assert j["progress"] == {"done": 41.5, "total": 100}
 
 
 # -- records -----------------------------------------------------------------------------------------------
@@ -285,6 +318,34 @@ def test_the_runners_id_comes_from_the_variable_the_user_names(root, tmp_path, m
     (cfg / "ui.yaml").write_text("[")
     monkeypatch.setenv("PAWTRACE_RUNNER_JOB", "unit-8")
     assert act.facts(proj, kind="run", by=None, agent=None)["runner_job"] == "unit-8"
+
+
+def test_progress_is_passed_on_to_the_runner(root, tmp_path, monkeypatch):  # noqa: F811
+    cfg, theirs = tmp_path / "cfg/pawtrace", tmp_path / "theirs"
+    cfg.mkdir(parents=True)
+    (cfg / "ui.yaml").write_text("jobs_id: MY_JOB\njobs_progress: MY_PROGRESS\n")
+    monkeypatch.setenv("MY_PROGRESS", str(theirs))
+    outside = record(count={"done": 0, "total": 3})
+    assert not theirs.exists()  # not in a runner's job
+    theirs.write_text("")
+    one = record(runner_job="unit-1", count={"done": 0, "total": 3})
+    assert theirs.read_text() == "0/3"
+    one.update(count={"done": 1, "total": 3})
+    assert theirs.read_text() == "1/3" and one.progress_file == theirs
+    theirs.write_text("41/90")  # the panel's own word
+    one.update(count={"done": 2, "total": 3})
+    assert theirs.read_text() == "41/90"
+    get = lambda r: next(x["progress"] for x in act.records() if x["id"] == r.id)
+    assert get(one) == {"done": 41, "total": 90}
+    one.end("done", 0)
+    two = record(runner_job="unit-1", count={"done": 0, "total": 7})
+    assert theirs.read_text() == "0/7" and get(one) == {"done": 41, "total": 90}
+    inner = record(runner_job="unit-1", parent=two.id, count={"done": 0, "total": 5})
+    two.end("done", 0)
+    theirs.write_text("7/900")  # the script around it counts
+    three = record(runner_job="unit-1", count={"done": 0, "total": 2})
+    three.end("done", 0)
+    assert theirs.read_text() == "7/900" and get(three) == {"done": 0, "total": 2} and inner.progress_file != theirs and outside.shared is None
 
 
 # -- the server --------------------------------------------------------------------------------------------------

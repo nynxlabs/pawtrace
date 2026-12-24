@@ -20,6 +20,7 @@ as ``pawtrace/settings.yaml`` (offering :data:`SETTINGS_EXAMPLE` until it exists
     new_tab_button: auto              # the + in each tab bar: auto (only where there's no keyboard), always or never
     jobs: [myrunner, status, --json]  # a job runner's JSON for "running now": a command, or a file's path (pawtrace/jobs.py)
     jobs_id: MYRUNNER_JOB             # the environment variable a runner's job finds its own id in
+    jobs_progress: MYRUNNER_PROGRESS  # and the one that names the file it may write its progress to
     frame_ancestors: ["http://127.0.0.1:8795"]   # apps allowed to frame the digitize page
     projects:
       my-project:                     # the project's name: in pawtrace.yaml
@@ -54,6 +55,7 @@ SETTINGS_EXAMPLE = """\
 # new_tab_button: auto              # the + in each tab bar: auto (only without a keyboard), always or never
 # jobs: [myrunner, status, --json]  # a job runner's JSON for "running now": a command, or a file's path
 # jobs_id: MYRUNNER_JOB             # the environment variable its jobs find their own id in
+# jobs_progress: MYRUNNER_PROGRESS  # and the one that names the file they may write their progress to
 # projects:
 #   my-project:                     # the project's name: in pawtrace.yaml
 #     notes: [~/notes/my-project]

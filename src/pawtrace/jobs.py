@@ -16,15 +16,20 @@ Labels pawtrace reads: ``pawtrace.project`` (its ``name:``), ``pawtrace.paper``,
 
 **Only the user config says where it comes from** (``ui.yaml``, this machine's own)::
 
-    jobs: [myrunner, status, --json]     # a command and its arguments, run without a shell
+    jobs: [myrunner, status, --json]     # a command and its arguments, run without a shell (a service may need its full path)
     jobs: ~/.cache/myrunner/jobs.json    # or a file
     jobs_id: MYRUNNER_JOB                # the variable a job finds its own `id` in, so a run isn't shown twice
+    jobs_progress: MYRUNNER_PROGRESS     # and the one naming the file it may write its progress to, if there is one
 
 A project's ``pawtrace.yaml`` can't: opening someone's project must not run their command.
 
 **Whose jobs show.** One labelled with this project's name; one without a project label started in the
 project's folder or a worktree of it; one a recorded run of this project is inside. The rest of the machine is a
-number: no names, and no reason that mentions one.
+number, without names. Folders only serve to match and are never sent on, nor is a runner's ``reason``, which may
+name other work: a paused job says it's paused for other work, no more.
+
+**Gone without a word.** A job that was going and isn't listed any more (a power cut) reads "stopped, unknown
+result". Labelled ones are remembered across a restart, in this machine's state folder.
 
 **It never holds anything up.** :class:`Source` answers at once with what it last heard and asks again in the
 background, with a time limit. A runner that's slow, gone or prints something else leaves the last answer
@@ -32,13 +37,14 @@ standing, with its time and what went wrong. Values that are missing or of the w
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
-import re
 import signal
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -46,6 +52,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import activity
+from .activity import KEEP_H
 from .project import Project
 
 STATES = ("running", "paused", "queued", "failed", "done", "stopped")
@@ -105,7 +112,7 @@ def parse(text: str) -> dict[str, Any]:
             "cwd": raw["cwd"] if isinstance(raw.get("cwd"), str) else None,
             "labels": {k: _text(labels.get(f"pawtrace.{k}")) for k in ("project", "paper", "task", "by", "agent")},
         })
-    return {"host": _text(doc.get("host")), "at": _time(doc.get("at")), "jobs": jobs}
+    return {"host": _text(doc.get("host")), "at": _time(doc.get("at")), "jobs": jobs, "all": len(doc["jobs"]) <= MAX_JOBS}
 
 
 def source_of(raw: Any) -> list[str] | Path | None:
@@ -136,6 +143,8 @@ def _run(argv: list[str], timeout: float) -> bytes:
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 cwd=Path.home(), start_new_session=True)
+    except FileNotFoundError:
+        raise JobsError(f"there's no {Path(argv[0]).name} where this server looks for commands; give its full path in jobs:") from None
     except OSError:
         raise JobsError("the job runner can't be started") from None
     late = threading.Event()
@@ -176,6 +185,8 @@ class Source:
         self.source, self.every, self.timeout, self.clock = source, every, timeout, clock
         self.answer: dict[str, Any] | None = None
         self.problem: str | None = None
+        self.going: dict[str, dict[str, Any]] | None = None  # what was active in the last answer; None: read it from disk
+        self.lost: dict[str, dict[str, Any]] = {}            # and what's gone since
         self._asked: float | None = None
         self._busy = False
         self._lock = threading.Lock()
@@ -195,6 +206,8 @@ class Source:
         try:
             answer = ask(self.source, self.timeout)  # type: ignore[arg-type]
             answer["at"] = answer["at"] or datetime.now(timezone.utc).isoformat(timespec="seconds")
+            if answer.pop("all"):
+                self._missing(answer)
         except JobsError as exc:
             problem = str(exc)
         except Exception as exc:  # noqa: BLE001 - whatever went wrong, the page goes on
@@ -202,6 +215,54 @@ class Source:
         with self._lock:
             self.answer = answer or self.answer
             self.problem, self._asked, self._busy = problem, self.clock(), False
+
+
+    def _missing(self, answer: dict[str, Any]) -> None:
+        """Add the jobs that were going and aren't listed any more, and remember the ones going now."""
+        if self.going is None:
+            self.going, self.lost = _remembered(self.source)
+        listed = {j["id"] for j in answer["jobs"]}
+        now = time.time()
+        for id, j in self.going.items():
+            self.lost.setdefault(id, {**j, "state": "stopped", "gone": now, "position": None, "gpu": None, "active_s": None})
+        self.lost = {id: j for id, j in self.lost.items() if id not in listed and now - j["gone"] < KEEP_H * 3600}
+        self.going = {j["id"]: j for j in answer["jobs"] if j["state"] in ACTIVE}
+        answer["jobs"] = [*answer["jobs"], *self.lost.values()]
+        _remember(self.source, self.going, self.lost)
+
+
+def _seen_file(source: Any) -> Path:
+    from .replication import state_dir
+
+    return state_dir() / f"jobs-seen-{hashlib.sha256(json.dumps(str(source)).encode()).hexdigest()[:12]}.json"
+
+
+def _remembered(source: Any) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    try:
+        doc = json.loads(_seen_file(source).read_text())
+        blank = {**parse(json.dumps({"version": 1, "jobs": [{"id": "x", "state": "running"}]}))["jobs"][0], "gone": 0}
+        going, lost = ({str(j["id"]): {**blank, **j} for j in doc[k]} for k in ("going", "lost"))
+        return going, lost
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}, {}
+
+
+def _remember(source: Any, going: dict[str, Any], lost: dict[str, Any]) -> None:
+    """Only labelled jobs, and not their folders: other work's names don't belong in our files."""
+    doc = {k: [{**j, "cwd": None, "reason": None, "active_s": None, "progress": None} for j in jobs.values() if j["labels"]["project"]]
+           for k, jobs in (("going", going), ("lost", lost))}
+    f = _seen_file(source)
+    try:
+        text = json.dumps(doc)
+        if f.exists() and f.read_text() == text:
+            return
+        f.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=f.parent, suffix=".tmp")  # mode 0600
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+        os.replace(tmp, f)
+    except OSError:  # it's only a memory
+        pass
 
 
 ACTIVE = ("running", "paused", "queued")
@@ -249,8 +310,9 @@ def merge(listed: list[dict[str, Any]], recorded: list[dict[str, Any]], name: st
         if not (runs or (labels["project"] == name if labels["project"] else inside(j["cwd"]))):
             rest.append(j)
             continue
-        line = {**{k: v for k, v in j.items() if k not in ("cwd", "labels")}, "panel": None, "seeds": None,
-                **{k: labels[k] for k in ("paper", "task", "by", "agent")}}
+        line = {**{k: v for k, v in j.items() if k not in ("cwd", "labels", "gone")}, "panel": None, "seeds": None,
+                **{k: labels[k] for k in ("paper", "task", "by", "agent")},
+                "reason": "unknown result" if "gone" in j else "paused for other work" if j["state"] == "paused" and j["reason"] else None}
         if not (labels["project"] or inside(j["cwd"])):
             line["name"] = None  # the runner's name for it was never meant for this page
         top = [r for r in runs if outer(r) is r]
@@ -262,10 +324,8 @@ def merge(listed: list[dict[str, Any]], recorded: list[dict[str, Any]], name: st
         top = [r for r in runs if outer(r) is r]
         own = {k: v for k, v in top[0].items() if k not in ("project", "root", "parent", "runner_job")}
         lines.append(own if len(runs) == 1 else _with(own, runs[:] if len(top) > 1 else [r for r in runs if r is not top[0]], several=len(top) > 1))
-    secret = {w for j in rest for w in (j["id"], j["name"]) if w and len(w) > 2}
     for x in lines:
         x.setdefault("runs", None)
-        x["reason"] = _without(x["reason"], secret)
         if x["task"] and "/" not in x["task"]:
             x["task"] = f"{x['paper']}/{x['task']}" if x["paper"] else None
         x["paper"] = x["paper"] or (x["task"].split("/", 1)[0] if x["task"] else None)
@@ -293,15 +353,6 @@ def _with(line: dict[str, Any], runs: list[dict[str, Any]], several: bool = Fals
                     started_at=min((r["started_at"] for r in runs if r["started_at"]), default=None),
                     ended_at=None if going else max((r["ended_at"] for r in runs if r["ended_at"]), default=None), active_s=None, reason=None)
     return line
-
-
-def _without(reason: str | None, secret: set[str]) -> str | None:
-    """A reason without other jobs' names: first without the brackets that hold one, else not at all."""
-    if reason and any(w in reason for w in secret):
-        reason = " ".join(re.sub(r"\([^()]*\)", lambda m: "" if any(w in m[0] for w in secret) else m[0], reason).split())
-        if not reason or any(w in reason for w in secret):
-            return None
-    return reason
 
 
 def render(v: dict[str, Any]) -> str:

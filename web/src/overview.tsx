@@ -182,6 +182,7 @@ const sameName = (a: string, b: string) => a.trim().split(/\s+/).join(" ").toLow
 
 const JOB_WORD: Record<JobState, string> = { running: "running", paused: "paused", queued: "queued", failed: "failed", done: "finished", stopped: "stopped" };
 const going = (j: Job) => j.state === "running" || j.state === "paused";
+const tidy = (n: number) => String(Math.round(n * 10) / 10);
 const lasted = (s: number | null) => (s === null ? "" : s < 5400 ? `${Math.floor(s / 60)} min` : s < 172800 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 86400)} d`);
 
 /** What each source last said, asked again every few seconds while the page is looked at. Null: a server
@@ -499,7 +500,7 @@ function Running({ sources, tasks, nameOf, rowIdOf, reveal }: { sources: JobSour
         const row = j.paper ? rowIdOf(j.paper) : undefined;
         const facts = [
           j.runs && `${j.runs.total} runs${j.runs.failed ? `, ${j.runs.failed} failed` : ""}`,
-          j.progress && `${j.progress.done}/${j.progress.total}`,
+          j.progress && `${tidy(j.progress.done)}/${tidy(j.progress.total)}`,
           j.state === "queued" ? j.position !== null && `#${j.position} in line` : lasted(j.active_s),
           j.state === "done" && "check the results",
           j.reason,

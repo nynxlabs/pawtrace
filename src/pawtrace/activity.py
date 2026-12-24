@@ -21,10 +21,15 @@ likes. Without it a run over several seeds counts those.
 **Seen twice.** A run started by ``pawtrace job`` finds that job's id in ``$PAWTRACE_JOB``; one inside a job runner's
 job finds the runner's in the variable the user config names (``jobs_id:``; default ``$PAWTRACE_RUNNER_JOB``).
 :func:`pawtrace.jobs.merge` puts them on one line.
+
+**Passing progress on.** A runner may give its jobs a file for their progress too (the user config's
+``jobs_progress:`` names the variable). The outermost run in a job then uses that file as its own, so both show the
+same. Not when something is in it already: then the script around it is counting.
 """
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import os
 import re
@@ -89,6 +94,7 @@ class Recording:
     def __init__(self, facts: dict[str, Any]) -> None:
         self.id = secrets.token_hex(8)
         self.path: Path | None = None
+        self.shared: Path | None = None
         self.rec: dict[str, Any] = {}
         try:
             d = folder()
@@ -98,6 +104,12 @@ class Recording:
                         "pid_start": started[0] if started else None, "state": "running", "exit_code": None, "started_at": _now(), "ended_at": None}
             self.path = d / f"{self.id}.json"
             self._write()
+            self.own = self.path.with_suffix(".progress")
+            self.shared = _runners_file(self.rec)
+            self._said: str | None = None
+            if self.shared:
+                self.update(progress_file=str(self.shared))
+            self._say()
             _prune(d)
         except Exception as exc:  # noqa: BLE001 - see the module's promise
             self.path = None
@@ -105,7 +117,7 @@ class Recording:
 
     @property
     def progress_file(self) -> Path | None:
-        return self.path.with_suffix(".progress") if self.path else None
+        return (self.shared or self.own) if self.path else None
 
     def _write(self) -> None:
         assert self.path is not None
@@ -121,12 +133,54 @@ class Recording:
         try:
             self.rec.update(facts)
             self._write()
+            if "count" in facts:
+                self._say()
         except Exception as exc:  # noqa: BLE001
             self.path = None
             _complain(exc)
 
+    def _say(self) -> None:
+        """Our own count of seeds, for the runner, unless the panel writes something better."""
+        c = self.rec.get("count")
+        if self.shared and c and (_text(self.shared) or None) == self._said:
+            self._said = f"{c['done']}/{c['total']}"
+            self.shared.write_text(self._said)
+
     def end(self, state: str, exit_code: int | None = None) -> None:
+        if self.path and self.shared:
+            with contextlib.suppress(OSError):  # keep the last word here, and leave the file empty for the next run
+                last = _text(self.shared)
+                if last != self._said:
+                    self.own.write_text(last)
+                self.shared.write_text("")
+            self.rec["progress_file"] = None
         self.update(state=state, exit_code=exit_code, ended_at=_now())
+
+
+def _text(path: Path) -> str:
+    try:
+        with path.open(encoding="utf-8", errors="replace") as fh:
+            return fh.read(4096).strip()
+    except OSError:
+        return ""
+
+
+def _runners_file(rec: dict[str, Any]) -> Path | None:
+    """The file the job runner reads this job's progress from, when it's ours to write."""
+    name = _user_config().get("jobs_progress")
+    raw = os.environ.get(name) if isinstance(name, str) and name else None
+    path = Path(raw) if raw and os.path.isabs(raw) else None
+    return path if path and rec.get("runner_job") and not rec.get("parent") and path.parent.is_dir() and not _text(path) else None
+
+
+def _user_config() -> dict[str, Any]:
+    from .webui.command import load_user_config
+
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):  # a broken one is said elsewhere
+            return load_user_config()
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _prune(d: Path) -> None:
@@ -139,14 +193,8 @@ def _prune(d: Path) -> None:
 
 
 def facts(project: Any, *, kind: str, by: str | None, agent: str | None, **more: Any) -> dict[str, Any]:
-    parent, runner = os.environ.get(PARENT), None
-    try:
-        from .webui.command import load_user_config
-
-        name = load_user_config().get("jobs_id")
-        runner = os.environ.get(name) if isinstance(name, str) and name else None
-    except Exception:  # noqa: BLE001 - a broken user config is said elsewhere
-        pass
+    parent, name = os.environ.get(PARENT), _user_config().get("jobs_id")
+    runner = os.environ.get(name) if isinstance(name, str) and name else None
     return {"kind": kind, "project": project.name if project else None, "root": str(project.root) if project else None, "by": by, "agent": agent,
             "parent": parent if parent and _ID.match(parent) else None, "runner_job": runner or os.environ.get(RUNNER) or None,
             **{k: more.get(k) for k in ("paper", "panel", "seeds", "name", "task", "count")}}
@@ -160,7 +208,7 @@ def recorded(make: Any) -> Iterator[Recording]:
     except Exception as exc:  # noqa: BLE001
         _complain(exc)
         rec = Recording.__new__(Recording)
-        rec.id, rec.path, rec.rec = "", None, {}
+        rec.id, rec.path, rec.rec, rec.shared = "", None, {}, None
     was = os.environ.get(PROGRESS)
     if rec.progress_file:
         os.environ[PROGRESS] = str(rec.progress_file)
@@ -271,9 +319,10 @@ def _state(rec: dict[str, Any]) -> tuple[str, str | None]:
 
 
 def _progress(path: Path, rec: dict[str, Any]) -> dict[str, float] | None:
-    with contextlib.suppress(OSError, UnicodeDecodeError):
-        with path.with_suffix(".progress").open(encoding="utf-8") as fh:
-            lines = fh.read(4096).split("\n")
+    theirs = rec.get("progress_file")  # only while this run has it: later runs of the job write there too
+    text = _text(Path(theirs)) if theirs and _state(rec)[0] in ("running", "paused") else _text(path.with_suffix(".progress"))
+    with contextlib.suppress(ValueError):
+        lines = text.split("\n")
         m = next((m for m in map(_PROGRESS.match, reversed(lines)) if m), None)
         if m and float(m[2]) > 0:
             return {"done": float(m[1]), "total": float(m[2])}

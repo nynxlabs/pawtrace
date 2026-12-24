@@ -294,6 +294,7 @@ runner, name what prints its jobs as JSON (the format is in `src/pawtrace/jobs.p
 ```yaml
 jobs: [myrunner, status, --json]   # or a file's path
 jobs_id: MYRUNNER_JOB              # the variable its jobs find their own id in, so a run isn't shown twice
+jobs_progress: MYRUNNER_PROGRESS   # and the one for its jobs' progress file: a run's progress then shows there too
 ```
 
 A task owner's name opens their contact card: `people/<name>.yaml`, which each person writes for
