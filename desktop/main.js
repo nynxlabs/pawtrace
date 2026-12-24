@@ -80,7 +80,7 @@ const MAX_WINDOWS = 4; // each keeps a change stream open, and Chromium allows 6
 // A window opened by a command has this title until it's on screen, so a window manager that focuses new
 // windows can be told not to (match the initial title).
 const QUIET_TITLE = "pawtrace (background)";
-const windows = new Map(); // BrowserWindow → {id, seams, opening, quiet, title}
+const windows = new Map(); // BrowserWindow → {id, seams, opening, closing, quiet, title}
 let lastFocused = null;
 let nextId = 2;
 let leaving = false; // the app is quitting, and may
@@ -91,6 +91,7 @@ let tokenFor = { origin: null, token: null }; // what the request hook adds
 
 const live = () => [...windows.keys()].filter((w) => !w.isDestroyed());
 const byId = (id) => live().find((w) => windows.get(w).id === id);
+const staying = () => live().filter((w) => !windows.get(w).closing); // where tabs can still go
 const mainWindow = () => byId("") || live()[0];
 const current = () => (live().includes(lastFocused) ? lastFocused : mainWindow());
 
@@ -284,8 +285,10 @@ function reveal(w, quiet) {
 /** `pawtrace open`: pages into a window, in the background unless `show`. A page open in some window stays there. */
 async function runCommand({ do: what, pages, window: where, show: front }) {
   if (what !== "open") throw new Error(`this pawtrace app can't do ${JSON.stringify(what)}`);
+  const usable = staying().filter((w) => !windows.get(w).opening);
+  if (!usable.length) throw new Error("the app is closing");
   const holding = new Map();
-  for (const w of live()) {
+  for (const w of usable) {
     if (hasPage(w)) for (const p of await inPage(w, "tabs").catch(() => [])) if (!holding.has(p)) holding.set(p, w);
   }
   const idOf = (w) => windows.get(w).id || "main";
@@ -293,10 +296,10 @@ async function runCommand({ do: what, pages, window: where, show: front }) {
   const fresh = pages.filter((p) => !holding.has(p));
   let target = null;
   if (fresh.length) {
-    if (where === "main") target = mainWindow();
-    else if (where === "second") target = live().filter((w) => windows.get(w).id !== "").at(-1) || null;
+    if (where === "main") target = usable.find((w) => windows.get(w).id === "") || usable[0];
+    else if (where === "second") target = usable.filter((w) => windows.get(w).id !== "").at(-1) || null;
     else if (where !== "new") {
-      target = byId(where);
+      target = usable.find((w) => windows.get(w).id === where);
       if (!target) throw new Error(`no window ${where}`);
     }
     if (target ? !(await openTabs(target, fresh, front)) : !(target = await openWindow(fresh, { quiet: !front }))) {
@@ -337,7 +340,15 @@ async function mayLose(w, what, quitting) {
   });
   return response === 1;
 }
-const unsavedOf = (w) => (hasPage(w) ? inPage(w, "unsaved", [], 5000).catch(() => ["a window that isn't answering"]) : []);
+const STUCK = "a window that isn't answering";
+/** Asks a window's page `name`; `none` when it has no pawtrace front end in it, `stuck` when it hangs. */
+async function askPage(w, name, none, stuck) {
+  if (!hasPage(w)) return none;
+  const there = await Promise.race([w.webContents.executeJavaScript("!!window.pawtraceWindow", true), new Promise((r) => setTimeout(r, 5000, null))]).catch(() => null);
+  if (there === null) return stuck;
+  return there ? inPage(w, name).catch(() => stuck) : none;
+}
+const unsavedOf = (w) => askPage(w, "unsaved", [], [STUCK]);
 
 async function closeWindow(w) {
   if (w.isDestroyed()) return;
@@ -346,9 +357,11 @@ async function closeWindow(w) {
     if (await mayLose(w, await unsavedOf(w), false)) gone(w);
     return;
   }
-  const left = await inPage(w, "handOff").catch(() => ({ paths: [], unsaved: ["a window that isn't answering"], problem: "stuck" }));
+  const left = await askPage(w, "handOff", { paths: [], unsaved: [], problem: null }, { paths: [], unsaved: [STUCK], problem: STUCK });
   const to = others.find((o) => windows.get(o).id === "") || (others.includes(lastFocused) ? lastFocused : others[0]);
-  const moved = !left.problem && (!left.paths.length || (await openTabs(to, left.paths, false)));
+  // Something can't go along: ask, and with a yes the tabs go without it.
+  if (left.problem && !(await mayLose(w, left.unsaved, false))) return void (await inPage(w, "release").catch(() => {}));
+  const moved = !left.paths.length || (await openTabs(to, left.paths, false));
   if (moved || (await mayLose(w, left.unsaved, false))) gone(w);
   else await inPage(w, "release").catch(() => {});
 }
@@ -390,7 +403,7 @@ function createWindow(bounds, id, quiet = false) {
     show: false,
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, partition: PARTITION, spellcheck: false },
   });
-  const state = { id, seams: null, opening: id !== "", quiet, title: "pawtrace" };
+  const state = { id, seams: null, opening: id !== "", closing: false, quiet, title: "pawtrace" };
   windows.set(w, state);
   if (process.platform === "darwin") w.setWindowButtonVisibility(false);
   w.on("page-title-updated", (event, title) => {
@@ -399,14 +412,13 @@ function createWindow(bounds, id, quiet = false) {
     setImmediate(tellWindows);
   });
   w.on("focus", () => (lastFocused = w));
-  let asked = false;
   w.on("close", (event) => {
     if (id === "") saveBounds(w);
     if (leaving) return void setImmediate(() => gone(w));
     event.preventDefault();
-    if (asked) return;
-    asked = true;
-    void inTurn(() => closeWindow(w)).finally(() => (asked = false));
+    if (state.closing) return;
+    state.closing = true;
+    void inTurn(() => closeWindow(w)).finally(() => (state.closing = false));
   });
   state.seams = startSeams(w, config.windowSeams, (payload) => {
     if (!w.isDestroyed()) w.webContents.send("pawtrace:seams", payload);
@@ -477,7 +489,7 @@ async function main() {
     if (!Array.isArray(paths) || !paths.length || paths.length > 500 || !paths.every((p) => typeof p === "string" && p && p.length <= 4096)) return false;
     if (to === null) return !!(await openWindow(paths));
     const target = typeof to === "string" ? byId(to) : null;
-    return !!target && target !== from && hasPage(target) && openTabs(target, paths, true);
+    return !!target && target !== from && staying().includes(target) && hasPage(target) && openTabs(target, paths, true);
   });
 
   const win = createWindow(config.bounds || {}, "");

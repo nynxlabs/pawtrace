@@ -44,6 +44,7 @@ function png(w, h) {
 const root = path.join(tmp, "proj");
 fs.mkdirSync(path.join(root, "papers/demo/panels"), { recursive: true });
 fs.writeFileSync(path.join(root, "fig.png"), png(400, 300));
+fs.writeFileSync(path.join(root, "papers/demo/notes.txt"), "a note\n");
 fs.writeFileSync(path.join(root, "pawtrace.yaml"), "pawtrace: 1\nname: t\nprofile: minimal\n");
 fs.writeFileSync(path.join(root, "papers/demo/spec.yaml"), "paper: {title: Demo, authors: [Jane Doe], year: 2020}\nitems: []\n");
 const figure = (label) => `  "${label}":\n    x: {ticks: [0, 100]}\n    y: {ticks: [0, 40]}\n    series: {line: "the line"}\n`;
@@ -174,6 +175,8 @@ async function steps(origin, token) {
   dragged.close();
   await until("the window closed", () => !others().length);
   assert.ok((await tabs(main)).includes(A));
+  // not looked at here yet, and still known to hold unsaved clicks
+  assert.deepEqual(await page(main, "window.pawtraceWindow.unsaved()"), ["Doe 2020 · Fig. 1"]);
   click(main, ...(await spot(main, ".tab", "Fig. 1")));
   await ready(main, a);
   assert.equal(await clicks(main, a), held);
@@ -193,6 +196,30 @@ async function steps(origin, token) {
   assert.equal((await post("/api/app/open", { pages: ["settings"], window: "77" })).error, "no window 77");
   console.log("ok   several at once; second and new windows from outside");
 
+  // a file edit stuck in a conflict isn't dropped with its window: it asks, and stays
+  const note = path.join(root, "papers/demo/notes.txt");
+  const flat = (nodes) => nodes.flatMap((n) => (n.dir ? flat(n.dir) : [n.path]));
+  const file = await until("the file in the tree", async () => flat(await (await fetch(`${origin}/api/tree`, { headers: { "X-Pawtrace-Token": token } })).json()).find((p) => p.endsWith("demo/notes.txt")));
+  const editor = others().find((w) => w !== pair);
+  await post("/api/app/open", { pages: [file], window: third.window, show: true });
+  await until("the editor", () => page(editor, `!!document.querySelector(".tab-pane:not([hidden]) .cm-content[contenteditable=true]")`));
+  await page(editor, `document.querySelector(".tab-pane:not([hidden]) .cm-content").focus(); 0`);
+  fs.writeFileSync(note, "changed elsewhere\n");
+  await editor.webContents.insertText("typed here ");
+  await until("the edit is held", async () => (await page(editor, "window.pawtraceWindow.unsaved()")).includes("notes.txt"));
+  editor.close();
+  await until("it asked", () => asked.length === 1);
+  await sleep(200);
+  assert.match(asked.pop(), /notes\.txt/);
+  assert.equal(editor.isDestroyed(), false);
+  answer = 1;
+  editor.close();
+  await until("closed on a yes", () => editor.isDestroyed());
+  assert.ok((await tabs(main)).includes("pawtrace:figures")); // the rest went along
+  answer = 0;
+  asked.length = 0;
+  console.log("ok   closing a window with an edit in conflict asks first");
+
   // closing the main window hands over too; saving in the window the trace moved to writes the file
   main.close();
   await until("the main window closed", () => main.isDestroyed());
@@ -210,7 +237,7 @@ async function steps(origin, token) {
   await until("it asked", () => asked.length === 1);
   assert.match(asked[0], /Doe 2020 · Fig\. 1/);
   await sleep(200);
-  assert.equal(BrowserWindow.getAllWindows().length, 2);
+  assert.equal(BrowserWindow.getAllWindows().length, 1);
   console.log("ok   saved in the other window; quitting asks about unsaved clicks, and stays");
   answer = 1;
   app.once("will-quit", (event) => {

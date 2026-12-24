@@ -19,6 +19,7 @@
 import {
   createHttpHost,
   flushAllSaves,
+  hasUnsavedEdits,
   setTabTitles,
   Workbench,
   type Host,
@@ -157,7 +158,8 @@ function usePawtrace(context: WorkbenchContext) {
         await flushAllSaves();
         const held = await holdTabs(tabs());
         release = held.release;
-        return { paths: tabs().map((t) => t.path!), unsaved: unsavedIn(tabs()), problem: held.problem ?? null };
+        const edits = tabs().some((t) => hasUnsavedEdits(t.path)) ? "it has edits that aren't saved" : null; // a conflict, or a failed save
+        return { paths: tabs().map((t) => t.path!), unsaved: await unsavedIn(tabs()), problem: held.problem ?? edits };
       },
       release: () => release(),
     };

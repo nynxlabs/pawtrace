@@ -9,6 +9,8 @@ import { get } from "./api";
 
 /** What a mounted view with state of its own offers. `hold` resolves to why it can't move, or null. */
 type Holder = { unsaved: () => boolean; hold: () => Promise<string | null>; release: () => void };
+const TRACE = "pawtrace:digitize/";
+type Sessions = { sessions: { id: string; name: string; unsaved: boolean }[] };
 const holders = new Map<string, Set<Holder>>(); // by tab path
 const holdersOf = (tabs: readonly Tab[]) => tabs.flatMap((t) => [...(holders.get(t.path ?? "") ?? [])]);
 
@@ -34,10 +36,14 @@ export async function holdTabs(tabs: readonly Tab[]): Promise<{ problem?: string
   return problem ? { problem, release } : { release };
 }
 
-/** Titles of the tabs holding something that isn't in a file. */
-export const unsavedIn = (tabs: readonly Tab[]): string[] => [
-  ...new Set(tabs.filter((t) => hasUnsavedEdits(t.path) || holdersOf([t]).some((h) => h.unsaved())).map((t) => tabTitle(t.path))),
-];
+/** Titles of the tabs holding something that isn't in a file. A trace's tab that hasn't been looked at in
+ *  this window has no page yet: the server knows whether its session has unsaved clicks. */
+export async function unsavedIn(tabs: readonly Tab[]): Promise<string[]> {
+  const traces = tabs.some((t) => t.path?.startsWith(TRACE)) ? await get<Sessions>("/api/digitize/sessions").catch(() => null) : null;
+  const drafts = new Set(traces?.sessions.filter((s) => s.unsaved).map((s) => TRACE + s.id));
+  const unsaved = (t: Tab) => hasUnsavedEdits(t.path) || (holders.has(t.path ?? "") ? holdersOf([t]).some((h) => h.unsaved()) : drafts.has(t.path ?? ""));
+  return [...new Set(tabs.filter(unsaved).map((t) => tabTitle(t.path)))];
+}
 
 // -- digitize sessions' names ("Biswas 2024 · Fig. 6") --------------------------------------------------
 
@@ -58,7 +64,7 @@ export function sessionTitle(id: string): string | undefined {
 
 async function load(): Promise<void> {
   try {
-    const { sessions } = await get<{ sessions: { id: string; name: string }[] }>("/api/digitize/sessions");
+    const { sessions } = await get<Sessions>("/api/digitize/sessions");
     names = new Map([...names, ...sessions.map((s) => [s.id, s.name] as const)]);
     for (const l of listeners) l();
   } catch {
