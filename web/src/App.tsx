@@ -22,6 +22,7 @@ import {
   hasUnsavedEdits,
   host,
   setTabTitles,
+  setTitlePaths,
   Workbench,
   type Host,
   type TabViewArgs,
@@ -33,6 +34,7 @@ import { flushSync } from "react-dom";
 import { holdTabs, sessionTitles, subscribeSessionTitles, unsavedIn } from "./handoff";
 import { currentCheckoutId, get, isWorkspace, meta, projectBase } from "./api";
 import { applyButtons } from "./buttons";
+import { pageTitlePath, shortName } from "./names";
 import { PawtracePage, pagePath, pageTitle } from "./pages";
 
 export const SCHEME = "pawtrace:";
@@ -81,7 +83,7 @@ export function pawtraceHost(): Host {
     const placed = new Set<string>();
     const dir = (node?.dir ?? []).map((n) => place(slug, n, byFolder, placed));
     const loose = papers.filter((p) => !placed.has(p.id)).map((p) => ({ name: p.id, path: pagePath(slug, `paper/${p.id}`) }));
-    return { name: node?.name ?? "project", path: node?.path ?? `${SCHEME}project`, open: true, dir: [...projectPages(slug, figures), ...dir, ...loose] };
+    return { name: shortName(slug, node?.name ?? "project"), path: node?.path ?? `${SCHEME}project`, open: true, dir: [...projectPages(slug, figures), ...dir, ...loose] };
   };
   const notSettings = (n: TreeNode) => n.path !== "pawtrace/settings.yaml";
   const build = async (): Promise<TreeNode[]> => {
@@ -116,6 +118,7 @@ export function pawtraceHost(): Host {
   };
 }
 
+setTitlePaths((path) => (path.startsWith(SCHEME) ? pageTitlePath(path) : undefined));
 setTabTitles((path) => (path.startsWith(SCHEME) ? pageTitle(path) : undefined));
 
 const pagesIn = (nodes: TreeNode[]): string[] => nodes.flatMap((n) => (n.dir ? pagesIn(n.dir) : n.path.startsWith(SCHEME) ? [n.path] : []));

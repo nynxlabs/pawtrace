@@ -5,6 +5,7 @@
 
 import { Fragment, useContext, useEffect, useState, type ReactNode } from "react";
 import { ProjectCtx, useApi, usePost } from "./api";
+import { lastPart } from "./names";
 import { CheckoutPicker, PageLink, Problem, useProject, type OpenFile } from "./pages";
 
 type Score = { passed: number; required: number; run: number; panels: number };
@@ -236,13 +237,12 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
     });
   }
 
-  const cut = b.title.replace(/\/+$/, "").lastIndexOf("/") + 1;
   return (
     <div className="pb">
       <header className="pb-head">
         <h1>
-          <span className="pb-org">{b.title.slice(0, cut)}</span>
-          {b.title.slice(cut)}
+          {lastPart(b.title)}
+          {b.title.endsWith("/") && "/"}
         </h1>
         <span className="pt-muted">
           {rows.length} {rows.length === 1 ? "replication" : "replications"}
@@ -582,7 +582,7 @@ function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen
 function Card({ b, p, t }: { b: Board; p: BoardPaper; t: Task }) {
   const c = b.people.find((x) => sameName(x.name, t.owner!));
   const about = [p.name, p.cite].filter(Boolean).join(" · ");
-  const message = `Hi ${t.owner}, about “${t.text}” (${about}, ${b.title}):${t.link ? ` ${t.link}` : ""}`;
+  const message = `Hi ${t.owner}, about “${t.text}” (${about}, ${lastPart(b.title)}):${t.link ? ` ${t.link}` : ""}`;
   const link = (url: string, text: string) => (
     <a className="pt-link" href={url} target="_blank" rel="noreferrer">
       {text}

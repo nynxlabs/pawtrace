@@ -6,6 +6,7 @@ import { ApiError, isWorkspace, meta, ProjectCtx, setCheckout, useApi, useChecko
 import { Overview } from "./overview";
 import { sessionTitle, useHolder } from "./handoff";
 import { applyButtons, dropOwnMode, ownMode, type ButtonKey, type ButtonMode } from "./buttons";
+import { shortName } from "./names";
 
 export type OpenFile = (path: string, inNewTab?: boolean) => void;
 type FileRef = { space: string; path: string; tree: string | null } | null;
@@ -42,7 +43,7 @@ function usePagePath() {
 export function pageTitle(path: string): string {
   const { slug } = splitPage(path);
   const title = pageTitleOf(path);
-  return slug ? `${title} · ${slug}` : title;
+  return slug ? `${title} · ${shortName(slug, slug)}` : title;
 }
 
 function pageTitleOf(path: string): string {
@@ -95,7 +96,7 @@ function AllFigures({ onOpen }: { onOpen: OpenFile }) {
       {projects.map((p, i) => (
         <ProjectCtx.Provider key={p.slug} value={p.slug!}>
           <section className="pt-project">
-            <Figures onOpen={onOpen} prefill={null} title={p.title ?? p.name} intro={i === 0} />
+            <Figures onOpen={onOpen} prefill={null} title={shortName(p.slug!, p.title ?? p.name)} intro={i === 0} />
           </section>
         </ProjectCtx.Provider>
       ))}
@@ -1278,7 +1279,7 @@ function Settings({ onOpen }: { onOpen: OpenFile }) {
             </div>
           </div>
 
-          <h2>{view?.project ?? "This project"}</h2>
+          <h2>{shortName("", view?.project ?? "This project")}</h2>
           <div className="pt-form">
             <label>Notes folders</label>
             <div>

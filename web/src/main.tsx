@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { configurePlatform, configureStorage, setButtons, setHost, startShell, startTheme, type DesktopBridge } from "densk-core";
 import { App, pawtraceHost } from "./App";
 import { applyButtons } from "./buttons";
+import { loadNames } from "./names";
 import "densk-core/styles.css";
 import "./pawtrace.css";
 
@@ -43,8 +44,11 @@ const syncDevice = () => {
 syncDevice();
 new MutationObserver(syncDevice).observe(root, { attributes: true, attributeFilter: ["data-nynx-device"] });
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+const render = () =>
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
+  );
+// Names first, so no tab shows a raw path for a moment; a server that's slow or away doesn't hold the page up.
+void Promise.race([loadNames().catch(() => {}), new Promise((done) => setTimeout(done, 1000))]).then(render);

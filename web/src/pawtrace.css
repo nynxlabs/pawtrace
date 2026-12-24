@@ -95,7 +95,6 @@ body { --danger: var(--strong); --success: var(--strong); --warning: var(--stron
 .pb button { font: inherit; }
 .pb-dim { color: var(--muted); }
 .pb-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
-.pb-org { color: var(--muted); font-weight: 400; }
 .pb-calm { display: flex; flex-wrap: wrap; gap: 0 16px; margin-top: 4px; color: var(--muted); font-size: 0.89em; }
 .pb-loud { display: grid; gap: 8px; margin-top: 10px; padding: 8px 12px; border: 1px solid var(--strong); border-left-width: 5px; }
 .pb-loud b { font-weight: 600; color: var(--strong); }
