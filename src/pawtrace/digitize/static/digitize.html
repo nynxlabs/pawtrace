@@ -367,7 +367,9 @@ window.pawtraceTrace = {
 let stageSize = [0, 0];  // the last one on screen (a hidden tab measures 0)
 let fitBox = null;  // the image box the view is fitted to; null once zoomed or panned by hand
 const regionBox = () => SESSION?.image?.view || [0, 0, img.naturalWidth, img.naturalHeight];
+let waiting = false;  // a size or layout change while the button is down: a click must land where it was pressed
 function resize() {
+  if (drag) { waiting = true; return; }
   const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
   if (!r.width || !r.height) return;  // a hidden tab: this runs again once it shows
   const [w0, h0] = stageSize; stageSize = [r.width, r.height];
@@ -491,6 +493,7 @@ function autoLayout() {
   return under > beside ? "bar" : "side";
 }
 function applyLayout() {
+  if (drag) { waiting = true; return; }
   if (!app.clientWidth || !SESSION) return;  // hidden: again once it shows
   const pick = layoutMode === "auto" ? autoLayout() : layoutMode, next = pick === "bar" ? "bar" : tileSide;
   if (next !== app.dataset.layout) {
@@ -855,8 +858,7 @@ function endPointer(e) {
   if (d.type !== "maybe" || e.type === "pointercancel") return;
   click(toImg(e.offsetX, e.offsetY));
 }
-stage.addEventListener("pointerup", endPointer);
-stage.addEventListener("pointercancel", endPointer);
+for (const ev of ["pointerup", "pointercancel"]) stage.addEventListener(ev, (e) => { endPointer(e); if (waiting && !drag) { waiting = false; applyLayout(); } });
 stage.addEventListener("pointerleave", () => { mouse = null; drawLoupe(); });
 stage.addEventListener("contextmenu", (e) => e.preventDefault());
 stage.addEventListener("dblclick", (e) => {
