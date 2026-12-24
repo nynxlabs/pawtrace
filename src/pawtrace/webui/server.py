@@ -43,6 +43,7 @@ from urllib.parse import unquote, urlencode, urlparse
 
 from .. import __version__
 from .. import board as bd
+from .. import jobs as jb
 from .. import tasks as tk
 from .. import versions as vs
 from ..localweb import TOKEN_HEADER, BadRequest, GuardedHandler, new_token
@@ -212,6 +213,7 @@ class UiConfig:
     state_dir: Path | None = None  # default $XDG_STATE_HOME/pawtrace/ui
     frontend: Path | None = None  # folder served at / (default: the committed web/ build, else the placeholder)
     settings: Path | None = None  # the user config file, shown as pawtrace/settings.yaml (None: not shown)
+    jobs: Any = None  # where a job runner's JSON comes from (the user config's jobs:); None: no runner
     docs: bool = False  # pawtrace's own docs (README, docs/, playbooks/) in the pawtrace/ folder
     branches: bool = False  # with a tree: map, also show the project's other checkouts
     hide: list[str] = field(default_factory=list)  # name globs the file tree and find skip, e.g. __init__.py
@@ -232,6 +234,7 @@ class UiState:
         self._layout_lock = threading.Lock()
         self._rebuild_lock = threading.Lock()
         self._refreshing = False
+        self.jobs = share_with.jobs if share_with else jb.Source(jb.source_of(cfg.jobs))  # one runner, whichever projects
         if share_with is None:
             self.files = dv.Files()
             self.digitize: dict[str, Any] = {}  # id -> digitize Session (every project's)
@@ -772,6 +775,9 @@ class _Handler(GuardedHandler):
                 # a request after a write or a file change never joins a build that started before it
                 key = (id(st), path, tuple(sorted((k, v) for k, v in q.items() if k != "t")), self.server.generation())
                 self.send_json(self.server.flight.run(key, lambda: _view(st, path, q)))
+            elif path == "/api/jobs":
+                proj = st.project(q.get("co"))
+                self.send_json(jb.view(proj, [Path(c["path"]) for c in st.checkouts], st.jobs))
             elif path == "/api/note":
                 self.send_json(st.note(q.get("root"), q.get("rel")))
             elif path == "/api/stamp":

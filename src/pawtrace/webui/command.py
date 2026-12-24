@@ -18,6 +18,8 @@ as ``pawtrace/settings.yaml`` (offering :data:`SETTINGS_EXAMPLE` until it exists
     hide: ["__init__.py"]             # file/folder name globs the file tree and find skip (still open by path)
     sidebar_button: auto              # the app's show/hide sidebar button: auto (shown), always or never
     new_tab_button: auto              # the + in each tab bar: auto (only where there's no keyboard), always or never
+    jobs: [myrunner, status, --json]  # a job runner's JSON for "running now": a command, or a file's path (pawtrace/jobs.py)
+    jobs_id: MYRUNNER_JOB             # the environment variable a runner's job finds its own id in
     frame_ancestors: ["http://127.0.0.1:8795"]   # apps allowed to frame the digitize page
     projects:
       my-project:                     # the project's name: in pawtrace.yaml
@@ -50,6 +52,8 @@ SETTINGS_EXAMPLE = """\
 # hide: ["__init__.py"]             # file/folder name globs the file tree skips
 # sidebar_button: auto              # the show/hide sidebar button: auto (shown), always or never
 # new_tab_button: auto              # the + in each tab bar: auto (only without a keyboard), always or never
+# jobs: [myrunner, status, --json]  # a job runner's JSON for "running now": a command, or a file's path
+# jobs_id: MYRUNNER_JOB             # the environment variable its jobs find their own id in
 # projects:
 #   my-project:                     # the project's name: in pawtrace.yaml
 #     notes: [~/notes/my-project]
@@ -173,6 +177,7 @@ def build_config(args: Any, proj: Project | None = None, notes_given: list[str] 
         write_checkout=bool(args.write_checkout or per.get("write_checkout") or user.get("write_checkout")),
         frontend=getattr(args, "frontend", None) or per.get("frontend") or user.get("frontend"),
         settings=config_path,
+        jobs=user.get("jobs"),  # the machine's own say, never a project's: it can be a command
         docs=True,
         branches=bool(per.get("branches") or user.get("branches")),
         hide=_globs(per.get("hide") if per.get("hide") is not None else user.get("hide")),

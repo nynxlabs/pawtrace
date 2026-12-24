@@ -22,3 +22,11 @@ def _git_stops_at_tmp(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", os.pathsep.join([base, prev]) if prev else base)
     for var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"):
         monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _own_state(tmp_path_factory, monkeypatch):
+    """Runs keep a small record of themselves in pawtrace's state folder: never the real one."""
+    monkeypatch.setenv("PAWTRACE_STATE_DIR", str(tmp_path_factory.mktemp("state")))
+    for var in ("PAWTRACE_PROGRESS", "PAWTRACE_JOB", "PAWTRACE_RUNNER_JOB", "PAWTRACE_AGENT"):
+        monkeypatch.delenv(var, raising=False)

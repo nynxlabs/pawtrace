@@ -460,35 +460,71 @@ def cmd_run(args: argparse.Namespace) -> int:
     stage = rp.run_stage(proj, panel.paper)
     out = []
     worst = 0
-    for seed in seeds:
-        t0 = time.time()
-        planned = dict(panel.configs().get(name, {}) if name else {})
-        planned.update(overrides)
-        ck_root = store.dir_for(panel.id) / "checkpoints" / f"{config_hash(planned)}-s{seed}{'w' if wiring else ''}"
-        try:
-            with ckpt.run_scope(ck_root, code=code, fresh=args.fresh, allow_stale=args.resume_stale,
-                                keep=args.keep_checkpoints, info={"panel": panel.id, "config_name": name, "seed": seed}) as scope:
-                data, config = panel.run(args.config, seed, overrides)
-                rec = store.record_run(panel.id, data, seed=seed, config_name=name, config=config, git=git,
-                                       elapsed_s=time.time() - t0, extraction=extraction, wiring_only=wiring,
-                                       checkpoints=scope.provenance(), stage=stage)
-                if not args.keep_checkpoints:   # the run is recorded: its checkpoints have done their job
-                    shutil.rmtree(ck_root, ignore_errors=True)
-        except ckpt.CheckpointError as exc:
-            raise CliError(f"{panel.id} seed {seed}: {exc}") from None
-        rep = panel.check(data)
-        store.add_check(rec, rep)
-        row = {"run": rec["id"], "seed": seed, "report": rep.to_json()}
-        if wiring:
-            row["wiring_only"] = True
-            row["verdict"] = WIRING_VERDICT
-        out.append(row)
-        worst = max(worst, 0 if (rep.passed or wiring) else 1)
+    from . import activity as act
+
+    with act.recorded(lambda: act.facts(proj, kind="run", by=_me(proj), agent=os.environ.get("PAWTRACE_AGENT"), paper=panel.paper, panel=panel.id,
+                                        seeds=list(seeds), name=panel.id.split("/", 1)[1] + (f" · seed {seeds[0]}" if len(seeds) == 1 else f" · {len(seeds)} seeds"),
+                                        count={"done": 0, "total": len(seeds)} if len(seeds) > 1 else None)) as now:
+        for n, seed in enumerate(seeds):
+            t0 = time.time()
+            planned = dict(panel.configs().get(name, {}) if name else {})
+            planned.update(overrides)
+            ck_root = store.dir_for(panel.id) / "checkpoints" / f"{config_hash(planned)}-s{seed}{'w' if wiring else ''}"
+            try:
+                with ckpt.run_scope(ck_root, code=code, fresh=args.fresh, allow_stale=args.resume_stale,
+                                    keep=args.keep_checkpoints, info={"panel": panel.id, "config_name": name, "seed": seed}) as scope:
+                    data, config = panel.run(args.config, seed, overrides)
+                    rec = store.record_run(panel.id, data, seed=seed, config_name=name, config=config, git=git,
+                                           elapsed_s=time.time() - t0, extraction=extraction, wiring_only=wiring,
+                                           checkpoints=scope.provenance(), stage=stage)
+                    if not args.keep_checkpoints:   # the run is recorded: its checkpoints have done their job
+                        shutil.rmtree(ck_root, ignore_errors=True)
+            except ckpt.CheckpointError as exc:
+                raise CliError(f"{panel.id} seed {seed}: {exc}") from None
+            rep = panel.check(data)
+            store.add_check(rec, rep)
+            row = {"run": rec["id"], "seed": seed, "report": rep.to_json()}
+            if wiring:
+                row["wiring_only"] = True
+                row["verdict"] = WIRING_VERDICT
+            out.append(row)
+            worst = max(worst, 0 if (rep.passed or wiring) else 1)
+            now.update(count={"done": n + 1, "total": len(seeds)} if len(seeds) > 1 else None)
     text = "\n".join(_fmt_report(panel.id, o["run"], o["report"]) for o in out)
     if wiring:
         text += f"\nconfig {name} is a wiring check (run.wiring_only): the verdict is not meaningful"
     _emit(args, {"panel": panel.id, "runs": out}, text)
     return worst
+
+
+def cmd_job(args: argparse.Namespace) -> int:
+    from . import activity as act
+
+    argv = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not argv:
+        raise CliError("say what to run: pawtrace job --paper ID -- <command> [args]")
+
+    def facts() -> dict[str, Any]:
+        proj = _project(args)
+        task = args.task if not args.task or "/" in args.task or not args.paper else f"{args.paper}/{args.task}"
+        return act.facts(proj, kind="job", by=args.by or _me(proj), agent=args.agent or os.environ.get("PAWTRACE_AGENT") or None,
+                         paper=args.paper or (task.split("/", 1)[0] if task and "/" in task else None), task=task, name=args.name or Path(argv[0]).name)
+
+    return act.wrap(argv, facts)
+
+
+def cmd_jobs(args: argparse.Namespace) -> int:
+    from . import board as bd
+    from . import jobs as jb
+    from .webui.command import load_user_config
+
+    proj = _project(args)
+    runner = jb.Source(jb.source_of(load_user_config().get("jobs")), every=float("inf"))
+    if runner.source is not None:
+        runner.refresh()
+    v = jb.view(proj, [proj.root, *bd._git_places(proj)[1]], runner)
+    _emit(args, v, jb.render(v))
+    return 0
 
 
 def cmd_resume_check(args: argparse.Namespace) -> int:
@@ -1219,6 +1255,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--resume-stale", action="store_true", help="resume from checkpoints saved at another commit of the project (the record notes it)")
     s.add_argument("--keep-checkpoints", action="store_true", help="keep the checkpoints after the run is recorded (default: deleted)")
     s.set_defaults(fn=cmd_run)
+
+    s = sub.add_parser("job", help="run any command and show it as running on the overview while it goes: pawtrace job --paper ID -- <command>")
+    s.add_argument("--project", help="project folder (default: nearest pawtrace.yaml upward)")
+    s.add_argument("--paper", help="the paper it's for")
+    s.add_argument("--task", help="the task it's for: <paper>/<id>, or an id with --paper")
+    s.add_argument("--name", help="what to call it (default: the command's name)")
+    s.add_argument("--by", help="whose run it is (default $PAWTRACE_CLAIMANT, else `by` in the user config)")
+    s.add_argument("--agent", help="the agent running it for them (default $PAWTRACE_AGENT)")
+    s.add_argument("command", nargs=argparse.REMAINDER, help="after --; it can write its progress, like 412/1000, to the file $PAWTRACE_PROGRESS")
+    s.set_defaults(fn=cmd_job, json=False)
+
+    s = sub.add_parser("jobs", parents=[common], help="what's running for this project on this machine, and what its job runner says")
+    s.set_defaults(fn=cmd_jobs)
 
     s = sub.add_parser("resume-check", parents=[common], help="run a panel straight, then killed after a checkpoint and resumed; check both give the same result")
     s.add_argument("panel")
