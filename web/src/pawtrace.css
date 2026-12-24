@@ -108,9 +108,10 @@ body { --danger: var(--strong); --success: var(--strong); --warning: var(--stron
 .pb-totals button:hover { background: var(--pb-faint); }
 .pb-totals button.pb-on, .pb-totals button.pb-on b { background: var(--strong); color: var(--bg); }
 .pb-row, .pb-cols { display: grid; grid-template-columns: minmax(0, 1fr) repeat(4, 62px); column-gap: 5px; }
-.pb-cols { position: sticky; top: -18px; z-index: 2; background: var(--bg); color: var(--muted); font-size: 0.89em; padding: 8px 10px 5px; border-bottom: 1px solid var(--border); }
+.pb-cols { align-items: baseline; position: sticky; top: -18px; z-index: 2; background: var(--bg); color: var(--muted); font-size: 0.89em; padding: 12px 10px 5px; border-bottom: 1px solid var(--border); }
 .pb-cols > span { text-align: center; }
 .pb-cols > span:first-child { text-align: left; }
+.pt-page .pb-cols h2 { display: inline; font-size: 1.12em; margin: 0 14px 0 0; }
 .pb-cols button { border: 0; background: none; padding: 0; margin-left: 9px; color: var(--muted); cursor: pointer; }
 .pb-cols button.pb-on { color: var(--strong); text-decoration: underline; text-underline-offset: 4px; }
 .pt-page h2.pb-group { font-size: 0.93em; font-weight: 500; color: var(--muted); margin: 0; padding: 12px 10px 4px; }

@@ -283,9 +283,9 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
         </div>
       )}
       <Grabs b={b} tasks={every.filter((t) => t.who === "open")} reveal={(id) => reveal(id, "open")} co={co} reload={res.reload} />
-      <h2 className="pb-part">where things stand</h2>
       <div className="pb-cols">
         <span>
+          <h2>where things stand</h2>
           group by
           <button className={byWho ? "" : "pb-on"} aria-pressed={!byWho} onClick={() => group(false)}>
             {b.by ?? "paper"}
@@ -408,7 +408,7 @@ function Recent({ b, reveal }: { b: Board; reveal: (paper: string) => void }) {
   const took = (r: (typeof list)[number]) => r.done.every((d) => d.verb === "took");
   const first = new Set([...list.filter((r) => !took(r)), ...list.filter(took)].slice(0, RECENT));
   return (
-    <section>
+    <section className="pb-recent">
       <h2 className="pb-part">done recently</h2>
       {(all || list.length <= RECENT + 1 ? list : list.filter((r) => first.has(r))).map((r) => (
         <div key={`${r.at}${r.paper}${r.who}${r.agent}`} className="pb-short">
