@@ -27,7 +27,7 @@ def root(plain_root):  # noqa: F811
     return plain_root
 
 
-NOW = "2026-01-02T10:00:00+00:00"
+NOW = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
 
 
 def job(id="unit-1", state="running", **k):
@@ -252,12 +252,65 @@ def test_a_crash_does_not_run_forever(root):  # noqa: F811
     assert (r["state"], r["reason"], r["active_s"], r["ended_at"]) == ("stopped", "unknown result", None, None)
     # a pid used again by another process, or a power cut in between: still gone
     rec = json.loads(f.read_text())
+    rec.update(child=None, state="running", why=None)
     f.write_text(json.dumps({**rec, "pid": os.getpid()}))
     assert act.records()[0]["state"] == "stopped"
     f.write_text(json.dumps({**rec, "pid": os.getpid(), "pid_start": act.process(os.getpid())[0]}))
     assert act.records()[0]["state"] == "running"
     f.write_text(json.dumps({**rec, "pid": os.getpid(), "pid_start": act.process(os.getpid())[0], "boot": "another"}))
     assert act.records()[0]["state"] == "stopped"
+
+
+def test_a_crash_long_ago_still_shows_once_its_noticed():
+    r = record()
+    rec = json.loads(r.path.read_text())
+    r.path.write_text(json.dumps({**rec, "pid": 2**22 + 1}))
+    os.utime(r.path, (1, 1))
+    record()  # tidies up, but not that
+    assert [x["state"] for x in act.records() if x["id"] == r.id] == ["stopped"] == [x["state"] for x in act.records() if x["id"] == r.id]
+    os.utime(r.path, (1, 1))
+    assert not [x for x in act.records() if x["id"] == r.id]
+
+
+def test_another_machines_records_are_left_alone():
+    r = record()
+    r.path.write_text(json.dumps({**json.loads(r.path.read_text()), "host": "elsewhere"}))
+    os.utime(r.path, (1, 1))
+    record()
+    assert r.path.exists() and r.id not in {x["id"] for x in act.records()}
+
+
+def test_progress_added_line_by_line():
+    r = record()
+    r.progress_file.write_text("".join(f"{i}/5000\n" for i in range(1, 3001)))
+    assert act.records()[0]["progress"] == {"done": 3000, "total": 5000}
+
+
+def test_a_signal_to_the_whole_group_arrives_once(root, tmp_path):  # noqa: F811
+    log = tmp_path / "log"
+    script = f"import signal,time,os\nf=open({str(log)!r},'a',buffering=1)\nsignal.signal(signal.SIGTERM, lambda *_: f.write('term\\n'))\nf.write('up\\n')\nend=time.time()+60\nwhile time.time()<end: time.sleep(0.05)"
+    code = "import sys; from pawtrace.cli import main; sys.exit(main())"
+    p = subprocess.Popen([sys.executable, "-c", code, "job", "--project", str(root), "--", sys.executable, "-c", script], start_new_session=True)
+    try:
+        until(lambda: log.exists() and "up" in log.read_text())
+        assert os.getpgid(p.pid) == p.pid != os.getpgrp()  # its own group: nothing else is in it
+        for n in (1, 2):
+            os.killpg(p.pid, signal.SIGTERM)
+            until(lambda: log.read_text().count("term") == n)
+            time.sleep(0.4)
+            assert log.read_text().count("term") == n
+        p.send_signal(signal.SIGTERM)  # to the wrapper alone: passed on
+        until(lambda: log.read_text().count("term") == 3)
+    finally:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+
+
+def test_what_the_shell_opened_reaches_the_command(root, tmp_path):  # noqa: F811
+    code = "import sys; from pawtrace.cli import main; sys.exit(main())"
+    out = subprocess.run(["bash", "-c", f'"$0" -c "$1" job --project "$2" -- cat <(echo hello); "$0" -c "$1" job --project "$2" -- sh -c "echo x >&9" 9>{tmp_path}/lock',
+                          sys.executable, code, str(root)], capture_output=True, text=True)
+    assert out.stdout == "hello\n" and out.returncode == 0 and (tmp_path / "lock").read_text() == "x\n"
 
 
 def test_old_records_go_and_running_ones_stay():
@@ -306,6 +359,26 @@ def test_runs_inside_pawtrace_job_are_one_line(root):  # noqa: F811
     assert sorted((j["name"], (j["runs"] or {}).get("total")) for j in jobs) == [("a sweep", 3), ("alone", None)]
     (a, b), _ = shown(root, job("unit-1", labels={}))
     assert (a["task"], a["runs"]["total"], a["state"]) == ("demo/t-1", 3, "running") and b["name"] == "alone" and b["panel"] == "demo/p1"
+
+
+def test_a_runners_job_started_by_pawtrace_job(root):  # noqa: F811
+    outer = record(kind="job", name="a sweep", panel=None)
+    record(parent=outer.id, runner_job="unit-1")
+    for listed in ((), (job("unit-1", "queued", labels={}),)):  # also while the runner hasn't answered
+        (j,), others = shown(root, *listed)
+        assert j["name"] == "a sweep" and others == 0 and j["state"] == ("queued" if listed else "running")
+    record(parent=outer.id, runner_job="unit-2")
+    (j,), _ = shown(root, job("unit-1", labels={}), job("unit-2", labels={}))
+    assert j["name"] == "a sweep" and j["runs"]["total"] == 2
+
+
+def test_an_answer_that_stopped_moving_is_not_known(root, tmp_path):  # noqa: F811
+    f = tmp_path / "jobs.json"
+    f.write_text(doc(job("a"), at="2026-01-01T00:00:00+00:00"))
+    src = jb.Source(f)
+    src.refresh()
+    s = jb.view(Project.load(root / "pawtrace.yaml"), [root], src)["sources"][0]
+    assert not s["known"] and s["at"].startswith("2026-01-01") and len(s["jobs"]) == 1
 
 
 def test_the_runners_id_comes_from_the_variable_the_user_names(root, tmp_path, monkeypatch):  # noqa: F811

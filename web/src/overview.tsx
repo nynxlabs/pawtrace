@@ -213,11 +213,13 @@ function useJobs(co: string | null): JobSource[] | null {
   return sources;
 }
 
+const over = (j: Job) => !going(j) && j.state !== "queued"; // a crashed one has no end time
+
 /** A task's own job: one still going before an ended one, then the newest. */
 const jobOf = (jobs: Job[], t: Task): Job | undefined =>
   jobs
     .filter((j) => j.task === `${t.paper}/${t.id}`)
-    .sort((x, y) => Number(!!x.ended_at) - Number(!!y.ended_at) || (y.started_at ?? "").localeCompare(x.started_at ?? ""))[0];
+    .sort((x, y) => Number(over(x)) - Number(over(y)) || (y.started_at ?? "").localeCompare(x.started_at ?? ""))[0];
 
 /** What a task's job came to. A job that ended doesn't finish its task: someone has to look. */
 const jobNews = (j: Job) => (j.state === "done" ? "finished, check the results" : j.state === "stopped" ? `stopped${j.reason ? `, ${j.reason}` : ""}` : JOB_WORD[j.state]);

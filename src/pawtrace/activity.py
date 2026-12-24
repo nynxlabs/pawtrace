@@ -159,8 +159,9 @@ class Recording:
 
 def _text(path: Path) -> str:
     try:
-        with path.open(encoding="utf-8", errors="replace") as fh:
-            return fh.read(4096).strip()
+        with path.open("rb") as fh:
+            fh.seek(max(0, fh.seek(0, os.SEEK_END) - 4096))  # a command may add line after line
+            return fh.read().decode("utf-8", errors="replace").strip()
     except OSError:
         return ""
 
@@ -187,9 +188,13 @@ def _prune(d: Path) -> None:
     old = time.time() - KEEP_H * 3600
     for f in d.iterdir():
         with contextlib.suppress(OSError, ValueError):
-            if f.stat().st_mtime < old and (f.suffix != ".json" or _state(json.loads(f.read_text()))[0] not in ("running", "paused")) \
-                    and not (f.suffix == ".progress" and f.with_suffix(".json").exists()):
-                f.unlink()
+            if f.stat().st_mtime >= old or f.suffix == ".progress" and f.with_suffix(".json").exists():
+                continue
+            if f.suffix == ".json":
+                rec = json.loads(f.read_text())
+                if rec.get("host") != socket.gethostname() or rec.get("state") == "running":
+                    continue  # another machine's, or one records() has yet to look at
+            f.unlink()
 
 
 def facts(project: Any, *, kind: str, by: str | None, agent: str | None, **more: Any) -> dict[str, Any]:
@@ -232,7 +237,58 @@ def recorded(make: Any) -> Iterator[Recording]:
 
 # -- pawtrace job -- <command> ---------------------------------------------------------------------
 
-_FORWARD = ("SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT", "SIGUSR1", "SIGUSR2", "SIGWINCH")
+_FORWARD = ("SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT", "SIGUSR1", "SIGUSR2")
+
+
+class _Canary:
+    """Tells a signal sent to us alone from one sent to our whole group (Ctrl+C in a terminal, a job runner stopping
+    everything it started): this small process beside us gets the second kind too, and dies of it. The command
+    then has the signal already, and a second one could cut short the saving it's doing."""
+
+    def __init__(self) -> None:
+        self.pid = 0
+        self.spawn()
+
+    def spawn(self) -> None:
+        try:
+            r, w = os.pipe()  # its end closes when we go, and then so does it
+            self.pid = os.fork()
+        except OSError:
+            self.pid = 0
+            return
+        if self.pid == 0:
+            try:
+                for name in _FORWARD:
+                    signal.signal(getattr(signal, name), signal.SIG_DFL)
+                os.close(w)
+                os.read(r, 1)
+            finally:
+                os._exit(0)
+        os.close(r)
+        self.end = w
+
+    def hit(self) -> bool:
+        """Whether it got a signal just now. Waits a moment: a group's members are told one after another."""
+        until = time.monotonic() + 0.1
+        while self.pid:
+            try:
+                gone, _ = os.waitpid(self.pid, os.WNOHANG)
+            except OSError:
+                return False
+            if gone:
+                os.close(self.end)
+                self.spawn()
+                return True
+            if time.monotonic() > until:
+                break
+            time.sleep(0.005)
+        return False
+
+    def close(self) -> None:
+        if self.pid:
+            with contextlib.suppress(OSError):
+                os.close(self.end)
+                os.waitpid(self.pid, 0)
 
 
 def wrap(argv: list[str], make: Any) -> int:
@@ -245,17 +301,18 @@ def wrap(argv: list[str], make: Any) -> int:
         if child is None:
             early.append(sig)
             return
-        if sig in (signal.SIGINT, signal.SIGQUIT, signal.SIGWINCH) and _at_terminal():
-            return  # the terminal sent it to the command as well
+        if canary.hit():
+            return  # the command got it as well
         with contextlib.suppress(ProcessLookupError):
             child.send_signal(sig)
 
-    for name in _FORWARD:
-        sig = getattr(signal, name, None)
-        if sig is not None and signal.getsignal(sig) is not signal.SIG_IGN:  # under nohup, stay deaf to it
-            signal.signal(sig, forward)
     with contextlib.suppress(Exception):
         sys.stdout.flush()
+    canary = _Canary()
+    for name in _FORWARD:
+        sig = getattr(signal, name)
+        if signal.getsignal(sig) is not signal.SIG_IGN:  # under nohup, stay deaf to it
+            signal.signal(sig, forward)
     rec = None
     try:
         rec = Recording(make())
@@ -265,12 +322,13 @@ def wrap(argv: list[str], make: Any) -> int:
     if rec is not None and rec.progress_file:
         env.update({PROGRESS: str(rec.progress_file), PARENT: rec.id})
     try:
-        child = subprocess.Popen(argv, env=env)
+        child = subprocess.Popen(argv, env=env, close_fds=False)  # what the shell opened for it (9>lock, <(…)) is its to use
     except OSError as exc:
         code = 127 if isinstance(exc, FileNotFoundError) else 126
         print(f"pawtrace job: {argv[0]}: {exc.strerror}", file=sys.stderr)
         if rec:
             rec.end("failed", code)
+        canary.close()
         return code
     if rec:
         with contextlib.suppress(Exception):
@@ -280,6 +338,7 @@ def wrap(argv: list[str], make: Any) -> int:
         with contextlib.suppress(ProcessLookupError):
             child.send_signal(sig)
     code = child.wait()
+    canary.close()
     if rec:
         rec.end("done" if code == 0 else "stopped" if -code in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP) else "failed", code if code >= 0 else 128 - code)
     if code >= 0:
@@ -292,21 +351,13 @@ def wrap(argv: list[str], make: Any) -> int:
     return 128 - code
 
 
-def _at_terminal() -> bool:
-    try:
-        with open("/dev/tty") as tty:
-            return os.tcgetpgrp(tty.fileno()) == os.getpgrp()
-    except OSError:
-        return False
-
-
 # -- reading them ------------------------------------------------------------------------------------
 
 
 def _state(rec: dict[str, Any]) -> tuple[str, str | None]:
     """The record's state now, and a word on it."""
     if rec.get("state") != "running":
-        return str(rec.get("state")), None
+        return str(rec.get("state")), rec.get("why")
     alive = []
     for pid, start in (("child", "child_start"), ("pid", "pid_start")):  # the command may outlive a killed `pawtrace job`
         if isinstance(rec.get(pid), int) and rec.get("boot") == boot_id():
@@ -330,6 +381,15 @@ def _progress(path: Path, rec: dict[str, Any]) -> dict[str, float] | None:
     return c if isinstance(c, dict) and c.get("total") else None
 
 
+def _settle(f: Path, rec: dict[str, Any]) -> None:
+    with contextlib.suppress(OSError):
+        tmp = f.with_suffix(f".{secrets.token_hex(4)}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump({**rec, "state": "stopped", "why": "unknown result", "progress_file": None}, fh)
+        os.replace(tmp, f)
+
+
 def records() -> list[dict[str, Any]]:
     """This machine's records, each with its state as it is now, in the shape of a runner's job
     (:mod:`pawtrace.jobs`) plus ``root``, ``parent`` and ``runner_job``."""
@@ -343,9 +403,11 @@ def records() -> list[dict[str, Any]]:
             r = json.loads(f.read_text())
             if not isinstance(r, dict) or r.get("host") != socket.gethostname() or not _ID.match(str(r.get("id"))):
                 continue  # a home folder shared between machines: only the other one can tell
-            if time.time() - f.stat().st_mtime > KEEP_H * 3600 and _state(r)[0] not in ("running", "paused"):
-                continue
             state, why = _state(r)
+            if r["state"] == "running" and state == "stopped":
+                _settle(f, r)  # its time on the page starts now that it's known to be gone
+            elif time.time() - f.stat().st_mtime > KEEP_H * 3600 and state not in ("running", "paused"):
+                continue
             start, end = (datetime.fromisoformat(r[k]) if r.get(k) else None for k in ("started_at", "ended_at"))
             active = ((end or datetime.now(timezone.utc)) - start).total_seconds() if start and (end or state in ("running", "paused")) else None
             out.append({**{k: r.get(k) for k in ("id", "name", "project", "root", "paper", "panel", "seeds", "task", "by", "agent", "parent", "runner_job", "started_at", "ended_at", "exit_code")},

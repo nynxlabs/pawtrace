@@ -60,6 +60,7 @@ TIMEOUT_S = 10
 EVERY_S = 5           # how old an answer may get before the next one is asked for
 MAX_BYTES = 4 * 1024 * 1024
 MAX_JOBS = 2000
+OLD_S = 300           # an answer whose own time is further back isn't what's going on now
 
 
 class JobsError(ValueError):
@@ -199,7 +200,10 @@ class Source:
             if not self._busy and (self._asked is None or self.clock() - self._asked >= self.every):
                 self._busy = True
                 threading.Thread(target=self.refresh, daemon=True, name="pawtrace-jobs").start()
-            return {"set": True, "answer": self.answer, "problem": self.problem, "pending": self._asked is None}
+            problem = self.problem
+            if not problem and self.answer and time.time() - datetime.fromisoformat(self.answer["at"]).timestamp() > OLD_S:
+                problem = "it hasn't said anything new for a while"
+            return {"set": True, "answer": self.answer, "problem": problem, "pending": self._asked is None}
 
     def refresh(self) -> None:
         answer, problem = None, None
@@ -290,40 +294,46 @@ def merge(listed: list[dict[str, Any]], recorded: list[dict[str, Any]], name: st
         return p is not None and any(p == r or r in p.parents for r in folders)
 
     mine = [r for r in recorded if (r["project"] == name if r["project"] else inside(r["root"]))]
-    by_id = {r["id"]: r for r in mine}
+    # what belongs together: a record with the one around it, and with the runner's job it's in
+    link: dict[str, str] = {}
 
-    def outer(r: dict[str, Any]) -> dict[str, Any]:
-        seen = {r["id"]}
-        while r["parent"] in by_id and r["parent"] not in seen:
-            r = by_id[r["parent"]]
-            seen.add(r["id"])
-        return r
+    def group(x: str) -> str:
+        while link.setdefault(x, x) != x:
+            x = link[x]
+        return x
 
-    held: dict[str, list[dict[str, Any]]] = {}  # the runner's job id, or the outermost record's own
+    ids = {r["id"] for r in mine}
     for r in mine:
-        top = outer(r)
-        held.setdefault(r["runner_job"] or top["runner_job"] or top["id"], []).append(r)
-
-    lines, rest = [], []
+        for other in (r["parent"] if r["parent"] in ids else None, r["runner_job"] and f"job:{r['runner_job']}"):
+            if other:
+                link[group(r["id"])] = group(other)
+    held: dict[str, list[dict[str, Any]]] = {}
+    for r in mine:
+        held.setdefault(group(r["id"]), []).append(r)
+    told: dict[str, list[dict[str, Any]]] = {}
+    rest = []
     for j in listed:
-        labels, runs = j["labels"], held.pop(j["id"], [])
-        if not (runs or (labels["project"] == name if labels["project"] else inside(j["cwd"]))):
+        g = group(f"job:{j['id']}")
+        if g in held or (j["labels"]["project"] == name if j["labels"]["project"] else inside(j["cwd"])):
+            told.setdefault(g, []).append(j)
+        else:
             rest.append(j)
-            continue
-        line = {**{k: v for k, v in j.items() if k not in ("cwd", "labels", "gone")}, "panel": None, "seeds": None,
-                **{k: labels[k] for k in ("paper", "task", "by", "agent")},
-                "reason": "unknown result" if "gone" in j else "paused for other work" if j["state"] == "paused" and j["reason"] else None}
-        if not (labels["project"] or inside(j["cwd"])):
-            line["name"] = None  # the runner's name for it was never meant for this page
-        top = [r for r in runs if outer(r) is r]
-        if len(top) == 1 and len(runs) > 1:  # `pawtrace job` in the runner's job: it says what this is, and isn't one of the runs
-            line = _with(line, top)
-            runs = [r for r in runs if r is not top[0]]
-        lines.append(_with(line, runs))
-    for runs in held.values():
-        top = [r for r in runs if outer(r) is r]
-        own = {k: v for k, v in top[0].items() if k not in ("project", "root", "parent", "runner_job")}
-        lines.append(own if len(runs) == 1 else _with(own, runs[:] if len(top) > 1 else [r for r in runs if r is not top[0]], several=len(top) > 1))
+
+    lines = []
+    for g in [*told, *(g for g in held if g not in told)]:
+        runs, jobs = held.get(g, []), told.get(g, [])
+        # `pawtrace job` with others in it says what the whole is, and isn't one of the runs
+        top = [r for r in runs if r["parent"] not in ids]
+        over = top[0] if len(top) == 1 and len(runs) > 1 else None
+        inner = [r for r in runs if r is not over]
+        if len(jobs) == 1 or jobs and not over:
+            for n, j in enumerate(jobs):  # more than one only when nothing recorded holds them together
+                line = _line(j, name, inside(j["cwd"]))
+                lines.append(_with(_with(line, [over] if over else []), inner) if n == 0 else line)
+        elif over or len(runs) == 1:
+            lines.append(_with(_own(over or runs[0]), inner if over else []))
+        else:
+            lines.append(_with(_own(runs[0]), runs, several=True))
     for x in lines:
         x.setdefault("runs", None)
         if x["task"] and "/" not in x["task"]:
@@ -333,11 +343,26 @@ def merge(listed: list[dict[str, Any]], recorded: list[dict[str, Any]], name: st
     return lines, sum(j["state"] in ACTIVE for j in rest)
 
 
+def _line(j: dict[str, Any], name: str, inside: bool) -> dict[str, Any]:
+    """A runner's job as the page gets it: no folder, and none of the runner's own words on why it waits."""
+    line = {**{k: v for k, v in j.items() if k not in ("cwd", "labels", "gone")}, "panel": None, "seeds": None,
+            **{k: j["labels"][k] for k in ("paper", "task", "by", "agent")},
+            "reason": "unknown result" if "gone" in j else "paused for other work" if j["state"] == "paused" and j["reason"] else None}
+    if not (j["labels"]["project"] == name or inside):
+        line["name"] = None  # it's here for the run in it; the runner's name for it wasn't meant for this page
+    return line
+
+
+def _own(r: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in r.items() if k not in ("project", "root", "parent", "runner_job")}
+
+
 def _with(line: dict[str, Any], runs: list[dict[str, Any]], several: bool = False) -> dict[str, Any]:
     """``line`` with what the runs inside it know. ``several``: there's no outer job here, only runs that
     share one we can't see, so the line's state is theirs together."""
     if not runs:
         return line
+    line = dict(line)
     for k in ("paper", "panel", "task", "by", "agent"):
         found = {r[k] for r in runs if r[k]}
         if several or not line[k]:
