@@ -213,14 +213,15 @@ type NoteRow = { root: number; rel: string; title: string; kind: string; counts:
 
 // -- reviews -------------------------------------------------------------------------------------
 
-const CHOICE_COLOR: Record<string, string> = {
-  agree: "var(--success)",
-  answered: "var(--success)",
-  "nothing to add": "var(--success)",
-  disagree: "var(--danger)",
-  several: "var(--danger)",
-  unsure: "var(--warning)",
-  "still open": "var(--warning)",
+// How each answer fills the bar: filled, half-tone or striped (no color anywhere in pawtrace).
+const CHOICE_FILL: Record<string, string> = {
+  agree: "pt-fill",
+  answered: "pt-fill",
+  "nothing to add": "pt-fill",
+  disagree: "pt-striped",
+  several: "pt-striped",
+  unsure: "pt-half",
+  "still open": "pt-half",
 };
 const unset = (k: string) => k === "unmarked" || k === "unanswered";
 
@@ -231,7 +232,7 @@ function CountBar({ counts, total }: { counts: Record<string, number>; total: nu
       {Object.entries(counts)
         .filter(([k]) => !unset(k))
         .map(([k, n]) => (
-          <span key={k} style={{ width: `${(100 * n) / total}%`, background: CHOICE_COLOR[k] ?? "var(--link)" }} />
+          <span key={k} className={CHOICE_FILL[k] ?? "pt-half"} style={{ width: `${(100 * n) / total}%` }} />
         ))}
     </span>
   );

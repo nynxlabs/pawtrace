@@ -1,6 +1,6 @@
 /* Placeholder front end for `pawtrace serve` (/app/). Colours come from /api/theme. */
 :root { --bg: #1c1c1c; --chrome: #282828; --line: #3f3f3f; --border: #333; --text: #dadada; --strong: #f0f0f0;
-  --muted: #999; --ok: #40c977; --bad: #fa423e; --warn: #e0ac00; --bar: 40px; color-scheme: dark;
+  --muted: #999; --ok: #f0f0f0; --bad: #f0f0f0; --warn: #f0f0f0; --bar: 40px; color-scheme: dark;
   font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); }

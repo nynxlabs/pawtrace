@@ -1,7 +1,9 @@
 /* pawtrace's pages inside densk-core's workbench. Colours are the core's theme variables, so an
-   external theme re-skins these too; class names carry a pt- prefix (pdf.js and Excalidraw style
+   external theme re-skins these too, except the core's status colours: pawtrace shows state by fill
+   (filled, half, striped, dashed), never by colour; class names carry a pt- prefix (pdf.js and Excalidraw style
    some global class names). */
-.pt-page { height: 100%; overflow-x: hidden; overflow-y: auto; padding: 18px 26px 60px; color: var(--text); font-size: var(--pt-text-ui, var(--nynx-text-ui, 13.5px)); line-height: 1.45; box-sizing: border-box; }
+body { --danger: var(--strong); --success: var(--strong); --warning: var(--strong); --warning-bg: var(--panel); --warning-line: var(--border-strong); --link: var(--strong); --link-line: var(--muted); }
+.pt-page { --accent: var(--strong); height: 100%; overflow-x: hidden; overflow-y: auto; padding: 18px 26px 60px; color: var(--text); font-size: var(--pt-text-ui, var(--nynx-text-ui, 13.5px)); line-height: 1.45; box-sizing: border-box; }
 .pt-page h1 { font-size: 1.5em; margin: 0; color: var(--strong); font-weight: 600; }
 .pt-page h2 { font-size: 1.12em; margin: 26px 0 10px; color: var(--strong); font-weight: 600; }
 .pt-page h3 { font-size: 1em; margin: 12px 0 6px; color: var(--strong); }
@@ -15,7 +17,7 @@
 .pt-small { font-size: 0.9em; }
 .pt-mono { font-family: var(--font-mono); font-size: 0.92em; }
 .pt-wrap { white-space: pre-wrap; word-break: break-word; }
-.pt-error { color: var(--danger); }
+.pt-error { color: var(--strong); padding-left: 8px; border-left: 3px double var(--strong); }
 .pt-link { color: var(--link); text-decoration: none; cursor: pointer; }
 .pt-link:hover { text-decoration: underline; }
 .pt-table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; margin-bottom: 6px; }
@@ -32,11 +34,15 @@
 .pt-scroll { overflow-x: auto; max-width: 100%; }
 .pt-chips { display: inline-flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
 .pt-chip { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 0; font-size: 0.85em; line-height: 19px; white-space: nowrap; color: var(--text); background: transparent; }
-/* Status dots are round by nature, the one exception to square corners. css_check allows no
-   border-radius, so the dot is clipped round. */
-.pt-chip::before { content: ""; width: 6px; height: 6px; clip-path: circle(50%); background: var(--pt-dot, transparent); }
-.pt-ok { --pt-dot: var(--success); } .pt-bad { --pt-dot: var(--danger); } .pt-warn { --pt-dot: var(--warning); }
-.pt-info { --pt-dot: var(--link); } .pt-mute { --pt-dot: var(--muted); }
+/* A chip's mark: filled = good, half = under way, striped = bad, outlined = for information, dashed = off. */
+.pt-ok::before, .pt-bad::before, .pt-warn::before, .pt-info::before, .pt-mute::before { content: ""; box-sizing: border-box; width: 9px; height: 9px; border: 1px solid var(--text); }
+.pt-ok::before { background: var(--text); }
+.pt-bad::before { background: repeating-linear-gradient(135deg, var(--text) 0 1.5px, transparent 1.5px 3.5px); }
+.pt-warn::before { background: linear-gradient(to right, var(--text) 50%, transparent 50%); }
+.pt-mute::before { border-style: dashed; border-color: var(--muted); }
+.pt-fill { background: var(--text); }
+.pt-half { background: color-mix(in srgb, var(--text) 45%, var(--bg)); }
+.pt-striped { background: repeating-linear-gradient(135deg, var(--text) 0 2px, transparent 2px 5px); }
 .pt-chip-button { cursor: pointer; font: inherit; font-size: 0.85em; }
 .pt-chip-button.pt-on { background: var(--hover); color: var(--strong); border-color: var(--muted); }
 .pt-stages { display: inline-flex; gap: 3px; }
@@ -52,8 +58,9 @@
 .pt-bar { display: inline-flex; width: 80px; height: 6px; border-radius: 0; overflow: hidden; background: var(--border); vertical-align: middle; }
 .pt-bar-wide { width: 140px; }
 .pt-bar > span { display: block; height: 100%; }
+.pt-bar > span + span { border-left: 1px solid var(--bg); }
 .pt-card { border: 1px solid var(--border); background: var(--panel); border-radius: 0; padding: 12px 14px; margin: 10px 0; }
-.pt-card-bad { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+.pt-card-bad { border-style: dashed; border-color: var(--muted); }
 .pt-kv { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; }
 .pt-kv > span:nth-child(odd) { color: var(--muted); }
 .pt-answer { margin-top: 6px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 0; background: var(--bg); }
