@@ -138,36 +138,48 @@ def plot_panel(
     }
 
 
-def _color(j: int) -> str:
-    return f"C{j % 10}"
+# No color: ours is black, the paper's digitized series mid-grey and wider, and the line style (then a
+# marker) says which series. Ours and the paper's first share a style, their seconds the next, and so on.
+_STYLES: tuple[Any, ...] = ("-", "--", ":", "-.", (0, (7, 2, 1, 2, 1, 2)), (0, (1, 4)))
+_MARKERS = (None, "o", "s", "^", "x")
+_HATCHES = ("", "////", "....", "xxxx", "----", "\\\\\\\\")
+_OURS, _PAPERS = "0.0", "0.6"
+
+
+def _line(j: int) -> dict[str, Any]:
+    kw: dict[str, Any] = {"linestyle": _STYLES[j % len(_STYLES)]}
+    marker = _MARKERS[j // len(_STYLES) % len(_MARKERS)]
+    if marker:
+        kw.update(marker=marker, markevery=0.1, markersize=5)
+    return kw
 
 
 def _draw_bars(ax: Any, runs: list[tuple[str, "Series"]], refs: list["Reference"]) -> None:
-    items: list[tuple[str, "Series", bool]] = [(n, s, False) for n, s in runs]
-    items += [(r.name, r.series, True) for r in refs]
+    items: list[tuple[str, "Series", bool, int]] = [(n, s, False, j) for j, (n, s) in enumerate(runs)]
+    items += [(r.name, r.series, True, j) for j, r in enumerate(refs)]
     order: dict[str, int] = {}
-    for _, s, _ in items:
+    for _, s, _, _ in items:
         for lab in s.x:
             order.setdefault(lab, len(order))
     width = 0.8 / max(len(items), 1)
-    for j, (name, s, is_ref) in enumerate(items):
-        pos = [order[lab] - 0.4 + width * (j + 0.5) for lab in s.x]
-        kw: dict[str, Any] = {"yerr": s.yerr} if s.yerr is not None else {}
-        if is_ref:
-            ax.bar(pos, s.y, width, facecolor="none", edgecolor=_color(j), hatch="//", linewidth=1.2,
-                   label=f"{name} (digitized)", **kw)
-        else:
-            ax.bar(pos, s.y, width, color=_color(j), label=name, **kw)
+    for slot, (name, s, is_ref, j) in enumerate(items):
+        pos = [order[lab] - 0.4 + width * (slot + 0.5) for lab in s.x]
+        kw: dict[str, Any] = {"yerr": s.yerr, "ecolor": "0.35", "capsize": 2} if s.yerr is not None else {}
+        hatch = _HATCHES[j % len(_HATCHES)]
+        if is_ref:  # white, hatched from the second on
+            ax.bar(pos, s.y, width, facecolor="1.0", edgecolor=_PAPERS, hatch=hatch, linewidth=1.4, label=f"{name} (digitized)", **kw)
+        else:       # filled, a lighter grey and a hatch from the second on
+            ax.bar(pos, s.y, width, facecolor=str(min(0.15 + 0.2 * j, 0.75)), edgecolor="1.0" if j == 0 else "0.0", hatch=hatch,
+                   linewidth=0.8, label=name, **kw)
     ax.set_xticks(range(len(order)))
     ax.set_xticklabels(list(order))
 
 
 def _draw_lines(ax: Any, runs: list[tuple[str, "Series"]], refs: list["Reference"]) -> None:
+    for j, r in enumerate(refs):  # under ours
+        ax.plot(r.series.xf, r.series.y, color=_PAPERS, linewidth=2.8, label=f"{r.name} (digitized)", **_line(j))
     for j, (name, s) in enumerate(runs):
         x = s.xf
-        ax.plot(x, s.y, color=_color(j), linewidth=1.8, label=name)
+        ax.plot(x, s.y, color=_OURS, linewidth=1.4, label=name, **_line(j))
         if s.yerr is not None:
-            ax.fill_between(x, s.y - s.yerr, s.y + s.yerr, color=_color(j), alpha=0.2, linewidth=0)
-    for j, r in enumerate(refs, start=len(runs)):
-        ax.plot(r.series.xf, r.series.y, color=_color(j), linewidth=1.4, linestyle="--",
-                label=f"{r.name} (digitized)")
+            ax.fill_between(x, s.y - s.yerr, s.y + s.yerr, color=_OURS, alpha=0.12, linewidth=0)

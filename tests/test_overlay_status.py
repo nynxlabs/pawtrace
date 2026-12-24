@@ -162,3 +162,18 @@ def test_status_after_import_and_render_is_stable(project: Project, panel: Panel
     assert "demo/p1" in text
     assert "PASS" in text
     assert render(project) == text
+
+
+def test_overlays_have_no_color_and_tell_series_apart(project: Project, panel: Panel, tmp_path: Path) -> None:
+    import numpy as np
+    from matplotlib import image
+
+    from pawtrace.overlay import _line
+
+    many = PanelData(series={f"s{i}": Series(x=[0, 1, 2], y=[i, i + 1, i], yerr=[0.1] * 3) for i in range(8)})
+    bars = PanelData(series={f"b{i}": Series(x=["a", "b"], y=[i + 1, 2]) for i in range(3)})
+    panel.cfg["overlay"] = {"references": []}
+    for i, data in enumerate((many, bars)):
+        px = image.imread(plot_panel(panel, data, tmp_path / f"o{i}.png")["out"])[..., :3]
+        assert float(np.ptp(px, axis=2).max()) < 0.01
+    assert len({repr(_line(j)) for j in range(12)}) == 12
