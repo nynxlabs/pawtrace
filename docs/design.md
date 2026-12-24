@@ -251,18 +251,46 @@ waiting on. It stores nothing of its own (`board.py`); tasks are plain files (`t
 **Now.** Several pages on one server update from its change stream within a second or two, whichever
 page, CLI call or branch made the change. Each `pawtrace serve` has one name (`by`), so everyone on that
 server is "you" as that person; people normally run their own. Between machines, tasks travel by git
-like everything else: the page says how far the checkout is behind its remote as last fetched, and
-never fetches or pulls by itself.
+like everything else.
 
-**What the design allows later.** Names are only in `owner`, `by` and the history, so accounts can map onto them. All
-changes go through one function (`tasks.change`) with a name and a `rev`, so a shared server could take
-the name from a sign-in instead of its settings and check permissions there. The file format would stay.
+**The same page on versions.** git and its host stay the way work is shared; pawtrace only shows where a
+copy stands (`versions.py`): its branch against the shared repo's main, each repo of the project by
+itself, and the running pawtrace against the project's pin.
+
+| question | default | why |
+| --- | --- | --- |
+| compared with | the remote whose address is `shared` in the project config, whatever it's called; without one: `upstream`, the remote the branch follows, `origin`, or the only one | a fork's own main says nothing about the project. When `shared` is set and no remote points there, it says so instead of comparing with the fork |
+| fetching | only on "check now" or `pawtrace versions --fetch`; the page always says how old its answer is | a page that fetches by itself uses people's network and keys without asking |
+| being behind | the exact command is shown, never run | merging is a decision about someone's work |
+| what's shown loudly | main itself behind, a branch 20 or more commits behind, no shared history, no remote for the shared repo, an older or different pawtrace than pinned | a feature branch, commits of your own and uncommitted changes are how work normally looks |
+| not shared yet | a task whose newest state, or a score whose records or freeze, isn't on any branch of the shared repo as last fetched | others can't see it, and may start the same thing |
+
+**What the design allows later.** Names are only in `owner`, `by` and the history, so accounts can map
+onto them. All changes go through one function (`tasks.change`) with a name and a `rev`, so a shared
+server could take the name from a sign-in instead of its settings and check permissions there. The file
+format would stay.
 
 **What it doesn't.** No accounts, permissions or shared hosted server are built. `by` is what someone
 typed, not proof; the server listens on loopback with one token, and whoever has it can do everything
 that server can. Hosting it for several people needs sign-in, a permission check per project (rights
 rules included: a paper's local-only files must not reach everyone), a commit per change under the
 person's name, and a rule for pushing. That is a design of its own.
+
+**Working from a fork (a sketch, not built).** Someone without write access can't put their `take` in
+the shared repo: it stays in their copy, marked not shared, until a pull request with it is merged. Until
+then two people can take the same task without knowing. Merging would then show both, too late. The one
+place such contributors can all write to is the host's issue tracker, so a task could be tied to an issue:
+
+- the task's `link` names the issue. The issue's assignee is who has it, and closing it marks the task
+  done; the task file stays the description, and what the board shows offline.
+- outside contributors can comment but not assign themselves, so a maintainer, or a small workflow
+  answering a "take" comment, sets the assignee. First comment wins, in one place everyone sees.
+- pawtrace would read issues only when asked, like a fetch, and keep what it read with its time. Writing
+  to them stays with the host's own tools at first: pawtrace has no accounts or tokens today, and
+  storing one is a decision for the rights and secrets rules.
+- needed: a map from host logins to names (the contact cards' `github` field has it), a rule for when the
+  file and the issue disagree (the issue wins on who and whether, the file on what), and tasks without
+  an issue staying as they are. Computed tasks get an issue only when someone wants outside help on them.
 
 ## Not built yet
 

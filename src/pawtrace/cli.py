@@ -844,11 +844,22 @@ def cmd_prereg(args: argparse.Namespace) -> int:
 
 def cmd_overview(args: argparse.Namespace) -> int:
     from . import board as bd
+    from . import versions as vs
 
     proj = _project(args)
     data = bd.collect(proj, args.me or _me(proj))
-    _emit(args, data, bd.render(data))
+    seen = vs.look(proj)
+    _emit(args, {**data, "versions": seen}, vs.render(seen) + "\n\n" + bd.render(data))
     return 0
+
+
+def cmd_versions(args: argparse.Namespace) -> int:
+    from . import versions as vs
+
+    proj = _project(args)
+    seen = vs.fetch(proj) if args.fetch else vs.look(proj)
+    _emit(args, seen, vs.render(seen))
+    return 1 if seen.get("errors") else 0
 
 
 def cmd_people(args: argparse.Namespace) -> int:
@@ -1311,6 +1322,10 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("overview", parents=[common], help="every paper's scores by stage and open tasks, from every branch (~: not frozen)")
     s.add_argument("--me", help="whose tasks show as you (default $PAWTRACE_CLAIMANT, else `by` in the user config)")
     s.set_defaults(fn=cmd_overview)
+
+    s = sub.add_parser("versions", parents=[common], help="where this copy stands against the project's shared main, and pawtrace against its pin, as last fetched")
+    s.add_argument("--fetch", action="store_true", help="fetch the shared repos first (fetch only: never pulls, merges or switches)")
+    s.set_defaults(fn=cmd_versions)
 
     s = sub.add_parser("task", help="what still needs doing on a paper, and who it waits on: one small file per task")
     act = s.add_subparsers(dest="action", required=True)

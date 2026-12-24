@@ -361,7 +361,7 @@ def test_a_project_without_any_of_this_lists_its_papers(root):
 def test_a_project_outside_git_works(root):
     subprocess.run(["rm", "-rf", str(root / ".git")], check=True)
     b = board(root)
-    assert b["papers"]["demo"]["cells"]["paper-only"]["kind"] == "live" and b["remote"] is None
+    assert b["papers"]["demo"]["cells"]["paper-only"]["kind"] == "live" and "shared" not in b["papers"]["demo"]["tasks"]
 
 
 def test_grouping_comes_from_the_config(root):

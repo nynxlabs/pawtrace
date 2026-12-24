@@ -17,6 +17,7 @@ type Cell = {
   branch?: string;
   tag?: string;
   at?: string | null;
+  shared?: boolean | null;
   others?: { label: string; score: Score | null; at: string | null }[];
 } | null;
 type Who = "you" | "other" | "open" | "job" | "authors";
@@ -28,6 +29,7 @@ type Task = {
   owner: string | null;
   who: Who;
   quiet?: boolean;
+  shared?: boolean;
   link?: string | null;
   agent?: string | null;
   blocks?: string | null;
@@ -72,9 +74,25 @@ type Board = {
   people: Person[];
   groups: { id: string; name: string; paper: string | null; papers: string[] }[];
   folded: { role: string; papers: string[] }[];
-  remote: { upstream: string; ahead: number; behind: number; fetched_at: string | null } | null;
   problems: string[];
 };
+
+type Standing = {
+  name: string;
+  state: "current" | "ahead" | "behind" | "diverged" | "unrelated" | "no-remote" | "no-shared" | "not-fetched" | "missing";
+  clear: boolean;
+  shared: string | null;
+  branch?: string | null;
+  head?: string | null;
+  changes?: number;
+  remote?: string | null;
+  base?: string | null;
+  ahead?: number | null;
+  behind?: number | null;
+  fetched_at?: string | null;
+  command?: string | null;
+};
+type VersionsView = { repos: Standing[]; pawtrace: { pinned: string; installed: string; state: string; clear: boolean } | null; errors?: string[] };
 
 const SHORT: Record<string, string> = { "paper-only": "paper", "similar-work": "similar" };
 const TOTALS: [Who, string][] = [
@@ -115,13 +133,13 @@ function cellTip(stage: string, c: Cell): string {
   const state =
     c.kind === "frozen" ? `frozen ${when(c.at)}` : c.kind === "tagged" ? `not frozen: ${c.tag} was tagged by hand, with no snapshot` : `not frozen, on ${c.branch}, judged now`;
   const rest = c.others?.length ? ` · also frozen: ${c.others.map((o) => `${o.label} ${frac(o.score)}`).join(", ")}` : "";
-  return `${c.label}: ${what} · ${state}${rest}`;
+  return `${c.label}: ${what} · ${state}${rest}${c.shared === false ? " · only in this copy, not shared yet" : ""}`;
 }
 
 function CellBox({ stage, c }: { stage: string; c: Cell }) {
   const s = c?.score;
   const part = s && s.run ? s.passed / s.required : 0;
-  const cls = !c ? "pb-none" : c.kind === "word" ? "pb-word" : [c.kind === "frozen" ? "" : "pb-loose", part === 1 ? "pb-full" : ""].join(" ");
+  const cls = !c ? "pb-none" : c.kind === "word" ? "pb-word" : [c.kind === "frozen" ? "" : "pb-loose", part === 1 ? "pb-full" : "", c.shared === false ? "pb-mine" : ""].join(" ");
   return (
     <span className={`pb-cell ${cls}`} style={{ "--p": `${100 * part}%` } as React.CSSProperties} data-tip={cellTip(stage, c)}>
       {!c ? "" : c.kind === "word" ? c.word : s?.run ? frac(s) : "no run"}
@@ -229,12 +247,7 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
         <CheckoutPicker m={m} />
       </header>
       <Problem error={res.error} />
-      {b.remote && b.remote.behind > 0 && (
-        <p className="pt-muted">
-          {b.remote.behind} commit{b.remote.behind === 1 ? "" : "s"} behind {b.remote.upstream}
-          {b.remote.fetched_at ? `, as fetched ${ago(b.remote.fetched_at)} ago` : ""}: pull to see others’ changes here
-        </p>
-      )}
+      <Versions co={co} />
       {every.length > 0 && (
         <div className="pb-totals">
           {TOTALS.filter(([w]) => count(w)).map(([w, label]) => (
@@ -304,6 +317,98 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
   );
 }
 
+function standing(r: Standing): string {
+  if (r.state === "missing") return "not on this machine";
+  const on = r.branch ?? `no branch (${r.head})`;
+  const n = {
+    current: `up to date with ${r.base}`,
+    ahead: `${r.ahead} ahead of ${r.base}`,
+    behind: `${r.behind} behind ${r.base}`,
+    diverged: `${r.behind} behind ${r.base}, ${r.ahead} ahead`,
+    unrelated: `not based on ${r.base} at all`,
+    "no-remote": "no remote to compare with",
+    "no-shared": `no remote points at ${r.shared}`,
+    "not-fetched": `${r.remote} was never fetched`,
+  }[r.state];
+  return `${on}, ${n}${r.changes ? `, ${r.changes} uncommitted change${r.changes === 1 ? "" : "s"}` : ""}`;
+}
+
+/** Which version this copy is on: one quiet line, or a boxed one with the command to run when it's worth
+ *  acting on. As last fetched; only "check now" fetches. */
+function Versions({ co }: { co: string }) {
+  const res = useApi<VersionsView>(`/api/versions?co=${co}`);
+  const post = usePost();
+  const [busy, setBusy] = useState(false);
+  const [errors, setErrors] = useState<string[]>([]);
+  const reload = res.reload;
+  useEffect(() => {
+    // the code repo isn't watched for changes, so look again now and then
+    const id = setInterval(reload, 60000);
+    return () => clearInterval(id);
+  }, []);
+  const v = res.data;
+  if (!v) return null;
+  const check = async () => {
+    setBusy(true);
+    try {
+      setErrors((await post<VersionsView>("/api/versions/fetch", { co })).errors ?? []);
+    } catch (e) {
+      setErrors([(e as Error).message]);
+    }
+    setBusy(false);
+    reload();
+  };
+  const pin = v.pawtrace;
+  const loud = v.repos.filter((r) => r.clear);
+  const calm = v.repos.filter((r) => !r.clear);
+  const times = v.repos.map((r) => r.fetched_at).filter((t): t is string => !!t).sort();
+  const many = v.repos.length > 1;
+  const pinText = pin && (pin.state === "same" ? "pawtrace as pinned" : pin.state === "newer" ? `pawtrace newer than the pinned ${pin.pinned}` : `pawtrace ${pin.installed}, the project pins ${pin.pinned}`);
+  return (
+    <div className="pb-versions">
+      {(loud.length > 0 || pin?.clear) && (
+        <div className="pb-loud">
+          {loud.map((r) => (
+            <div key={r.name}>
+              <b>
+                {many && `${r.name}: `}
+                {standing(r)}
+              </b>
+              {r.command && (
+                <div className="pb-command">
+                  <code>{r.command}</code>
+                  <Copy text={r.command} label="copy" />
+                </div>
+              )}
+            </div>
+          ))}
+          {pin?.clear && <b>{pinText}</b>}
+        </div>
+      )}
+      <div className="pb-calm">
+        {calm.map((r) => (
+          <span key={r.name} data-tip={r.command ? `to catch up: ${r.command}` : undefined}>
+            {many && `${r.name}: `}
+            {standing(r)}
+          </span>
+        ))}
+        {pinText && !pin.clear && <span>{pinText}</span>}
+        {v.repos.some((r) => r.remote) && (
+          <span>
+            {times.length ? `fetched ${ago(times[0])}${ago(times[0]) === "now" ? "" : " ago"}` : "never fetched here"}{" "}
+            <button className="pb-plain" disabled={busy} data-tip="Fetches the shared repos; changes none of your branches or files" onClick={check}>
+              {busy ? "checking…" : "check now"}
+            </button>
+          </span>
+        )}
+      </div>
+      {errors.map((e) => (
+        <Problem key={e} error={e} />
+      ))}
+    </div>
+  );
+}
+
 function Row({ b, p, pick, kid, shown, toggle, ...rest }: { b: Board; p: BoardPaper; pick: (t: Task) => boolean; kid?: "kid" | "last"; shown: boolean; toggle: () => void; onOpen: OpenFile; co: string; reload: () => void }) {
   const mine = open(p).filter(pick);
   const t = mine.find((x) => x.who === "you") ?? mine[0];
@@ -327,6 +432,7 @@ function Row({ b, p, pick, kid, shown, toggle, ...rest }: { b: Board; p: BoardPa
               {t?.detail && <span className="pb-dim"> · {t.detail}</span>}
               {p.claims.length > 0 && <span className="pb-dim">{t ? " · " : ""}{[...new Set(p.claims.map((c) => c.by))].join(", ")} working on it now</span>}
             </span>
+            {t?.shared === false && <span className="pb-old" data-tip="Only in this copy: commit and push it so others see it">not shared</span>}
             {t?.maybe_old && <span className="pb-old" data-tip={`The paper’s records changed after this was written: ${t.maybe_old.subject}`}>maybe old</span>}
             {t?.updated && <span className="pb-age" data-tip={`${writer(t)}, ${when(t.updated)}`}>{t.quiet ? `untouched ${ago(t.updated)}` : ago(t.updated)}</span>}
             {more > 0 && <span className="pb-more">+{more}</span>}
@@ -388,6 +494,7 @@ function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen
               {[
                 t.auto ? "from the paper’s records" : t.by && `${writer(t)}, ${ago(t.at)}${ago(t.at) === "now" ? "" : " ago"}`,
                 t.blocks && `blocks ${text(t.blocks)}`,
+                t.shared === false && "not shared yet: only in this copy",
                 t.quiet && `untouched for ${ago(t.updated)}, so anyone may release it`,
                 t.waits_on && t.who !== "authors" && t.who !== "job" && `after: ${text(t.waits_on)}`,
                 t.maybe_old && `maybe old: records changed ${ago(t.maybe_old.at)} ago (${t.maybe_old.subject})`,

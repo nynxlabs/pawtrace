@@ -288,6 +288,18 @@ uv run pawtrace people set --github adasmith --discord ada_s --link "Site=https:
 uv run pawtrace people                                          # everyone's
 ```
 
+`pawtrace versions` says where your copy stands against the project's shared main, and whether this is the
+pawtrace the project pins; the overview shows the same under its title. Both use what was last fetched.
+`--fetch` (or "check now" on the page) fetches first, and never pulls, merges or switches anything: when
+you're behind, it prints the command for you to run. Tasks and scores that exist only in your copy are
+marked as not shared yet. If the project is several repos, or people work from forks, name the shared ones:
+
+```yaml
+repos:
+  - {name: data, path: ., shared: https://github.com/lab/project-data}
+  - {name: code, path: [../repo, ..], shared: https://github.com/lab/project}   # a list: the first that's there
+```
+
 Headings and grouping are the project's own, in `pawtrace.yaml`:
 
 ```yaml

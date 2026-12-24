@@ -44,6 +44,7 @@ from urllib.parse import unquote, urlencode, urlparse
 from .. import __version__
 from .. import board as bd
 from .. import tasks as tk
+from .. import versions as vs
 from ..localweb import TOKEN_HEADER, BadRequest, GuardedHandler, new_token
 from ..project import CONFIG_NAME, Project, ProjectError, git_top
 from . import data as dv
@@ -79,7 +80,7 @@ FILE_TYPES = {**nts.IMAGE_EXT, ".pdf": "application/pdf"}
 # in the background. A changed pawtrace.yaml rebuilds it at once; a new worktree shows up within this.
 LAYOUT_TTL_S = 10.0
 # GET views that read the whole project (seconds on a big one): identical requests in flight share one computation.
-SHARED_VIEWS = frozenset({"/api/home", "/api/overview", "/api/paper", "/api/figures", "/api/review", "/api/notes", "/api/settings"})
+SHARED_VIEWS = frozenset({"/api/home", "/api/overview", "/api/versions", "/api/paper", "/api/figures", "/api/review", "/api/notes", "/api/settings"})
 
 
 def slugify_entry(name: str) -> str:
@@ -638,6 +639,8 @@ def _view(st: UiState, path: str, q: dict[str, str]) -> dict[str, Any]:
     if path == "/api/overview":
         proj = st.project(q.get("co") or "0")
         return {**bd.collect(proj, st.cfg.by), "can_write": st.tasks_writable(proj)}
+    if path == "/api/versions":
+        return vs.look(st.project(q.get("co") or "0"))
     if path == "/api/settings":
         from . import settings as us
 
@@ -962,6 +965,8 @@ class _Handler(GuardedHandler):
                 self.send_json(st.overlay(body.get("co"), body.get("panel")))
             elif path == "/api/task":
                 self.send_json(st.task(body))
+            elif path == "/api/versions/fetch":  # only ever on someone's click
+                self.send_json(vs.fetch(st.project(body.get("co"))))
             elif path == "/api/files/open":
                 self.send_json(st.open_file(body))
             elif path == "/api/files/write":

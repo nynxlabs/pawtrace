@@ -67,6 +67,7 @@ from . import people as pp
 from . import provenance as pv
 from . import replication as rp
 from . import tasks as tk
+from . import versions as vs
 from . import yamlio
 from .data import PanelData
 from .panel import Panel
@@ -223,22 +224,32 @@ def open_repo(project: Project) -> Repo | None:
     return repo
 
 
-def behind(repo: Repo, root: Path) -> dict[str, Any] | None:
-    """How this checkout compares with its remote branch as last fetched. Nothing is fetched here."""
-    def git(*args: str) -> str:
-        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=20)
-        return r.stdout.strip() if r.returncode == 0 else ""
+class Shared:
+    """What the shared repo's branches held when last fetched, to tell what exists only in this copy."""
 
-    up = git("rev-parse", "--abbrev-ref", "@{upstream}")
-    n = git("rev-list", "--left-right", "--count", "HEAD...@{upstream}").split() if up else []
-    if len(n) != 2:
-        return None
-    try:
-        at = (Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "FETCH_HEAD").stat().st_mtime
-    except OSError:
-        at = None
-    return {"upstream": up, "ahead": int(n[0]), "behind": int(n[1]),
-            "fetched_at": datetime.fromtimestamp(at, timezone.utc).isoformat(timespec="seconds") if at else None}
+    def __init__(self, repo: Repo, remote: str) -> None:
+        self.repo = repo
+        self.where = f"refs/remotes/{remote}/"
+        self.commits = [c for c in repo.git("for-each-ref", "--format=%(objectname)", self.where).decode().split()]
+        self.tasks: set[tuple[str, str, int, str]] = set()
+        self.records: set[tuple[str, str]] = set()
+        for c in dict.fromkeys(self.commits):
+            for paper, t in repo.tree(c).items():
+                self.records.add((paper, t["key"]))
+                for f, blob in t["files"].items():
+                    if f.startswith(f"{tk.TASKS_DIR}/"):
+                        task = tk.parse(repo.text(blob), Path(f).stem)
+                        self.tasks.add(self._task(paper, task))
+
+    @staticmethod
+    def _task(paper: str, t: dict[str, Any]) -> tuple[str, str, int, str]:
+        return paper, t["id"], t["rev"], rp._hash([t.get(k) for k in tk.FIELDS if not (k == "text" and t.get("auto"))])
+
+    def has_task(self, paper: str, t: dict[str, Any]) -> bool:
+        return self._task(paper, t) in self.tasks
+
+    def has_commit(self, commit: str) -> bool:
+        return bool(self.repo.git("for-each-ref", "--count=1", f"--contains={commit}", self.where).strip())
 
 
 def changes(repo: Repo) -> dict[str, dict[str, Any]]:
@@ -391,6 +402,16 @@ class _View:
     here: str                       # this checkout's label
     refs: list[Ref]                 # the branches that hold the paper, this checkout's own left out
     blind: bool = False
+    shared: Shared | None = None    # None: no shared repo to compare with, so nothing is marked
+    dirty: bool = False             # this checkout has changes to the paper's records that aren't committed
+
+    def is_shared(self, ref: Ref | None) -> bool | None:
+        """Whether the paper's records as they are on ``ref`` (None: here) are on a shared branch."""
+        if self.shared is None or self.repo is None:
+            return None
+        commit = ref.commit if ref else self.repo.git("rev-parse", "HEAD").decode().strip()
+        key = self.repo.tree(commit).get(self.paper, {}).get("key") if commit else None
+        return not (ref is None and self.dirty) and (self.paper, key) in self.shared.records
 
     def files(self, ref: Ref) -> dict[str, str]:
         return self.repo.tree(ref.commit).get(self.paper, {}).get("files", {}) if self.repo else {}
@@ -424,7 +445,7 @@ def _snapshots(v: _View) -> tuple[list[dict[str, Any]], list[str]]:
                 rec = v.repo.yaml(blob)
                 sid = rp.snap_id(rec)
                 if rec.get("hash") == rp.record_hash(rec):
-                    held.setdefault(sid, {**rec, "_tag": tag})
+                    held.setdefault(sid, {**rec, "_tag": tag, "_commit": commit})
                 else:
                     problems.append(f"snapshot {sid} isn't what was frozen")
     loose = {sid for sid in here if sid not in held}
@@ -504,7 +525,7 @@ def _cells(v: _View, home: Ref | None, facts: dict[str, Any], marks: dict[str, s
         if stage in use:
             s = use[stage]
             out[stage] = {"kind": "frozen", "label": rp.snap_label(s), "name": s.get("name"), "score": _snap_score(s), "tag": s["_tag"],
-                          "at": s.get("frozen_at"), "others": [{"label": rp.snap_label(o), "score": _snap_score(o), "at": o.get("frozen_at")}
+                          "at": s.get("frozen_at"), "shared": v.shared.has_commit(s["_commit"]) if v.shared else None, "others": [{"label": rp.snap_label(o), "score": _snap_score(o), "at": o.get("frozen_at")}
                                                               for o in snaps if o.get("stage") == stage and o is not s]}
             continue
         hand = [(t, c) for t, c in v.repo.tags if t.split("/")[1:3] == [v.paper, stage] and len(t.split("/")) == 4] if v.repo else []
@@ -512,13 +533,13 @@ def _cells(v: _View, home: Ref | None, facts: dict[str, Any], marks: dict[str, s
             tag, commit = hand[-1]
             sc = v.at(commit, f"score:{stage}", lambda p, stage=stage: _score(p, v.paper, stage))
             if sc:
-                out[stage] = {"kind": "tagged", "label": tag.split("/", 2)[2], "score": sc, "tag": tag}
+                out[stage] = {"kind": "tagged", "label": tag.split("/", 2)[2], "score": sc, "tag": tag, "shared": v.shared.has_commit(commit) if v.shared else None}
                 continue
         on = [r for r in where if stages[r] == stage or (stage == rp.PAPER_ONLY and stages[r] is None)]
         ref = None if None in on else home if home in on else newest_ref(v.repo, v.paper, on) if on and v.repo else None
         sc = v.on(ref, f"score:{stage}", lambda p, stage=stage: _score(p, v.paper, stage)) if on else None
         if sc:
-            out[stage] = {"kind": "live", "label": f"{stage}, not frozen", "score": sc, "branch": ref.label if ref else v.here}
+            out[stage] = {"kind": "live", "label": f"{stage}, not frozen", "score": sc, "branch": ref.label if ref else v.here, "shared": v.is_shared(ref)}
             continue
         word = marks.get(stage) or ("facts" if stage in entry_stages else "open" if stage in stages.values() and stage != rp.PAPER_ONLY
                                     else "read" if stage == rp.PAPER_ONLY and facts["items"] else None)
@@ -675,6 +696,10 @@ def _paper_tasks(v: _View, copies: list[tuple[str, dict[str, Any]]], facts: dict
         if t["status"] == "open" and not t.get("broken") and log.get("at", 0) > seen:
             t["maybe_old"] = {"at": datetime.fromtimestamp(log["at"], timezone.utc).isoformat(timespec="seconds"),
                               "commit": log["commit"], "subject": log["subject"]}
+    if v.shared:
+        for t in [*hand, *auto.values()]:
+            if t["rev"] and not t.get("broken"):  # a computed task nobody took has no file to share
+                t["shared"] = v.shared.has_task(v.paper, t)
     return tk.rank([*auto.values(), *hand])
 
 
@@ -795,6 +820,8 @@ def _collect(project: Project) -> dict[str, Any]:
     mine = project.papers()
     held: dict[str, list[Ref]] = {}
     log: dict[str, Any] = {}
+    shared: Shared | None = None
+    dirty: dict[str, float] = {}
     if repo is not None:
         commits = {r.commit for r in repo.refs} | {c for _, c in repo.tags}
         with ThreadPoolExecutor(8) as pool:
@@ -808,10 +835,14 @@ def _collect(project: Project) -> dict[str, Any]:
             for paper, t in trees[r.commit].items():
                 if "spec.yaml" in t["files"]:
                     held.setdefault(paper, []).append(r)
-        for paper, at in _dirty(repo, project).items():
+        dirty = _dirty(repo, project)
+        for paper, at in dirty.items():
             row = log.get(paper) or {"at": 0, "tasks": {}}
             if at > row["at"]:
                 log = {**log, paper: {**row, "at": at, "commit": None, "subject": f"not committed yet, in {here}"}}
+        mine_of = next((r["shared"] for r in vs.repos(project) if r["top"] == repo.top), None)
+        if remote := vs.shared_remote(repo.top, mine_of):
+            shared = Shared(repo, remote)
     copies = _task_copies(project, repo, here)
     cfg = grouping(project)
     everything = [*mine, *sorted(set(held) - set(mine))]
@@ -827,7 +858,7 @@ def _collect(project: Project) -> dict[str, Any]:
         for one in (pid, *(x for x in conf["with"] if x in everything)):
             blind = one in mine and _blind(project, one)
             refs = [] if blind else held.get(one, [])
-            v = _View(project, repo, one, here, refs, blind)
+            v = _View(project, repo, one, here, refs, blind, shared, one in dirty)
             home = None if one in mine else newest_ref(repo, one, refs)
             try:
                 facts = v.on(home, "facts", lambda p, one=one: _facts(p, one))
@@ -849,7 +880,6 @@ def _collect(project: Project) -> dict[str, Any]:
     groups, folded = _groups(cfg, papers)
     return {"project": project.name, "title": project.title, "by": cfg["by"], "stages": list(rp.STAGE_ORDER), "here": here,
             "papers": papers, "groups": groups, "folded": folded, "problems": problems,
-            "remote": behind(repo, project.root) if repo else None,
             "people": [{k: v for k, v in c.items() if k != "problems"} for c in people if c["name"]]}
 
 
@@ -916,6 +946,7 @@ def task_line(t: dict[str, Any], paper: bool = True) -> str:
     who = t["owner"] if t["who"] == "other" else t["who"]
     notes = [t.get("detail"), f"blocks {t['blocks']}" if t.get("blocks") else None, f"after {t['waits_on']}" if t.get("waits_on") and t["who"] not in (tk.AUTHORS, tk.JOB) else None,
              t.get("link"), f"untouched since {t['updated'][:10]}" if t.get("quiet") else None,
+             "not shared yet" if t.get("shared") is False else None,
              "records changed since" if t.get("maybe_old") else None,
              f"changed apart on {', '.join(a['branch'] for a in t['also'])}" if t.get("also") else None]
     return f"  [{'x' if t['status'] == 'done' else ' '}] {(t['paper'] + '/') if paper else ''}{t['id']}  ({who})  {t['text']}" \
@@ -943,8 +974,5 @@ def render(data: dict[str, Any]) -> str:
             row(pid, "  " if g["name"] else "")
     for f in data["folded"]:
         lines.append(f"{f['role']}: " + ", ".join(data["papers"][x]["name"] for x in f["papers"]))
-    r = data["remote"]
-    if r and r["behind"]:
-        lines.append(f"{r['behind']} commit(s) behind {r['upstream']}, as last fetched")
     lines += [f"! {x}" for x in data["problems"]]
     return "\n".join(lines)
