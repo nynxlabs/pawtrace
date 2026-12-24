@@ -176,37 +176,68 @@ def add(capsys, root, text, *extra):
 
 
 def test_task_cli_round_trip(root, capsys, monkeypatch):
-    t = add(capsys, root, "ask for the dataset", "--blocks", "the freeze")
-    assert t["owner"] is None and t["by"] == "Ada Example"
+    t = add(capsys, root, "ask for the dataset", "--blocks", "the freeze", "--link", "https://example.org/issues/1")
+    assert t["owner"] is None and t["by"] == "Ada Example" and t["link"]
     ref = f"demo/{t['id']}"
-    assert jcall(capsys, root, "task", "take", ref)[1]["task"]["owner"] == "Ada Example"
+    assert jcall(capsys, root, "task", "take", ref, "--agent", "helper")[1]["task"]["owner"] == "Ada Example"
+    listed = jcall(capsys, root, "task", "list", "--mine")[1]["tasks"]
+    assert [x["id"] for x in listed] == [t["id"]] and listed[0]["history"][-1]["agent"] == "helper"
     monkeypatch.setenv("PAWTRACE_CLAIMANT", "Bo Sample")
-    code, out = jcall(capsys, root, "task", "take", ref)
-    assert code == 1 and "Ada Example's" in out["error"]
-    assert jcall(capsys, root, "task", "assign", ref, "authors")[0] == 0
-    listed = jcall(capsys, root, "task", "list", "--owner", "authors")[1]["tasks"]
-    assert [x["id"] for x in listed] == [t["id"]] and listed[0]["history"][-1]["was"] == {"owner": "Ada Example"}
-    assert jcall(capsys, root, "task", "list", "--unassigned")[1]["tasks"] == []
-    assert jcall(capsys, root, "task", "done", t["id"])[0] == 0
+    for action in ("take", "release", "done", "reopen"):
+        code, out = jcall(capsys, root, "task", action, ref)
+        assert code == 1 and "Ada Example's" in out["error"], action
+    assert jcall(capsys, root, "task", "edit", ref, "--text", "mine now")[0] == 1
+    monkeypatch.setenv("PAWTRACE_CLAIMANT", "ada  example")  # the same name, typed differently
+    assert jcall(capsys, root, "task", "release", ref)[0] == 0
+    assert [x["id"] for x in jcall(capsys, root, "task", "list", "--unassigned")[1]["tasks"]] == [t["id"]]
+    assert jcall(capsys, root, "task", "take", ref)[0] == jcall(capsys, root, "task", "done", t["id"])[0] == 0
     assert jcall(capsys, root, "task", "list")[1]["tasks"] == []
     assert jcall(capsys, root, "task", "list", "--all")[1]["tasks"][0]["status"] == "done"
     assert jcall(capsys, root, "task", "add", "nope", "x")[0] == 1
 
 
-@pytest.mark.parametrize("raw,want", [("nobody", None), ("", None), ("Authors", "authors"), (" Ada  Example ", "Ada Example")])
-def test_owner_names(raw, want):
-    assert tk.clean_owner(raw) == want
+def test_nobody_hands_a_task_to_someone_else(root, capsys):
+    for bad in (["task", "assign", "demo/x", "Bo"], ["task", "add", "demo", "x", "--owner", "Bo"]):
+        with pytest.raises(SystemExit):
+            jcall(capsys, root, *bad)
 
 
-@pytest.mark.parametrize("raw", ["you", "Me"])
-def test_you_is_never_written(raw):
+def test_a_quiet_owners_task_can_be_released(root, capsys, monkeypatch):
+    t = add(capsys, root, "a line")
+    jcall(capsys, root, "task", "take", t["id"])
+    monkeypatch.setenv("PAWTRACE_CLAIMANT", "Bo Sample")
+    edit_yaml(root, f"papers/demo/tasks/{t['id']}.yaml", lambda o: o.update(updated="2026-01-01T00:00:00+00:00"))
+    assert tasks(root, id=t["id"])[0]["quiet"]
+    assert jcall(capsys, root, "task", "take", t["id"])[0] == 1  # released first, so the history says so
+    assert jcall(capsys, root, "task", "release", t["id"])[0] == 0
+    assert jcall(capsys, root, "task", "take", t["id"])[1]["task"]["owner"] == "Bo Sample"
+    again = jcall(capsys, root, "task", "take", t["id"])
+    assert again[0] == 0 and again[1]["task"]["rev"] == 5 and not tasks(root, id=t["id"])[0]["quiet"]
+
+
+def test_authors_and_jobs_are_not_owners(root, capsys):
+    t = add(capsys, root, "answer our questions", "--waits-on", "Authors")
+    assert tasks(root, id=t["id"])[0]["who"] == "authors"
+    assert jcall(capsys, root, "task", "take", t["id"])[0] == 1
+    assert jcall(capsys, root, "task", "done", t["id"])[0] == 0
+
+
+@pytest.mark.parametrize("raw", ["you", "Me", "", "authors", "job", "nobody", "a\nb\x00"])
+def test_names_that_are_not_names(raw):
     with pytest.raises(tk.TaskError):
-        tk.clean_owner(raw)
+        tk.person(raw)
+
+
+@pytest.mark.parametrize("raw,ok", [("https://example.org/a?b=1", True), ("http://example.org", False), ("javascript:alert(1)", False),
+                                    ("https://a@example.org", False), ("https://", False), ('https://x.org/"><script>', False), ("https://x.org:bad/", False)])
+def test_only_plain_https_links(raw, ok):
+    assert (tk.https(raw) == raw) is ok
 
 
 def test_who_a_task_waits_on():
-    assert [tk.party(o, "ada example") for o in ("Ada Example", "Bo", None, "job", "authors")] == ["you", "other", "open", "job", "authors"]
-    assert tk.party("Ada", None) == "other"
+    rows = [{"owner": "Ada Example"}, {"owner": "Bo"}, {}, {"waits_on": "job"}, {"waits_on": "authors"}]
+    assert [tk.party(t, "ada example") for t in rows] == ["you", "other", "open", "job", "authors"]
+    assert tk.party({"owner": "Ada"}, None) == "other"
 
 
 def test_changes_at_once_all_land(root, capsys):
@@ -214,14 +245,14 @@ def test_changes_at_once_all_land(root, capsys):
     proj = Project.load(root / "pawtrace.yaml")
 
     def change(i):
-        return bd.edit(proj, "demo", t["id"], by=f"p{i}", **({"detail": f"d{i}"} if i % 2 else {"owner": f"o{i}"}))
+        return bd.edit(proj, "demo", t["id"], "edit", by=f"p{i}", **{"detail" if i % 2 else "blocks": f"d{i}"})
 
     with ThreadPoolExecutor(6) as pool:
         list(pool.map(change, range(6)))
     now = tasks(root, id=t["id"])[0]
     assert now["rev"] == 7 and len(now["history"]) == 6
     with pytest.raises(tk.TaskError, match="changed since"):
-        bd.edit(proj, "demo", t["id"], by="late", rev=1, text="lost")
+        bd.edit(proj, "demo", t["id"], "edit", by="late", rev=1, text="lost")
 
 
 def test_adds_on_two_branches_merge_cleanly_and_show_before_they_do(root, capsys):
@@ -283,7 +314,7 @@ def test_what_a_row_shows_first():
     def t(i, **k):
         return {"id": i, "status": "open", "owner": None, "at": i, **k}
 
-    order = [t("a", waits_on="d"), t("b", owner="job"), t("c", auto="gaps"), t("d"), t("e", blocks="the freeze"), t("f", status="done")]
+    order = [t("a", waits_on="d"), t("b", waits_on="job"), t("c", auto="gaps"), t("d"), t("e", blocks="the freeze"), t("f", status="done")]
     assert [x["id"] for x in tk.rank(order)] == ["e", "d", "c", "b", "a", "f"]
 
 

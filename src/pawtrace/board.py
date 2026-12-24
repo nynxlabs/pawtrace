@@ -666,7 +666,7 @@ def _paper_tasks(v: _View, copies: list[tuple[str, dict[str, Any]]], facts: dict
     auto = _computed(facts, set() if v.blind else _filled_elsewhere(v))
     for tid, t in kept.items():
         if tid in auto and not t.get("broken"):
-            auto[tid] = {**auto[tid], **{k: t.get(k) for k in ("owner", "detail", "blocks", "waits_on", "rev", "at", "updated", "by", "history", "branch")}}
+            auto[tid] = {**auto[tid], **{k: t.get(k) for k in ("owner", "detail", "blocks", "waits_on", "link", "agent", "rev", "at", "updated", "by", "history", "branch")}}
     hand = [t for t in kept.values() if t.get("broken") or not t.get("auto")]
     for t in hand:
         # written (or last changed) before the records moved; a commit of the task itself counts as a look at it
@@ -775,7 +775,7 @@ def collect(project: Project, me: str | None = None) -> dict[str, Any]:
     """Everything the overview shows, for ``me`` (whose tasks are "you")."""
     key = stamp(project)
     out = _BOARDS.get((project.root, key), lambda: _collect(project))
-    papers = {pid: {**p, "tasks": [{**t, "who": tk.party(t.get("owner"), me)} for t in p["tasks"]]} for pid, p in out["papers"].items()}
+    papers = {pid: {**p, "tasks": [{**t, "who": tk.party(t, me), "quiet": tk.quiet(t)} for t in p["tasks"]]} for pid, p in out["papers"].items()}
     # who has a panel claimed runs out by the clock, not by a file change
     live: dict[str, list[dict[str, Any]]] = {}
     for c in cl.list_claims(project) if project.modules().get("panel-claims") else ():
@@ -844,8 +844,7 @@ def _collect(project: Project) -> dict[str, Any]:
     groups, folded = _groups(cfg, papers)
     return {"project": project.name, "title": project.title, "by": cfg["by"], "stages": list(rp.STAGE_ORDER), "here": here,
             "papers": papers, "groups": groups, "folded": folded, "problems": problems,
-            "remote": behind(repo, project.root) if repo else None,
-            "names": sorted({t["owner"] for p in papers.values() for t in p["tasks"] if tk.party(t.get("owner"), None) == "other"})}
+            "remote": behind(repo, project.root) if repo else None}
 
 
 def paper_tasks(project: Project, paper: str) -> Callable[[], dict[str, dict[str, Any]]]:
@@ -859,7 +858,7 @@ def paper_tasks(project: Project, paper: str) -> Callable[[], dict[str, dict[str
         for p in collect(project)["papers"].values():
             for t in p["tasks"]:
                 if t.get("auto") and t["paper"] == paper and not tasks.get(t["id"], {}).get("broken"):
-                    tasks[t["id"]] = {**t, **{k: x for k, x in tasks.get(t["id"], {}).items() if k in ("owner", "detail", "blocks", "waits_on", "rev", "history")}}
+                    tasks[t["id"]] = {**t, **{k: x for k, x in tasks.get(t["id"], {}).items() if k in ("owner", "detail", "blocks", "waits_on", "link", "agent", "rev", "history")}}
         return tasks
 
     return read
@@ -884,9 +883,9 @@ def resolve(project: Project, ref: str, paper: str | None = None) -> tuple[str, 
     return hits[0]["paper"], hits[0]["id"]
 
 
-def edit(project: Project, paper: str, tid: str, **kw: Any) -> dict[str, Any]:
+def edit(project: Project, paper: str, tid: str, action: str, **kw: Any) -> dict[str, Any]:
     """:func:`pawtrace.tasks.change` on the newest copy of a task, whichever branch it's on."""
-    return tk.change(project, paper, tid, paper_tasks(project, paper), **kw)
+    return tk.change(project, paper, tid, paper_tasks(project, paper), action, **kw)
 
 
 def known_papers(project: Project) -> list[str]:
@@ -908,8 +907,9 @@ def cell_text(c: dict[str, Any] | None) -> str:
 
 
 def task_line(t: dict[str, Any], paper: bool = True) -> str:
-    who = {"you": "you", "open": "open"}.get(t["who"]) or t["owner"]
-    notes = [t.get("detail"), f"blocks {t['blocks']}" if t.get("blocks") else None, f"after {t['waits_on']}" if t.get("waits_on") else None,
+    who = t["owner"] if t["who"] == "other" else t["who"]
+    notes = [t.get("detail"), f"blocks {t['blocks']}" if t.get("blocks") else None, f"after {t['waits_on']}" if t.get("waits_on") and t["who"] not in (tk.AUTHORS, tk.JOB) else None,
+             t.get("link"), f"untouched since {t['updated'][:10]}" if t.get("quiet") else None,
              "records changed since" if t.get("maybe_old") else None,
              f"changed apart on {', '.join(a['branch'] for a in t['also'])}" if t.get("also") else None]
     return f"  [{'x' if t['status'] == 'done' else ' '}] {(t['paper'] + '/') if paper else ''}{t['id']}  ({who})  {t['text']}" \

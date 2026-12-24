@@ -4,16 +4,18 @@
 
     id: ask-for-the-dataset-3f2a
     text: ask for the dataset
-    owner: Ada Smith          # a person or team by name, `authors`, `job` (a running job), or null: nobody yet
+    owner: Ada Smith          # who took it, by name; null: open, nobody has it yet
     detail: the short one     # optional second line
     blocks: the freeze        # optional: what this holds up, in words or another task's id
-    waits_on: <task id>       # optional: what has to happen first, a task's id or words
+    waits_on: <task id>       # optional: what has to happen first: a task's id, words, `authors` or `job` (a running one)
+    link: https://...         # optional: an issue or a page about it
     status: open              # open | done
     by: Ada Smith             # who wrote it, and when
+    agent: helper             # the agent that wrote it for them, if one did
     at: 2026-01-01T10:00:00+00:00
     rev: 1                    # goes up with every change
     updated: ...              # the last change
-    history: [{at, by, was: {owner: ...}}]   # what each change replaced
+    history: [{at, by, agent?, was: {owner: ...}}]   # what each change replaced
 
 **One file per task**, so two people adding tasks to the same paper never touch the same file and git
 merges them without asking. Only two edits of the *same* task on two branches meet in one file, and
@@ -25,9 +27,15 @@ worktree this clone has, and the copy with the highest ``rev`` wins. That is als
 stays as ``status: done``: deleting its file would let an older open copy on another branch come back.
 
 **Changing one** reads the newest copy, changes a field and writes the file in this checkout, under a
-lock shared by the clone's worktrees, so two changes at once both land, one after the other. ``take``
-refuses a task someone else holds. A caller that shows a task before changing it (the web page) sends
+lock shared by the clone's worktrees, so two changes at once both land, one after the other. A caller that shows a task before changing it (the web page) sends
 the ``rev`` it showed, and is refused if the task moved on.
+
+**People take tasks; nobody hands one to someone else.** A task starts open. ``take`` puts your own name
+on it, ``release`` puts it back, and only its owner changes it or marks it done. An agent takes one for
+the person it works for: their name as ``owner``, its own as ``agent``. A taken task nobody has touched
+for :data:`QUIET_DAYS` days may be released by anyone, so a quiet owner doesn't block it; taking your own
+again says you're still on it. Names are what people typed and the files are theirs to edit, so all this
+is a convention that git history and review back up, not a lock.
 
 **Computed tasks** have no file: plots waiting for a person, gaps, unread candidates and out-of-date
 verdicts come from the paper's records (:mod:`pawtrace.board`) and go away when the records say so.
@@ -44,8 +52,10 @@ import fcntl
 import os
 import re
 import secrets
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -54,12 +64,12 @@ from .claims import _iso, claims_dir, default_holder, utcnow
 from .project import Project
 
 TASKS_DIR = "tasks"
-AUTHORS, JOB = "authors", "job"
+AUTHORS, JOB = "authors", "job"   # what a task may wait on that isn't a person here
+QUIET_DAYS = 14                   # a taken task untouched this long may be released by anyone
 AUTO = "auto-"
 AUTO_KINDS = ("plots", "compare", "candidates", "gaps", "recheck")
-FIELDS = ("text", "detail", "owner", "blocks", "waits_on", "status")
+FIELDS = ("text", "detail", "owner", "blocks", "waits_on", "link", "status")
 _ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,79}$")
-_NOBODY = ("", "nobody", "none", "open", "unassigned")
 KEEP_HISTORY = 20
 
 
@@ -72,29 +82,54 @@ def same(a: Any, b: Any) -> bool:
     return bool(a and b) and " ".join(str(a).split()).casefold() == " ".join(str(b).split()).casefold()
 
 
-def party(owner: Any, me: str | None) -> str:
+def party(task: dict[str, Any], me: str | None) -> str:
     """Who a task waits on, for a viewer: ``you``, ``other``, ``open`` (nobody yet), ``job`` or ``authors``."""
-    if not owner:
-        return "open"
-    for word in (AUTHORS, JOB):
-        if same(owner, word):
-            return word
-    return "you" if same(owner, me) else "other"
+    if task.get("owner"):
+        return "you" if same(task["owner"], me) else "other"
+    return next((w for w in (AUTHORS, JOB) if same(task.get("waits_on"), w)), "open")
 
 
-def clean_owner(raw: Any) -> str | None:
-    """An owner as it's stored: a name, ``authors``, ``job``, or None. "me" and "you" are refused, since
-    the file is read by everyone."""
+def person(raw: Any) -> str:
+    """A person's name as it's stored. Words that mean someone else to each reader are refused."""
     s = " ".join(str(raw or "").split())
-    if s.casefold() in _NOBODY:
-        return None
-    if s.casefold() in ("me", "you", "us"):
-        raise TaskError(f"owner {s!r}: write the name; the page shows \"you\" to the right person")
-    if s.casefold() in (AUTHORS, JOB):
-        return s.casefold()
-    if len(s) > 60:
-        raise TaskError("an owner is a name (60 characters at most)")
+    if not s or len(s) > 60 or not s.isprintable() or s.casefold() in ("me", "you", "us", "nobody", "none", "open", AUTHORS, JOB):
+        raise TaskError(f"{s!r} isn't a name to take a task with: set `by` in the user config or $PAWTRACE_CLAIMANT, or pass --by")
     return s
+
+
+def touched(task: dict[str, Any]) -> datetime | None:
+    try:
+        t = datetime.fromisoformat(str(task.get("updated") or task.get("at")))
+        return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def quiet(task: dict[str, Any]) -> bool:
+    """Taken, and nobody has touched it for :data:`QUIET_DAYS` days."""
+    t = touched(task)
+    return bool(task.get("owner")) and task.get("status") == "open" and t is not None and utcnow() - t >= timedelta(days=QUIET_DAYS)
+
+
+def https(raw: Any) -> str | None:
+    """``raw`` when it's a plain https link, else None: the only kind the page opens."""
+    s = str(raw or "").strip()
+    try:
+        u = urlsplit(s)
+        ok = u.scheme == "https" and bool(u.hostname) and "@" not in u.netloc and len(s) <= 500
+        u.port  # noqa: B018 - a bad port raises
+    except ValueError:
+        return None
+    return s if ok and s.isprintable() and not re.search(r"[\s\\<>\"]", s) else None
+
+
+def _words(k: str, v: Any) -> str | None:
+    if k == "link" and str(v or "").strip():
+        if not https(v):
+            raise TaskError("link: an https:// address")
+        return https(v)
+    s = _line(v, k)
+    return s.casefold() if k == "waits_on" and any(same(s, w) for w in (AUTHORS, JOB)) else s
 
 
 def _line(raw: Any, what: str, limit: int = 200) -> str | None:
@@ -123,7 +158,8 @@ def parse(text: str, stem: str) -> dict[str, Any]:
     out = {k: obj.get(k) for k in (*FIELDS, "by", "at", "updated")}
     for k in ("at", "updated"):  # YAML reads an unquoted time as a datetime
         out[k] = v.isoformat() if hasattr(v := out[k], "isoformat") else (str(v) if v else None)
-    for k in ("text", "detail", "blocks", "waits_on", "by", "owner"):
+    out["link"], out["agent"] = https(out.get("link")), obj.get("agent")
+    for k in ("text", "detail", "blocks", "waits_on", "by", "owner", "agent"):
         out[k] = str(out[k]) if out[k] not in (None, "") else None
     rev = obj.get("rev")
     out.update({"id": stem, "status": "done" if obj.get("status") == "done" else "open",
@@ -178,7 +214,7 @@ def rank(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     then people's own before computed ones."""
     open_ids = {t["id"] for t in tasks if t["status"] == "open"}
     return sorted(tasks, key=lambda t: (t["status"] == "done", t.get("waits_on") in open_ids, not t.get("blocks"),
-                                        party(t.get("owner"), None) == JOB,
+                                        party(t, None) == JOB,
                                         AUTO_KINDS.index(t["auto"]) if t.get("auto") in AUTO_KINDS else -1, str(t.get("at") or ""), t["id"]))
 
 
@@ -198,7 +234,7 @@ def _locked(project: Project) -> Iterator[None]:
 def _write(project: Project, paper: str, task: dict[str, Any]) -> Path:
     path = tasks_dir(project, paper) / f"{task['id']}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    keep = ("id", *FIELDS, "by", "at", "rev", "updated", "history")
+    keep = ("id", *FIELDS, "by", "agent", "at", "rev", "updated", "history")
     if task.get("auto"):  # its text is worked out from the records each time
         keep = tuple(k for k in keep if k != "text")
     body = {k: task[k] for k in keep if k in ("id", "owner", "status") or task.get(k) not in (None, [], "")}
@@ -213,18 +249,18 @@ def new_id(text: str) -> str:
     return "-".join([*[w for w in words if w][:4], secrets.token_hex(2)])[:80]
 
 
-def add(project: Project, paper: str, text: str, *, by: str | None = None, owner: Any = None, detail: str | None = None,
-        blocks: str | None = None, waits_on: str | None = None, known: Iterable[str] = ()) -> dict[str, Any]:
-    """Write a new task in this checkout. ``known``: papers that exist on other branches."""
+def add(project: Project, paper: str, text: str, *, by: str | None = None, agent: str | None = None, detail: str | None = None,
+        blocks: str | None = None, waits_on: str | None = None, link: str | None = None, known: Iterable[str] = ()) -> dict[str, Any]:
+    """Write a new, open task in this checkout. ``known``: papers that exist on other branches."""
     if paper not in project.papers() and paper not in set(known):
         raise TaskError(f"no paper {paper!r}")
     body = _line(text, "text")
     if not body:
         raise TaskError("a task needs text")
     at = _iso(utcnow())
-    task = {"text": body, "detail": _line(detail, "detail"), "owner": clean_owner(owner), "blocks": _line(blocks, "blocks"),
-            "waits_on": _line(waits_on, "waits_on"), "status": "open", "by": by or default_holder(), "at": at,
-            "updated": at, "rev": 1, "history": []}
+    task = {"text": body, "detail": _words("detail", detail), "owner": None, "blocks": _words("blocks", blocks),
+            "waits_on": _words("waits_on", waits_on), "link": _words("link", link), "status": "open", "by": by or default_holder(),
+            "agent": agent, "at": at, "updated": at, "rev": 1, "history": []}
     with _locked(project):
         task["id"] = new_id(body)
         while (tasks_dir(project, paper) / f"{task['id']}.yaml").exists():
@@ -233,38 +269,57 @@ def add(project: Project, paper: str, text: str, *, by: str | None = None, owner
     return {"paper": paper, **task}
 
 
-def change(project: Project, paper: str, tid: str, read: Any, *, by: str | None = None, take: bool = False,
-           force: bool = False, rev: int | None = None, **fields: Any) -> dict[str, Any]:
-    """Change a task's fields. ``read()`` gives the paper's tasks now ({id: task}, every branch's), and is
-    called under the lock. ``take``: hand it to ``by``, unless someone else has it. ``rev``: refuse when
-    the task isn't at this ``rev`` any more."""
+ACTIONS = ("take", "release", "done", "reopen", "edit")
+
+
+def change(project: Project, paper: str, tid: str, read: Any, action: str, *, by: str | None = None, agent: str | None = None,
+           rev: int | None = None, **words: Any) -> dict[str, Any]:
+    """``take``, ``release``, ``done``, ``reopen`` or ``edit`` (``words``: text, detail, blocks, waits_on, link) a
+    task, as ``by``. ``read()`` gives the paper's tasks now ({id: task}, every branch's), and is called
+    under the lock. ``rev``: refuse when the task isn't at this ``rev`` any more."""
+    if action not in ACTIONS or set(words) - {"text", "detail", "blocks", "waits_on", "link"}:
+        raise TaskError(f"unknown action {action!r}")
     if not _ID.match(tid):
         raise TaskError(f"no task {tid!r}")
     who = by or default_holder()
+    ref = f"{paper}/{tid}"
     with _locked(project):
         cur = read().get(tid)
         if cur is None or cur.get("broken"):
             raise TaskError(f"{paper}: " + (f"{TASKS_DIR}/{tid}.yaml can't be read; fix the file first" if cur else f"no task {tid!r}"))
-        if cur.get("auto") and {"status", "text"} & fields.keys():
-            raise TaskError(f"{paper}/{tid} is worked out from the paper's records, and goes away when they say it's done")
+        if cur.get("auto") and (action in ("done", "reopen") or "text" in words):
+            raise TaskError(f"{ref} is worked out from the paper's records, and goes away when they say it's done")
         if rev is not None and rev != cur["rev"]:
-            raise TaskError(f"{paper}/{tid} changed since you read it ({_last(cur)})")
-        want = {k: clean_owner(v) if k == "owner" else v if k == "status" else _line(v, k) for k, v in fields.items()}
-        if take:
-            have = cur.get("owner")
-            if have and not same(have, who) and not force:
-                raise TaskError(f"{paper}/{tid} is {have}'s; `--force` takes it over")
-            want["owner"] = clean_owner(who)
-        if "text" in want and not want["text"]:
-            raise TaskError("a task needs text")
+            raise TaskError(f"{ref} changed since you read it ({_last(cur)})")
+        owner = cur.get("owner")
+        if owner and not same(owner, who) and not (action == "release" and quiet(cur)):
+            left = f"; anyone may release it once it's gone {QUIET_DAYS} days untouched" if action in ("take", "release") else ""
+            raise TaskError(f"{ref} is {owner}'s; ask them to release it{left}")
+        want: dict[str, Any] = {}
+        if action == "take":
+            if cur["status"] == "done":
+                raise TaskError(f"{ref} is done; reopen it first")
+            if not owner and party(cur, None) != "open":
+                raise TaskError(f"{ref} waits on {'the authors' if party(cur, None) == AUTHORS else 'a running job'}, so there's nothing to take")
+            want["owner"] = owner or person(who)
+        elif action == "release":
+            want["owner"] = None
+        elif action == "done":
+            want["status"] = "done"
+        elif action == "reopen":
+            want.update(status="open", owner=None)
+        else:
+            want = {k: _words(k, v) for k, v in words.items()}
+            if "text" in want and not want["text"]:
+                raise TaskError("a task needs text")
         was = {k: cur.get(k) for k, v in want.items() if cur.get(k) != v}
-        if not was:
+        if not was and action != "take":  # taking your own again says you're still on it
             return {"paper": paper, **cur, "was": {}}
         at = _iso(utcnow())
-        task = {**cur, **want, "rev": cur["rev"] + 1, "updated": at,
-                "history": [*cur.get("history", []), {"at": at, "by": who, "was": was}][-KEEP_HISTORY:]}
+        row = {"at": at, "by": who, **({"agent": agent} if agent else {}), "was": was}
+        task = {**cur, **want, "rev": cur["rev"] + 1, "updated": at, "history": [*cur.get("history", []), row][-KEEP_HISTORY:]}
         if not task.get("at"):  # the first word on a computed task
-            task.update({"by": who, "at": at})
+            task.update({"by": who, "agent": agent, "at": at})
         for k in ("also", "branch"):
             task.pop(k, None)
         _write(project, paper, task)

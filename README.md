@@ -266,16 +266,17 @@ each replication stage, frozen or not, and what still needs doing. `~` marks a s
 
 ```bash
 uv run pawtrace overview                                        # --json for a script
-uv run pawtrace task add base2016 "ask for the dataset" --owner "Ada Smith" --blocks "the freeze"
+uv run pawtrace task add base2016 "ask for the dataset" --blocks "the freeze"   # starts open
 uv run pawtrace task list --mine                                # or --owner NAME, --paper ID, --unassigned, --all
 uv run pawtrace task take base2016/plots                        # a computed task: plots, compare, candidates, gaps, recheck
-uv run pawtrace task assign base2016/ask-for authors            # a name, authors, job or nobody
+uv run pawtrace task release base2016/plots                     # put it back
 uv run pawtrace task done base2016/ask-for
 ```
 
 Each task is one small file, `papers/<paper>/tasks/<id>.yaml`, so two people adding some at once merge
 cleanly. Plots waiting for a person, unread candidates, gaps and out-of-date verdicts are worked out
-from the records: they show up and go away by themselves. Your name is `by` in the user config, or
+from the records: they show up and go away by themselves. People take open tasks; nobody hands one to
+someone else. An agent takes one for the person it works for (`--by "Ada Smith" --agent helper`). Your name is `by` in the user config, or
 `$PAWTRACE_CLAIMANT`.
 
 Headings and grouping are the project's own, in `pawtrace.yaml`:

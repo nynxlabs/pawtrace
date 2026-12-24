@@ -446,24 +446,21 @@ class UiState:
         return self.cfg.write_checkout or any(p == b or b in p.parents for b in bases)
 
     def task(self, body: dict[str, Any]) -> dict[str, Any]:
-        """``POST /api/task``: add, take, assign, finish, reopen or edit one, as this machine's ``by``."""
+        """``POST /api/task``: add, take, release, finish, reopen or edit one, as this machine's ``by``."""
         proj = self.project(body.get("co"))
         if not self.tasks_writable(proj):
             raise BadRequest("this server is read-only for this project", 403)
         if not self.cfg.by:
             raise BadRequest("set your name in Settings first, so others see who it was", 409)
         action, paper = body.get("action"), str(body.get("paper") or "")
-        words = {k: body[k] for k in ("text", "detail", "blocks", "waits_on", "owner") if k in body}
+        words = {k: body[k] for k in ("text", "detail", "blocks", "waits_on", "link") if k in body}
         try:
             if action == "add":
                 return tk.add(proj, paper, str(words.pop("text", "") or ""), by=self.cfg.by, known=bd.known_papers(proj), **words)
             if not isinstance(body.get("rev"), int):
                 raise BadRequest("send the rev that was shown")
-            kw: dict[str, Any] = {"take": {"take": True}, "assign": {"owner": words.get("owner")}, "done": {"status": "done"},
-                                  "reopen": {"status": "open"}, "edit": words}.get(str(action))
-            if kw is None:
-                raise BadRequest(f"unknown action {action!r}")
-            return bd.edit(proj, paper, str(body.get("id") or ""), by=self.cfg.by, rev=body["rev"], **kw)
+            return bd.edit(proj, paper, str(body.get("id") or ""), str(action), by=self.cfg.by, rev=body["rev"],
+                           **(words if action == "edit" else {}))
         except tk.TaskError as exc:
             raise BadRequest(str(exc), 409) from None
 

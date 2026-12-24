@@ -27,6 +27,9 @@ type Task = {
   detail?: string | null;
   owner: string | null;
   who: Who;
+  quiet?: boolean;
+  link?: string | null;
+  agent?: string | null;
   blocks?: string | null;
   waits_on?: string | null;
   status: "open" | "done";
@@ -69,7 +72,6 @@ type Board = {
   folded: { role: string; papers: string[] }[];
   remote: { upstream: string; ahead: number; behind: number; fetched_at: string | null } | null;
   problems: string[];
-  names: string[];
 };
 
 const SHORT: Record<string, string> = { "paper-only": "paper", "similar-work": "similar" };
@@ -90,6 +92,9 @@ function ago(iso: string | null | undefined): string {
 const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "");
 const frac = (s: Score | null | undefined) => (s ? `${s.passed}/${s.required}` : "no score");
 const open = (p: BoardPaper) => p.tasks.filter((t) => t.status === "open");
+
+/** Who wrote it: the person, and the agent that did it for them. */
+const writer = (t: Task) => (t.agent ? `${t.agent} for ${t.by}` : t.by);
 
 /** Redraws once a minute, so ages stay right on a page nobody touches. */
 function useMinute() {
@@ -123,7 +128,7 @@ function CellBox({ stage, c }: { stage: string; c: Cell }) {
 }
 
 const Tag = ({ t }: { t: Pick<Task, "who" | "owner"> }) => (
-  <span className={`pb-tag pb-${t.who}`}>{t.who === "you" ? "you" : t.who === "open" ? "open" : t.who === "job" ? "running" : t.owner}</span>
+  <span className={`pb-tag pb-${t.who}`}>{t.who === "you" ? "you" : t.who === "open" ? "open" : t.who === "job" ? "running" : t.who === "authors" ? "authors" : t.owner}</span>
 );
 
 export function Overview({ onOpen }: { onOpen: OpenFile }) {
@@ -319,7 +324,7 @@ function Row({ b, p, pick, kid, shown, toggle, ...rest }: { b: Board; p: BoardPa
               {p.claims.length > 0 && <span className="pb-dim">{t ? " · " : ""}{[...new Set(p.claims.map((c) => c.by))].join(", ")} working on it now</span>}
             </span>
             {t?.maybe_old && <span className="pb-old" data-tip={`The paper’s records changed after this was written: ${t.maybe_old.subject}`}>maybe old</span>}
-            {t?.updated && <span className="pb-age" data-tip={`${t.by}, ${when(t.updated)}`}>{ago(t.updated)}</span>}
+            {t?.updated && <span className="pb-age" data-tip={`${writer(t)}, ${when(t.updated)}`}>{t.quiet ? `untouched ${ago(t.updated)}` : ago(t.updated)}</span>}
             {more > 0 && <span className="pb-more">+{more}</span>}
           </span>
         )}
@@ -327,6 +332,16 @@ function Row({ b, p, pick, kid, shown, toggle, ...rest }: { b: Board; p: BoardPa
       {shown && <Details b={b} p={p} {...rest} />}
     </div>
   );
+}
+
+/** What the viewer may do to an open task: take an open one, put back or finish their own, finish one that
+ *  waits on a job or the authors, release one its owner left untouched for long (tasks.py says no otherwise). */
+function actions(t: Task): string[] {
+  const finish = t.auto ? [] : ["done"];
+  if (t.who === "you") return ["release", ...finish];
+  if (t.who === "open") return ["take", ...finish];
+  if (t.who === "other") return t.quiet ? ["release"] : [];
+  return finish;
 }
 
 function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen: OpenFile; co: string; reload: () => void }) {
@@ -360,14 +375,23 @@ function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen
             {t.detail && <span className="pb-dim"> · {t.detail}</span>}
             <div className="pb-dim pt-small">
               {[
-                t.auto ? "from the paper’s records" : t.by && `${t.by}, ${ago(t.at)}${ago(t.at) === "now" ? "" : " ago"}`,
+                t.auto ? "from the paper’s records" : t.by && `${writer(t)}, ${ago(t.at)}${ago(t.at) === "now" ? "" : " ago"}`,
                 t.blocks && `blocks ${text(t.blocks)}`,
-                t.waits_on && `after: ${text(t.waits_on)}`,
+                t.quiet && `untouched for ${ago(t.updated)}, so anyone may release it`,
+                t.waits_on && t.who !== "authors" && t.who !== "job" && `after: ${text(t.waits_on)}`,
                 t.maybe_old && `maybe old: records changed ${ago(t.maybe_old.at)} ago (${t.maybe_old.subject})`,
                 t.branch && t.also?.length && `changed apart on ${t.also.map((a) => a.branch).join(", ")}: ${t.also.map((a) => a.text ?? a.owner ?? "open").join(" / ")}`,
               ]
                 .filter(Boolean)
                 .join(" · ")}
+              {t.link && (
+                <>
+                  {" · "}
+                  <a className="pt-link" href={t.link} target="_blank" rel="noreferrer">
+                    {t.link.replace(/^https:\/\//, "")}
+                  </a>
+                </>
+              )}
             </div>
             {t.list && t.list.length > 0 && (
               <details className="pb-dim pt-small">
@@ -380,17 +404,11 @@ function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen
           </div>
           {can && !t.broken && (
             <span className="pb-acts">
-              {t.who === "open" && (
-                <button className="pt-button" disabled={busy} onClick={() => act({ action: "take", paper: t.paper, id: t.id, rev: t.rev })}>
-                  take
+              {actions(t).map((action) => (
+                <button key={action} className="pt-button" disabled={busy} onClick={() => act({ action, paper: t.paper, id: t.id, rev: t.rev })}>
+                  {action}
                 </button>
-              )}
-              <Assign names={[...new Set([b.me!, ...b.names, "authors", "job"])]} owner={t.owner} disabled={busy} onPick={(owner) => act({ action: "assign", paper: t.paper, id: t.id, rev: t.rev, owner })} />
-              {!t.auto && (
-                <button className="pt-button" disabled={busy} onClick={() => act({ action: "done", paper: t.paper, id: t.id, rev: t.rev })}>
-                  done
-                </button>
-              )}
+              ))}
             </span>
           )}
         </div>
@@ -451,37 +469,6 @@ function AddTask({ add, busy }: { add: (text: string) => Promise<boolean>; busy:
         add
       </button>
     </form>
-  );
-}
-
-/** Hand a task to someone: the names already here, or a new one. */
-function Assign({ names, owner, disabled, onPick }: { names: string[]; owner: string | null; disabled: boolean; onPick: (owner: string | null) => void }) {
-  const [typing, setTyping] = useState(false);
-  if (typing)
-    return (
-      <input
-        className="pt-input pb-who"
-        autoFocus
-        placeholder="name"
-        aria-label="owner’s name"
-        onBlur={() => setTyping(false)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") setTyping(false);
-          if (e.key === "Enter" && e.currentTarget.value.trim()) {
-            onPick(e.currentTarget.value);
-            setTyping(false);
-          }
-        }}
-      />
-    );
-  return (
-    <select className="pt-select pb-who" aria-label="owner" value={owner ?? ""} disabled={disabled} onChange={(e) => (e.target.value === "+" ? setTyping(true) : onPick(e.target.value || null))}>
-      <option value="">nobody</option>
-      {[...new Set([...(owner ? [owner] : []), ...names])].map((n) => (
-        <option key={n}>{n}</option>
-      ))}
-      <option value="+">someone new…</option>
-    </select>
   );
 }
 

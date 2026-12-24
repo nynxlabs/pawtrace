@@ -142,7 +142,6 @@ body { --danger: var(--strong); --success: var(--strong); --warning: var(--stron
 .pb-line .pb-text { flex: 1 1 300px; }
 .pb-acts { display: inline-flex; gap: 5px; }
 .pb-acts .pt-button { padding: 1px 8px; }
-.pb-who { width: 110px; }
 .pb-add { display: flex; gap: 6px; margin: 6px 0; }
 .pb-add .pt-input { flex: 1; }
 .pb-plain { border: 0; padding: 0; background: none; color: var(--text); text-decoration: underline; cursor: pointer; }

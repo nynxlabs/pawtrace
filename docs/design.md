@@ -234,7 +234,12 @@ waiting on. It stores nothing of its own (`board.py`); tasks are plain files (`t
 | old verdicts | each panel's newest run is judged again in memory; a different result is named, and becomes a computed task | a `gates_hash` alone can't tell: the reference files and pawtrace's own code change results too |
 | a task's file | one per task, `papers/<paper>/tasks/<id>.yaml`, the id with a random end | two people adding tasks to one paper never touch the same file. One list per paper would conflict on nearly every merge |
 | the same task on several branches | the highest `rev` wins; finished tasks stay as `status: done` | a deleted file would come back from any older branch. Two copies changed apart at the same `rev` are both shown until one is changed again |
-| two changes at once on one machine | read, change one field and write under a lock shared by the clone's worktrees; `take` refuses a task someone has; the page sends the `rev` it showed and is refused when it moved on. Every change keeps what it replaced (`history`) | nobody's words disappear without a trace |
+| two changes at once on one machine | read, change one field and write under a lock shared by the clone's worktrees; the page sends the `rev` it showed and is refused when it moved on. Every change keeps what it replaced (`history`) | nobody's words disappear without a trace |
+| who gets a task | a new one is open; people `take` open ones and `release` their own; nobody assigns one to someone else. Only its owner edits it or marks it done | work people chose gets done, and nobody finds their name on something they never agreed to |
+| an owner who went quiet | the page shows how long a taken task sat untouched; after 14 days anyone may `release` it, and the history says who did. Taking your own again resets that | a task can't be held forever, and nobody takes it from someone who is still on it |
+| how firm that is | a convention, not a lock: without accounts a name is what someone typed, and the files can be edited by hand. Git history and review show who changed what | a lock we can't enforce would only look safe |
+| authors and running jobs | what a task waits on (`waits_on: authors` / `job`), never its owner | nobody can take the authors' part, and a job doesn't answer |
+| agents | take tasks for the person they work for: that name as owner, the agent beside it (`--agent`) | a person answers for the work, and it stays visible that an agent wrote it |
 | computed tasks | plots waiting for a person, traced plots to compare, unread candidates, gaps (not those a branch's ledger fills), out-of-date verdicts. Only who has one is stored | they go away when the records say so, so nobody has to tick them off |
 | "maybe old" | a task whose paper's records were committed, or changed on disk, after the task was last changed or committed. Markdown notes don't count | a hint to look, not a verdict |
 | tasks and claims | separate: a claim says "I'm on this panel right now", expires, and stays in the clone; a task says "this needs doing", lasts, and travels with the project. They share the lock folder and the default name, and the overview shows live claims beside the tasks | one file meaning both would expire work nobody had finished, or leave claims lying around |
@@ -248,7 +253,7 @@ server is "you" as that person; people normally run their own. Between machines,
 like everything else: the page says how far the checkout is behind its remote as last fetched, and
 never fetches or pulls by itself.
 
-**What the design allows later.** Names are only in `owner` and `by`, so accounts can map onto them. All
+**What the design allows later.** Names are only in `owner`, `by` and the history, so accounts can map onto them. All
 changes go through one function (`tasks.change`) with a name and a `rev`, so a shared server could take
 the name from a sign-in instead of its settings and check permissions there. The file format would stay.
 
