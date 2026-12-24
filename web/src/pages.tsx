@@ -1311,7 +1311,8 @@ function Settings({ onOpen }: { onOpen: OpenFile }) {
 
 /** A per-device button mode that densk-core keeps in localStorage (so it isn't in settings.yaml). */
 function ModeSelect({ id, name, value, onChange }: { id: string; name: ButtonKey; value: ButtonMode; onChange: (mode: ButtonMode) => void }) {
-  const [own, setOwn] = useState(() => ownMode(name));
+  const [, again] = useState(0);
+  const own = ownMode(name); // saving a new choice drops it
   return (
     <>
       <select id={id} className="pt-select" value={value} onChange={(e) => onChange(e.target.value as ButtonMode)}>
@@ -1322,7 +1323,7 @@ function ModeSelect({ id, name, value, onChange }: { id: string; name: ButtonKey
       {own && own !== value && (
         <div className="pt-muted pt-hint">
           This browser has its own older choice, {own}, which wins here.{" "}
-          <button type="button" className="pb-plain" onClick={() => (dropOwnMode(name), setOwn(null))}>
+          <button type="button" className="pb-plain" onClick={() => (dropOwnMode(name), again((n) => n + 1))}>
             use this setting instead
           </button>
         </div>

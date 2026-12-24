@@ -316,6 +316,8 @@ def test_a_task_waiting_on_an_open_one_is_not_up_for_grabs(root, capsys):
     who = lambda: {t["id"]: t["who"] for t in tasks(root)}
     assert who() == {one["id"]: "open", two["id"]: "later"}
     assert len(jcall(capsys, root, "task", "list", "--unassigned")[1]["tasks"]) == 2  # still nobody's
+    jcall(capsys, root, "task", "edit", one["id"], "--waits-on", two["id"])
+    assert set(who().values()) == {"open"}  # each waits on the other: neither may vanish
     jcall(capsys, root, "task", "done", one["id"])
     assert who()[two["id"]] == "open"
 
@@ -526,12 +528,13 @@ def test_a_long_pause_or_another_person_is_another_line():
 def test_a_freeze_says_what_the_score_was(root, capsys, monkeypatch):
     jcall(capsys, root, "stage", "start", "demo")
     commit(root)
-    freeze(capsys, root, "first")
+    freeze(capsys, root, "zeta")
     monkeypatch.setattr(bd, "TOGETHER", 0)
     monkeypatch.setenv("PAWTRACE_ACTOR", "helper-1")
-    freeze(capsys, root, "second")
+    _git(root, "config", "user.name", "Bo Sample")
+    freeze(capsys, root, "alpha")  # its tag holds the first one too, and sorts before it
     new, old = board(root)["recent"]
-    assert (new["who"], new["agent"], old["agent"]) == ("Test Runner", "helper-1", None)
+    assert (new["who"], new["agent"], old["who"], old["agent"]) == ("Bo Sample", "helper-1", "Test Runner", None)
     assert "was" not in new["done"][0] and new["done"][0]["score"]["passed"] > 0  # the same score didn't move
     one, two = ({"stage": "code", "name": n, "frozen_at": f"2026-01-0{i}T00:00:00+00:00", "_tag": n,
                  "score": {"gates_passed": g, "gates_required": 9, "panels_run": 1}} for n, i, g in (("a", 1, 3), ("b", 2, 5)))
@@ -551,10 +554,20 @@ def test_traced_and_checked_figures(root):
     assert did(root) == [("demo", "Ada Example", None, [("traced", "fig1")])]
     (d / "fig2.json").write_text(trace("agent", review={"reviewed_by": "human", "name": "Bo", "date": now, "complete": True}))
     assert ("demo", "Bo", None, [("checked", "fig2")]) in did(root)
-    # on a branch that isn't checked out, too, and once however many branches hold it
-    branch(root, "traces")
+    # a check saved half-way isn't a trace, and one that's done isn't both
+    half = {"reviewed_by": "human", "name": "Bo", "date": now}
+    (d / "fig3.json").write_text(trace("human", review={**half, "complete": False}))
+    (d / "fig4.json").write_text(trace("human", review=half))
+    assert sorted(x for r in did(root) for x in r[3]) == [("checked", "fig2"), ("checked", "fig4"), ("traced", "fig1")]
+    (d / "fig3.json").unlink()
+    (d / "fig4.json").unlink()
     commit(root)
-    _git(root, "switch", "-q", "-")
+    (d / "fig1.json").write_text(trace("human").replace(now, "2020-01-01T00:00:00+00:00"))  # another copy, another date
+    assert [x for r in did(root) for x in r[3]].count(("traced", "fig1")) == 1
+    _git(root, "checkout", "-q", "--", ".")
+    # on a branch that isn't checked out, too, and once however many branches hold it
+    _git(root, "branch", "traces")
+    _git(root, "reset", "-q", "--hard", "HEAD~1")
     assert not d.exists() and {x[3][0] for x in did(root)} == {("traced", "fig1"), ("checked", "fig2")}
 
 

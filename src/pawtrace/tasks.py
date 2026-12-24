@@ -93,12 +93,18 @@ def party(task: dict[str, Any], me: str | None) -> str:
 def for_viewer(tasks: list[dict[str, Any]], me: str | None) -> list[dict[str, Any]]:
     """Tasks with ``who`` (:func:`party`) and ``quiet``. One nobody has that waits on another open task of
     its paper is ``later``, not ``open``: there's nothing to take up yet."""
-    waiting = {(t["paper"], t["id"]) for t in tasks if t["status"] == "open"}
-    out = []
-    for t in tasks:
-        who = party(t, me)
-        out.append({**t, "who": "later" if who == "open" and (t["paper"], t.get("waits_on")) in waiting else who, "quiet": quiet(t)})
-    return out
+    after = {(t["paper"], t["id"]): t.get("waits_on") for t in tasks if t["status"] == "open"}
+
+    def waits(t: dict[str, Any]) -> bool:
+        seen, at = {t["id"]}, t.get("waits_on")
+        while (t["paper"], at) in after:
+            if at in seen:
+                return False  # they wait on each other: someone has to start
+            seen.add(at)
+            at = after[(t["paper"], at)]
+        return len(seen) > 1
+
+    return [{**t, "who": "later" if (who := party(t, me)) == "open" and waits(t) else who, "quiet": quiet(t)} for t in tasks]
 
 
 def person(raw: Any) -> str:

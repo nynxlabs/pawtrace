@@ -510,7 +510,9 @@ def _snapshots(v: _View) -> tuple[list[dict[str, Any]], list[str]]:
                 rec = v.repo.yaml(blob)
                 sid = rp.snap_id(rec)
                 if rec.get("hash") == rp.record_hash(rec):
-                    held.setdefault(sid, {**rec, "_tag": tag, "_commit": commit})
+                    # later tags hold it too; its own says who froze it and when it was shared
+                    if sid not in held or rec.get("tag") == tag:
+                        held[sid] = {**rec, "_tag": tag, "_commit": commit}
                 else:
                     problems.append(f"snapshot {sid} isn't what was frozen")
     loose = {sid for sid in here if sid not in held}
@@ -975,7 +977,8 @@ def _trace_events(doc: Any, name: str) -> list[dict[str, Any]]:
     meta = doc.get("meta") if isinstance(doc, dict) else None
     made, seen = ((meta or {}).get(k) for k in ("digitization", "review")) if isinstance(meta, dict) else (None, None)
     out = []
-    if isinstance(made, dict) and made.get("by") == "human" and made.get("date"):
+    # saving a check writes the checker in as the maker too, so a figure with one only says who checked it
+    if not isinstance(seen, dict) and isinstance(made, dict) and made.get("by") == "human" and made.get("date"):
         out.append({"at": str(made["date"]), "who": made.get("name"), "verb": "traced", "what": name})
     if isinstance(seen, dict) and seen.get("complete", True) and seen.get("reviewed_by") == "human" and seen.get("date"):
         out.append({"at": str(seen["date"]), "who": seen.get("name"), "verb": "checked", "what": name})
@@ -1091,7 +1094,10 @@ def _recent(rd: "_Read") -> list[dict[str, Any]]:
             folders += [r.path / rel for r in rd.repo.refs if r.path is not None and r.path.resolve() != rd.project.root]
     logins = {str(c["github"]).casefold(): c["name"] for c in pp.cards(rd.project) if c.get("github")}  # git often knows only the login
     names = {t: logins.get(n.casefold(), n) for t, n in names.items()}
-    traces = _traces(rd, folders)
+    traces = {}
+    for paper, found in _traces(rd, folders).items():  # saved again, or an older copy on a branch: the newest counts
+        last = {(e["verb"], e["what"]): e for e in sorted(found, key=lambda e: _ago(e["at"]))}
+        traces[paper] = list(last.values())
     for pid, conf in rd.order:
         for v, _home in rd.views(pid, conf):
             kept = _merged(rd.copies[:1] if v.blind else rd.copies, v.paper)

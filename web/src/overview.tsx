@@ -367,7 +367,7 @@ function Grabs({ b, tasks, reveal, co, reload }: { b: Board; tasks: Task[]; reve
                 {t.blocks && <span className="pb-dim"> · blocks {p.tasks.find((x) => x.id === t.blocks)?.text ?? t.blocks}</span>}
               </span>
             </button>
-            {b.can_write && b.me && (
+            {b.can_write && b.me && !t.broken && (
               <button className="pt-button" disabled={busy} aria-label={`take: ${p.name}, ${t.text}`} onClick={() => act({ action: "take", paper: t.paper, id: t.id, rev: t.rev })}>
                 take
               </button>
