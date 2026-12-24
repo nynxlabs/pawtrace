@@ -37,7 +37,8 @@ access to it. Without it the folder stays empty, and nothing else uses it.
 git submodule update --init --checkout web/densk-core
 cd web
 bun install --frozen-lockfile
-bun run build        # → ../src/pawtrace/webui/app/, with THIRD-PARTY-NOTICES.txt and licenses.json
+bun run build        # → ../src/pawtrace/webui/app/, with THIRD-PARTY-NOTICES.txt and licenses.json;
+                     #   also copies densk-core's scrollbars into the digitize page (digitize-scrollbars.ts)
 bun run typecheck
 bun run check        # our CSS against the class names pdf.js and Excalidraw style globally
 cd .. && uv run --group dev pytest -q tests/test_webui_bundle.py

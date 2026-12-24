@@ -7,7 +7,7 @@
   "workspaces": ["densk-core"],
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && bun digitize-scrollbars.ts",
     "typecheck": "tsc --noEmit -p .",
     "check": "bun densk-core/scripts/css_check.ts src/pawtrace.css"
   },
