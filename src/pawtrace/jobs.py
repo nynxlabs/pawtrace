@@ -37,10 +37,12 @@ standing, with its time and what went wrong. Values that are missing or of the w
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
 import os
+import select
 import signal
 import socket
 import subprocess
@@ -129,6 +131,8 @@ def ask(source: list[str] | Path, timeout: float = TIMEOUT_S) -> dict[str, Any]:
     """One answer, now. Raises :class:`JobsError`."""
     if isinstance(source, Path):
         try:
+            if not source.is_file():  # nor a pipe, which could keep us waiting
+                raise OSError
             with source.open("rb") as fh:
                 data = fh.read(MAX_BYTES + 1)
         except OSError:
@@ -148,33 +152,35 @@ def _run(argv: list[str], timeout: float) -> bytes:
         raise JobsError(f"there's no {Path(argv[0]).name} where this server looks for commands; give its full path in jobs:") from None
     except OSError:
         raise JobsError("the job runner can't be started") from None
-    late = threading.Event()
-
-    def stop() -> None:
-        late.set()
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)  # and whatever it started
-        except (ProcessLookupError, PermissionError):
-            pass
-
-    timer = threading.Timer(timeout, stop)
-    timer.start()
+    assert proc.stdout is not None
+    until, out, late = time.monotonic() + timeout, b"", False
+    ready = select.poll()
+    ready.register(proc.stdout, select.POLLIN | select.POLLHUP)
     try:
-        assert proc.stdout is not None
-        out = proc.stdout.read(MAX_BYTES + 1)
-        if len(out) > MAX_BYTES:
-            stop()
-        code = proc.wait()
+        while len(out) <= MAX_BYTES:
+            left = until - time.monotonic()
+            if left <= 0 or not ready.poll(left * 1000):
+                late = True
+                break
+            more = os.read(proc.stdout.fileno(), 65536)
+            if not more:
+                break
+            out += more
+        if not late and len(out) <= MAX_BYTES:
+            try:
+                proc.wait(max(0.0, until - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                late = True
     finally:
-        timer.cancel()
-        if proc.stdout:
-            proc.stdout.close()
-    if len(out) > MAX_BYTES:
-        return out
-    if late.is_set():
+        if proc.returncode is None:  # still ours: its pid can't be anyone else's
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)  # and whatever it started in its session
+            proc.wait()
+        proc.stdout.close()
+    if late:
         raise JobsError(f"the job runner gave no answer in {timeout:g} s")
-    if code:
-        raise JobsError(f"the job runner stopped with exit code {code}")
+    if proc.returncode and len(out) <= MAX_BYTES:
+        raise JobsError(f"the job runner stopped with exit code {proc.returncode}")
     return out
 
 
@@ -188,6 +194,7 @@ class Source:
         self.problem: str | None = None
         self.going: dict[str, dict[str, Any]] | None = None  # what was active in the last answer; None: read it from disk
         self.lost: dict[str, dict[str, Any]] = {}            # and what's gone since
+        self.projects: set[str] = set()  # who asked: only their jobs are written down
         self._asked: float | None = None
         self._busy = False
         self._lock = threading.Lock()
@@ -200,10 +207,13 @@ class Source:
             if not self._busy and (self._asked is None or self.clock() - self._asked >= self.every):
                 self._busy = True
                 threading.Thread(target=self.refresh, daemon=True, name="pawtrace-jobs").start()
-            problem = self.problem
+            problem, pending = self.problem, self._asked is None
             if not problem and self.answer and time.time() - datetime.fromisoformat(self.answer["at"]).timestamp() > OLD_S:
-                problem = "it hasn't said anything new for a while"
-            return {"set": True, "answer": self.answer, "problem": problem, "pending": self._asked is None}
+                if self._busy:
+                    pending = True  # nobody looked for a while: the new answer is on its way
+                else:
+                    problem = "it hasn't said anything new for a while"
+            return {"set": True, "answer": self.answer, "problem": problem, "pending": pending}
 
     def refresh(self) -> None:
         answer, problem = None, None
@@ -224,7 +234,7 @@ class Source:
     def _missing(self, answer: dict[str, Any]) -> None:
         """Add the jobs that were going and aren't listed any more, and remember the ones going now."""
         if self.going is None:
-            self.going, self.lost = _remembered(self.source)
+            self.going, self.lost = _remembered(self.source, self.projects)
         listed = {j["id"] for j in answer["jobs"]}
         now = time.time()
         for id, j in self.going.items():
@@ -232,18 +242,18 @@ class Source:
         self.lost = {id: j for id, j in self.lost.items() if id not in listed and now - j["gone"] < KEEP_H * 3600}
         self.going = {j["id"]: j for j in answer["jobs"] if j["state"] in ACTIVE}
         answer["jobs"] = [*answer["jobs"], *self.lost.values()]
-        _remember(self.source, self.going, self.lost)
+        _remember(self.source, self.projects, self.going, self.lost)
 
 
-def _seen_file(source: Any) -> Path:
+def _seen_file(source: Any, projects: set[str]) -> Path:
     from .replication import state_dir
 
-    return state_dir() / f"jobs-seen-{hashlib.sha256(json.dumps(str(source)).encode()).hexdigest()[:12]}.json"
+    return state_dir() / f"jobs-seen-{hashlib.sha256(json.dumps([str(source), sorted(projects)]).encode()).hexdigest()[:12]}.json"
 
 
-def _remembered(source: Any) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+def _remembered(source: Any, projects: set[str]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     try:
-        doc = json.loads(_seen_file(source).read_text())
+        doc = json.loads(_seen_file(source, projects).read_text())
         blank = {**parse(json.dumps({"version": 1, "jobs": [{"id": "x", "state": "running"}]}))["jobs"][0], "gone": 0}
         going, lost = ({str(j["id"]): {**blank, **j} for j in doc[k]} for k in ("going", "lost"))
         return going, lost
@@ -251,11 +261,12 @@ def _remembered(source: Any) -> tuple[dict[str, dict[str, Any]], dict[str, dict[
         return {}, {}
 
 
-def _remember(source: Any, going: dict[str, Any], lost: dict[str, Any]) -> None:
-    """Only labelled jobs, and not their folders: other work's names don't belong in our files."""
-    doc = {k: [{**j, "cwd": None, "reason": None, "active_s": None, "progress": None} for j in jobs.values() if j["labels"]["project"]]
+def _remember(source: Any, projects: set[str], going: dict[str, Any], lost: dict[str, Any]) -> None:
+    """Only jobs labelled for the projects shown here, and not their folders: other work's names don't belong
+    in our files."""
+    doc = {k: [{**j, "cwd": None, "reason": None, "active_s": None, "progress": None} for j in jobs.values() if j["labels"]["project"] in projects]
            for k, jobs in (("going", going), ("lost", lost))}
-    f = _seen_file(source)
+    f = _seen_file(source, projects)
     try:
         text = json.dumps(doc)
         if f.exists() and f.read_text() == text:
@@ -275,6 +286,7 @@ ACTIVE = ("running", "paused", "queued")
 def view(project: Project, roots: list[Path], runner: Source) -> dict[str, Any]:
     """What runs for this project: ``{sources: [{host, here, runner, known, pending, problem, at, others, jobs}]}``.
     One source today, this machine; the page takes as many as there are (docs/design.md § Running now)."""
+    runner.projects.add(project.name)
     now = runner.look()
     answer = now["answer"] or {"host": None, "at": None, "jobs": []}
     jobs, others = merge(answer["jobs"], activity.records(), project.name, roots)
@@ -345,11 +357,13 @@ def merge(listed: list[dict[str, Any]], recorded: list[dict[str, Any]], name: st
 
 def _line(j: dict[str, Any], name: str, inside: bool) -> dict[str, Any]:
     """A runner's job as the page gets it: no folder, and none of the runner's own words on why it waits."""
+    ours = j["labels"]["project"] == name or inside
+    said = ours or not j["labels"]["project"]  # another project's labels say nothing about our run in it
     line = {**{k: v for k, v in j.items() if k not in ("cwd", "labels", "gone")}, "panel": None, "seeds": None,
-            **{k: j["labels"][k] for k in ("paper", "task", "by", "agent")},
+            **{k: j["labels"][k] if said else None for k in ("paper", "task", "by", "agent")},
             "reason": "unknown result" if "gone" in j else "paused for other work" if j["state"] == "paused" and j["reason"] else None}
-    if not (j["labels"]["project"] == name or inside):
-        line["name"] = None  # it's here for the run in it; the runner's name for it wasn't meant for this page
+    if not ours:  # it's here for the run in it; the runner's names for it weren't meant for this page
+        line.update(name=None, id="job-" + hashlib.sha256(j["id"].encode()).hexdigest()[:12])
     return line
 
 

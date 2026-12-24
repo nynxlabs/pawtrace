@@ -520,6 +520,7 @@ def cmd_jobs(args: argparse.Namespace) -> int:
 
     proj = _project(args)
     runner = jb.Source(jb.source_of(load_user_config().get("jobs")), every=float("inf"))
+    runner.projects.add(proj.name)
     if runner.source is not None:
         runner.refresh()
     v = jb.view(proj, [proj.root, *bd._git_places(proj)[1]], runner)

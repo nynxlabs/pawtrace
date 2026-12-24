@@ -137,6 +137,7 @@ def test_a_job_that_vanishes_is_stopped_with_an_unknown_result(root, tmp_path): 
     src = jb.Source(f)
 
     def now(src, *jobs):
+        src.projects.add("proj")
         f.write_text(doc(*jobs))
         src.refresh()
         return {j["id"]: (j["state"], j["reason"]) for j in jb.view(Project.load(root / "pawtrace.yaml"), [root], src)["sources"][0]["jobs"]}
@@ -151,7 +152,7 @@ def test_a_job_that_vanishes_is_stopped_with_an_unknown_result(root, tmp_path): 
     again = jb.Source(f)  # the machine came back up, and with it a new server
     assert now(again)["a"] == ("stopped", "unknown result") and "a" in now(again)
     kept = next(Path(os.environ["PAWTRACE_STATE_DIR"]).glob("jobs-seen-*.json"))
-    assert str(root) not in kept.read_text() and kept.stat().st_mode & 0o77 == 0
+    assert str(root) not in kept.read_text() and "other" not in kept.read_text() and kept.stat().st_mode & 0o77 == 0
 
 
 def test_an_answer_that_fails_is_not_an_empty_one(root):  # noqa: F811
@@ -299,11 +300,40 @@ def test_a_signal_to_the_whole_group_arrives_once(root, tmp_path):  # noqa: F811
             until(lambda: log.read_text().count("term") == n)
             time.sleep(0.4)
             assert log.read_text().count("term") == n
-        p.send_signal(signal.SIGTERM)  # to the wrapper alone: passed on
-        until(lambda: log.read_text().count("term") == 3)
+        for n in (3, 4):
+            p.send_signal(signal.SIGTERM)  # to the wrapper alone: passed on
+            until(lambda: log.read_text().count("term") == n)
     finally:
         os.killpg(p.pid, signal.SIGKILL)
         p.wait()
+
+
+def test_no_signal_is_lost_under_nohup(root, tmp_path):  # noqa: F811
+    """A hangup that the wrapper ignores mustn't make it think the next signal went to everyone."""
+    ready = tmp_path / "ready"
+    code = "import signal,sys; signal.signal(signal.SIGHUP, signal.SIG_IGN); from pawtrace.cli import main; sys.exit(main())"
+    p = subprocess.Popen([sys.executable, "-c", code, "job", "--project", str(root), "--", "sh", "-c", f"touch {ready}; exec sleep 60"], start_new_session=True)
+    try:
+        until(ready.exists)
+        os.killpg(p.pid, signal.SIGHUP)
+        time.sleep(0.3)
+        assert p.poll() is None
+        p.send_signal(signal.SIGTERM)
+        assert p.wait(10) == -signal.SIGTERM
+    finally:
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+
+
+def test_a_runner_that_leaves_something_holding_its_output(tmp_path):
+    t = time.time()
+    with pytest.raises(jb.JobsError, match="no answer"):
+        jb.ask([sys.executable, "-c", "import subprocess; subprocess.Popen(['sleep','3'], start_new_session=True)"], 1)
+    assert time.time() - t < 2.5
+    os.mkfifo(tmp_path / "pipe")
+    with pytest.raises(jb.JobsError, match="can't be read"):
+        jb.ask(tmp_path / "pipe")
 
 
 def test_what_the_shell_opened_reaches_the_command(root, tmp_path):  # noqa: F811
@@ -333,6 +363,13 @@ def test_a_run_inside_a_runners_job_shows_once(root):  # noqa: F811
     (j,) = jobs
     assert (j["state"], j["paper"], j["name"], j["by"], j["runs"]) == ("paused", "demo", "p1 · seed 0", "Ada Example", None) and others == 1
     assert "their name" not in json.dumps(jobs)
+    foreign = job("unit-1", labels={"project": "secret", "paper": "secret-paper", "by": "Secret Person", "task": "secret/t"}, name="secret-name")
+    for r in act.folder().glob("*.json"):
+        r.write_text(r.read_text().replace("unit-1", "secret-unit"))
+    (j,), others = shown(root, {**foreign, "id": "secret-unit"})
+    assert "secret" not in json.dumps(j).lower() and (j["paper"], j["by"], others) == ("demo", "Ada Example", 0)
+    for r in act.folder().glob("*.json"):
+        r.write_text(r.read_text().replace("secret-unit", "unit-1"))
     # the runner's own labels win; what they leave out the run fills in
     (j,), _ = shown(root, job("unit-1", labels={"project": "proj", "by": "Bo Sample"}, name="sweep"))
     assert (j["by"], j["paper"], j["name"]) == ("Bo Sample", "demo", "sweep")

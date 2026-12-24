@@ -243,42 +243,50 @@ _FORWARD = ("SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT", "SIGUSR1", "SIGUSR2")
 class _Canary:
     """Tells a signal sent to us alone from one sent to our whole group (Ctrl+C in a terminal, a job runner stopping
     everything it started): this small process beside us gets the second kind too, and dies of it. The command
-    then has the signal already, and a second one could cut short the saving it's doing."""
+    then has the signal already, and a second one could cut short the saving it's doing.
+
+    Only its death by that very signal counts. In any doubt the signal is passed on: twice is better than never."""
 
     def __init__(self) -> None:
         self.pid = 0
+        self.end = -1
         self.spawn()
 
     def spawn(self) -> None:
+        self.pid = 0
         try:
-            r, w = os.pipe()  # its end closes when we go, and then so does it
+            r, self.end = os.pipe()  # our end closes when we go, and then so does the canary
             self.pid = os.fork()
         except OSError:
-            self.pid = 0
             return
         if self.pid == 0:
             try:
-                for name in _FORWARD:
-                    signal.signal(getattr(signal, name), signal.SIG_DFL)
-                os.close(w)
-                os.read(r, 1)
+                for name in _FORWARD:  # deaf to what we're deaf to (nohup)
+                    sig = getattr(signal, name)
+                    if signal.getsignal(sig) is not signal.SIG_IGN:
+                        signal.signal(sig, signal.SIG_DFL)
+                os.dup2(r, 0)
+                null = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(null, 1)  # not to hold the command's pipes open
+                os.dup2(null, 2)
+                os.closerange(3, 256)
+                os.execvp("cat", ["cat"])  # another command line than ours: `pkill -f` for us must not find it
             finally:
-                os._exit(0)
+                os._exit(1)
         os.close(r)
-        self.end = w
 
-    def hit(self) -> bool:
-        """Whether it got a signal just now. Waits a moment: a group's members are told one after another."""
+    def got(self, sig: int) -> bool:
+        """Whether it was just killed by ``sig``. Waits a moment: a group's members are told one after another."""
         until = time.monotonic() + 0.1
         while self.pid:
             try:
-                gone, _ = os.waitpid(self.pid, os.WNOHANG)
+                gone, status = os.waitpid(self.pid, os.WNOHANG)
             except OSError:
-                return False
+                gone, status = self.pid, 0
             if gone:
                 os.close(self.end)
                 self.spawn()
-                return True
+                return os.WIFSIGNALED(status) and os.WTERMSIG(status) == sig
             if time.monotonic() > until:
                 break
             time.sleep(0.005)
@@ -298,11 +306,11 @@ def wrap(argv: list[str], make: Any) -> int:
     early: list[int] = []
 
     def forward(sig: int, _frame: Any) -> None:
+        both = canary.got(sig)
         if child is None:
-            early.append(sig)
+            early.append(sig)  # the command wasn't there yet, whoever it was sent to
+        if child is None or both:
             return
-        if canary.hit():
-            return  # the command got it as well
         with contextlib.suppress(ProcessLookupError):
             child.send_signal(sig)
 
@@ -404,6 +412,9 @@ def records() -> list[dict[str, Any]]:
             if not isinstance(r, dict) or r.get("host") != socket.gethostname() or not _ID.match(str(r.get("id"))):
                 continue  # a home folder shared between machines: only the other one can tell
             state, why = _state(r)
+            if r["state"] == "running" and state == "stopped":
+                r = json.loads(f.read_text())  # it may have ended properly between our two looks
+                state, why = _state(r)
             if r["state"] == "running" and state == "stopped":
                 _settle(f, r)  # its time on the page starts now that it's known to be gone
             elif time.time() - f.stat().st_mtime > KEEP_H * 3600 and state not in ("running", "paused"):
