@@ -3,8 +3,8 @@
 // says whose task is "you", and every file change redraws it. No color: filled, half, striped and
 // dashed carry the meaning.
 
-import { Fragment, useContext, useEffect, useState, type ReactNode } from "react";
-import { ProjectCtx, useApi, usePost } from "./api";
+import { Fragment, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { get, ProjectCtx, projectBase, useApi, usePost } from "./api";
 import { lastPart } from "./names";
 import { CheckoutPicker, PageLink, Problem, usePagePath, useProject, type OpenFile } from "./pages";
 
@@ -80,6 +80,26 @@ type Board = {
   problems: string[];
 };
 
+type JobState = "running" | "paused" | "queued" | "failed" | "done" | "stopped";
+type Job = {
+  id: string;
+  name: string;
+  state: JobState;
+  paper: string | null;
+  task: string | null;
+  by: string | null;
+  agent: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  active_s: number | null;
+  position: number | null;
+  reason: string | null;
+  progress: { done: number; total: number } | null;
+  runs: ({ total: number } & Partial<Record<JobState, number>>) | null;
+};
+/** One place that says what runs: this machine today, others' later. `at`: when its job runner last answered. */
+type JobSource = { here: boolean; host: string; runner: boolean; pending: boolean; known: boolean; problem: string | null; at: string | null; others: number | null; jobs: Job[] };
+
 type Standing = {
   name: string;
   state: "current" | "ahead" | "behind" | "diverged" | "unrelated" | "no-remote" | "no-shared" | "not-fetched" | "missing";
@@ -124,6 +144,7 @@ const takenBy = (t: Task) => (t.owner ? t.history?.filter((h) => "owner" in h.wa
 
 const AUTO = ["plots", "compare", "gaps", "candidates", "recheck"];
 const RECENT = 6;
+const RUNS = 4;
 const GRABS = 4; // lines before "+N more"
 
 /** Redraws once a minute, so ages stay right on a page nobody touches. */
@@ -159,6 +180,49 @@ function CellBox({ stage, c }: { stage: string; c: Cell }) {
 
 const sameName = (a: string, b: string) => a.trim().split(/\s+/).join(" ").toLowerCase() === b.trim().split(/\s+/).join(" ").toLowerCase();
 
+const JOB_WORD: Record<JobState, string> = { running: "running", paused: "paused", queued: "queued", failed: "failed", done: "finished", stopped: "stopped" };
+const going = (j: Job) => j.state === "running" || j.state === "paused";
+const lasted = (s: number | null) => (s === null ? "" : s < 5400 ? `${Math.floor(s / 60)} min` : s < 172800 ? `${Math.floor(s / 3600)} h` : `${Math.floor(s / 86400)} d`);
+
+/** What each source last said, asked again every few seconds while the page is looked at. Null: a server
+ *  without it, or not asked yet. */
+function useJobs(co: string | null): JobSource[] | null {
+  const base = projectBase(useContext(ProjectCtx));
+  const [sources, setSources] = useState<JobSource[] | null>(null);
+  useEffect(() => {
+    if (co === null) return;
+    let live = true;
+    let timer = 0;
+    const ask = async () => {
+      let next = 5000;
+      if (!document.hidden) {
+        const v = await get<{ sources: JobSource[] }>(`${base}/api/jobs?co=${co}`).catch(() => null);
+        if (!live) return;
+        if (v) setSources(v.sources);
+        if (v?.sources.some((s) => s.pending)) next = 700;
+      }
+      timer = window.setTimeout(ask, next);
+    };
+    void ask();
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [base, co]);
+  return sources;
+}
+
+/** A task's own job: one still going before an ended one, then the newest. */
+const jobOf = (jobs: Job[], t: Task): Job | undefined =>
+  jobs
+    .filter((j) => j.task === `${t.paper}/${t.id}`)
+    .sort((x, y) => Number(!!x.ended_at) - Number(!!y.ended_at) || (y.started_at ?? "").localeCompare(x.started_at ?? ""))[0];
+
+/** What a task's job came to. A job that ended doesn't finish its task: someone has to look. */
+const jobNews = (j: Job) => (j.state === "done" ? "finished, check the results" : j.state === "stopped" ? `stopped${j.reason ? `, ${j.reason}` : ""}` : JOB_WORD[j.state]);
+
+const JobTag = ({ state }: { state: JobState }) => <span className={`pb-tag pb-is-${state}`}>{JOB_WORD[state]}</span>;
+
 const Tag = ({ t }: { t: Pick<Task, "who" | "owner"> }) => (
   <span className={`pb-tag pb-${t.who}`}>{t.who === "you" ? "you" : t.who === "open" ? "open" : t.who === "job" ? "running" : t.who === "authors" ? "authors" : t.who === "later" ? "later" : t.owner}</span>
 );
@@ -178,6 +242,8 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
     if (!jump) return;
     document.querySelector(".pb-shown")?.scrollIntoView({ block: "nearest" });
   }, [jump]);
+  const sources = useJobs(m ? co : null);
+  const jobs = useMemo(() => (sources ?? []).flatMap((s) => s.jobs), [sources]);
   const b = res.data;
   if (!b) return res.error ? <Problem error={res.error} /> : <p className="pt-muted">Reading the project…</p>;
 
@@ -187,13 +253,20 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
   };
   const rows = b.groups.flatMap((g) => [...(g.paper ? [g.paper] : []), ...g.papers]).map((id) => b.papers[id]!);
   const every = Object.values(b.papers).flatMap(open);
-  const count = (w: Who) => every.filter((t) => t.who === w).length;
+  // with a job runner set, what runs is what it says; without one, tasks someone marked as running count too
+  const runner = (sources ?? []).filter((s) => s.runner);
+  const active = jobs.filter(going);
+  const byHand = every.filter((t) => t.who === "job" && !jobOf(jobs, t));
+  const count = (w: Who) => (w === "job" ? active.length + (runner.length ? 0 : byHand.length) : every.filter((t) => t.who === w).length);
+  const unsure = runner.some((s) => !s.known && !s.pending);
+  const rowIdOf = (paper: string) => Object.values(b.papers).find((p) => p.id === paper || p.with.includes(paper))?.id;
+  const jobsOf = (id: string) => jobs.filter((j) => j.paper && rowIdOf(j.paper) === id);
   // a filter whose last task was just finished lets go by itself
   const only = filter && count(filter) ? filter : null;
 
   const row = (p: BoardPaper, section: string, pick: (t: Task) => boolean, kid?: "kid" | "last") => {
     const id = `${section}/${p.id}`;
-    return <Row key={id} b={b} p={p} pick={pick} kid={kid} shown={shown === id} toggle={() => setShown(shown === id ? null : id)} onOpen={onOpen} co={co} reload={res.reload} />;
+    return <Row key={id} b={b} jobs={jobsOf(p.id)} p={p} pick={pick} kid={kid} shown={shown === id} toggle={() => setShown(shown === id ? null : id)} onOpen={onOpen} co={co} reload={res.reload} />;
   };
   /** Opens a paper's row, wherever the page shows it now, and brings it into view. */
   const reveal = (id: string, section: string | null) => {
@@ -231,7 +304,7 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
         </Fragment>
       ));
   } else {
-    const has = (id: string) => !only || open(b.papers[id]!).some(wanted);
+    const has = (id: string) => !only || open(b.papers[id]!).some(wanted) || (only === "job" && jobsOf(id).some(going));
     body = b.groups.map((g) => {
       const kids = g.papers.filter(has);
       const head = g.paper && has(g.paper) ? b.papers[g.paper]! : null;
@@ -274,9 +347,9 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
       <Versions co={co} />
       {every.length > 0 && (
         <div className="pb-totals">
-          {TOTALS.filter(([w]) => count(w)).map(([w, label]) => (
+          {TOTALS.filter(([w]) => count(w) || (w === "job" && unsure)).map(([w, label]) => (
             <button key={w} className={only === w ? "pb-on" : ""} aria-pressed={only === w} onClick={() => setFilter(only === w ? null : w)}>
-              <b>{count(w)}</b>
+              <b data-tip={w === "job" && unsure ? "The job runner isn’t answering; see running now" : undefined}>{w === "job" && unsure ? "?" : count(w)}</b>
               <span>{w === "other" && !b.me ? "assigned" : label}</span>
             </button>
           ))}
@@ -338,6 +411,7 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
           <i className="pb-cell pb-none" /> not started
         </span>
       </div>
+      <Running sources={sources ?? []} tasks={Object.values(b.papers).flatMap((p) => p.tasks)} nameOf={(paper) => b.papers[rowIdOf(paper) ?? ""]?.name ?? paper} rowIdOf={rowIdOf} reveal={(id) => reveal(id, null)} />
       <Recent b={b} reveal={(id) => reveal(id, null)} />
     </div>
   );
@@ -398,6 +472,76 @@ function doneText(done: Done[]): string {
       return `${verb} ${these.length > 1 ? `${these.length} ${several[verb]}, last ` : ""}${d.what}${score}${d.was ? `, from ${d.was.run ? frac(d.was) : "nothing run"}` : ""}`;
     })
     .join("; ");
+}
+
+/** What runs, waits or went wrong for this project, source by source. A finished job shows only while its task
+ *  is open, and an ended one not at all once the same thing runs again. */
+function Running({ sources, tasks, nameOf, rowIdOf, reveal }: { sources: JobSource[]; tasks: Task[]; nameOf: (paper: string) => string; rowIdOf: (paper: string) => string | undefined; reveal: (paper: string) => void }) {
+  const [all, setAll] = useState(false);
+  const openTask = (j: Job) => tasks.some((t) => t.status === "open" && `${t.paper}/${t.id}` === j.task);
+  const order: JobState[] = ["running", "paused", "queued", "failed", "stopped", "done"];
+  const rows = sources
+    .flatMap((s) => s.jobs.map((j) => ({ s, j })))
+    .filter(({ j }, _i, every) => {
+      if (going(j) || j.state === "queued") return true;
+      const again = every.some(({ j: x }) => x !== j && (j.task ? x.task === j.task : x.paper === j.paper && x.name === j.name) && (x.started_at ?? x.ended_at ?? "~") > (j.started_at ?? ""));
+      return !again && (openTask(j) || (!j.task && (j.state === "failed" || (j.state === "stopped" && !!j.reason))));
+    })
+    .sort((x, y) => order.indexOf(x.j.state) - order.indexOf(y.j.state) || (x.j.position ?? 0) - (y.j.position ?? 0) || (x.j.started_at ?? "").localeCompare(y.j.started_at ?? ""));
+  const lost = sources.filter((s) => s.runner && !s.known && !s.pending);
+  if (!rows.length && !lost.length) return null;
+  const several = sources.length > 1;
+  const others = sources.filter((s) => s.others);
+  return (
+    <section>
+      <h2 className="pb-part">running now</h2>
+      {(all || rows.length <= RUNS + 1 ? rows : rows.slice(0, RUNS)).map(({ s, j }) => {
+        const row = j.paper ? rowIdOf(j.paper) : undefined;
+        const facts = [
+          j.runs && `${j.runs.total} runs${j.runs.failed ? `, ${j.runs.failed} failed` : ""}`,
+          j.progress && `${j.progress.done}/${j.progress.total}`,
+          j.state === "queued" ? j.position !== null && `#${j.position} in line` : lasted(j.active_s),
+          j.state === "done" && "check the results",
+          j.reason,
+          several && s.host,
+        ].filter(Boolean);
+        return (
+          <div key={`${s.host}/${j.id}`} className="pb-short">
+            <JobTag state={j.state} />
+            <button className="pb-open-row" disabled={!row} onClick={() => row && reveal(row)}>
+              {j.paper && <b>{nameOf(j.paper)}</b>}
+              <span>
+                {j.name}
+                {facts.length > 0 && <span className="pb-dim"> · {facts.join(" · ")}</span>}
+              </span>
+              {j.progress && (
+                <i className="pb-progress">
+                  <i style={{ width: `${Math.min(100, (100 * j.progress.done) / j.progress.total)}%` }} />
+                </i>
+              )}
+            </button>
+            <span className="pb-by">{j.agent && j.by ? `${j.agent.length > 20 ? "an agent" : j.agent} for ${j.by}` : (j.by ?? j.agent)}</span>
+          </div>
+        );
+      })}
+      {rows.length > RUNS + 1 && (
+        <button className="pb-plain pb-rest" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? "show fewer" : `+${rows.length - RUNS} more`}
+        </button>
+      )}
+      {lost.map((s) => (
+        <p key={s.host} className="pb-fold">
+          {several ? `${s.host}: ` : ""}what the job runner has going is not known: {s.problem}
+          {s.at ? ` (last answer ${ago(s.at) === "now" ? "just now" : `${ago(s.at)} ago`})` : ""}
+        </p>
+      ))}
+      {others.map((s) => (
+        <p key={s.host} className="pb-fold">
+          {s.others} other job{s.others === 1 ? "" : "s"} on {s.here ? "this machine" : s.host}
+        </p>
+      ))}
+    </section>
+  );
 }
 
 function Recent({ b, reveal }: { b: Board; reveal: (paper: string) => void }) {
@@ -526,10 +670,12 @@ function Versions({ co }: { co: string }) {
   );
 }
 
-function Row({ b, p, pick, kid, shown, toggle, ...rest }: { b: Board; p: BoardPaper; pick: (t: Task) => boolean; kid?: "kid" | "last"; shown: boolean; toggle: () => void; onOpen: OpenFile; co: string; reload: () => void }) {
+function Row({ b, jobs, p, pick, kid, shown, toggle, ...rest }: { b: Board; jobs: Job[]; p: BoardPaper; pick: (t: Task) => boolean; kid?: "kid" | "last"; shown: boolean; toggle: () => void; onOpen: OpenFile; co: string; reload: () => void }) {
   const mine = open(p).filter(pick);
   const t = mine.find((x) => x.who === "you") ?? mine[0];
   const more = mine.length - 1;
+  const job = t && jobOf(jobs, t);
+  const now = jobs.filter(going).length;
   return (
     <div className={`pb-item ${kid ? "pb-kid" : ""} ${kid === "last" ? "pb-last" : ""} ${shown ? "pb-shown" : ""}`}>
       <button className="pb-row" aria-expanded={shown} onClick={toggle}>
@@ -537,16 +683,18 @@ function Row({ b, p, pick, kid, shown, toggle, ...rest }: { b: Board; p: BoardPa
           <b>{p.name}</b>
           {p.cite || p.role || p.title ? <span className="pb-dim"> · {p.cite ?? p.role ?? p.title}</span> : null}
           {!p.confirmed && <span className="pb-unsure">{b.by ?? "grouping"} not confirmed</span>}
+          {now > 0 && <span className="pb-now">{now > 1 ? `${now} running` : "running"}</span>}
         </span>
         {b.stages.map((s) => (
           <CellBox key={s} stage={s} c={p.cells[s] ?? null} />
         ))}
         {(t || p.claims.length > 0) && (
           <span className="pb-task">
-            {t && <Tag t={t} />}
+            {t && (t.who === "job" && job ? <JobTag state={job.state} /> : <Tag t={t} />)}
             <span className="pb-text">
               {t?.text}
               {t?.detail && <span className="pb-dim"> · {t.detail}</span>}
+              {job && (t.who !== "job" || !going(job)) && <span className="pb-dim"> · {jobNews(job)}</span>}
               {p.claims.length > 0 && <span className="pb-dim">{t ? " · " : ""}{[...new Set(p.claims.map((c) => c.by))].join(", ")} working on it now</span>}
             </span>
             {t?.shared === false && <span className="pb-old" data-tip="Only in this copy: commit and push it so others see it">not shared</span>}
@@ -556,7 +704,7 @@ function Row({ b, p, pick, kid, shown, toggle, ...rest }: { b: Board; p: BoardPa
           </span>
         )}
       </button>
-      {shown && <Details b={b} p={p} {...rest} />}
+      {shown && <Details b={b} jobs={jobs} p={p} {...rest} />}
     </div>
   );
 }
@@ -593,7 +741,7 @@ function actions(t: Task): string[] {
   return finish;
 }
 
-function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen: OpenFile; co: string; reload: () => void }) {
+function Details({ b, jobs, p, onOpen, co, reload }: { b: Board; jobs: Job[]; p: BoardPaper; onOpen: OpenFile; co: string; reload: () => void }) {
   const { act, busy, error } = useTaskAction(co, reload);
   const can = b.can_write && !!b.me;
   const [card, setCard] = useState<string | null>(null); // the task whose owner's card is open
@@ -617,6 +765,7 @@ function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen
               {[
                 t.auto ? "from the paper’s records" : t.by && `${writer(t)}, ${ago(t.at)}${ago(t.at) === "now" ? "" : " ago"}`,
                 t.blocks && `blocks ${text(t.blocks)}`,
+                jobOf(jobs, t) && `its job: ${jobNews(jobOf(jobs, t)!)}`,
                 t.shared === false && "not shared yet: only in this copy",
                 takenBy(t) && `taken by ${takenBy(t)} for ${t.owner}`,
                 t.quiet && `untouched for ${ago(t.updated)}, so anyone may release it`,

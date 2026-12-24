@@ -122,9 +122,19 @@ body { --danger: var(--strong); --success: var(--strong); --warning: var(--stron
 .pb-open-row b { font-weight: 600; color: var(--strong); }
 .pb-open-row:hover { text-decoration: underline; text-underline-offset: 3px; }
 .pb button.pb-rest { margin: 5px 10px 0; color: var(--muted); font-size: 0.89em; }
+.pb-tag.pb-is-running, .pb-now { background: repeating-linear-gradient(135deg, var(--pb-fill) 0 3px, var(--pb-faint) 3px 7px); color: var(--strong); }
+.pb-tag.pb-is-paused { background: linear-gradient(to right, var(--pb-fill) 50%, transparent 50%); color: var(--strong); }
+.pb-tag.pb-is-queued { border-style: dashed; }
+.pb-tag.pb-is-failed { border: 2px solid var(--strong); line-height: 15px; color: var(--strong); font-weight: 600; }
+.pb-tag.pb-is-done { border-color: var(--strong); color: var(--strong); }
+.pb-tag.pb-is-stopped { border-style: dotted; border-color: var(--muted); }
+.pb-now { margin-left: 8px; padding: 0 6px; font-size: 0.85em; white-space: nowrap; }
+.pb-open-row:disabled { cursor: default; text-decoration: none; }
+.pb-progress { align-self: center; width: 60px; height: 5px; border: 1px solid var(--pb-line); }
+.pb-progress i { display: block; height: 100%; background: var(--strong); }
 .pb-when { flex: none; width: 46px; color: var(--muted); font-size: 0.89em; }
 .pb-by { flex: none; max-width: 40%; color: var(--muted); font-size: 0.89em; text-align: right; overflow-wrap: anywhere; }
-.pb-later { border-style: dotted; }
+.pb-tag.pb-later { border-style: dotted; }
 .pb-gap { height: 9px; }
 .pb-item { position: relative; border-bottom: 1px solid var(--pb-faint); }
 .pb-row { width: 100%; box-sizing: border-box; row-gap: 3px; padding: 7px 10px 8px; border: 0; border-radius: 0; background: none; color: var(--text); text-align: left; cursor: pointer; align-items: start; }
