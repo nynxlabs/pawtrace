@@ -89,8 +89,8 @@ def claims_dir(project: Project) -> Path:
     if git_top(project.root) is None:  # outside git, or in a repo that ignores the project
         return project.root / ".pawtrace-claims"
     try:
-        common = Path(git("rev-parse", "--git-common-dir"))
-        prefix = git("rev-parse", "--show-prefix").strip("/")
+        first, _, second = git("rev-parse", "--git-common-dir", "--show-prefix").partition("\n")
+        common, prefix = Path(first), second.strip("/")
     except (subprocess.CalledProcessError, FileNotFoundError):
         return project.root / ".pawtrace-claims"
     if not common.is_absolute():

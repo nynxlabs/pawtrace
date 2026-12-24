@@ -32,6 +32,7 @@ it and a person checked it), ``pending`` (figure values no person has checked), 
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -43,7 +44,7 @@ from typing import Any
 from . import rights as rts
 from .gates import CHECKS, OPS
 from .project import Project
-from .spec import Paper
+from .spec import load_yaml
 
 PRINTED = ("text", "table", "caption")  # numbers printed in the paper: nothing to read off a plot
 FROM = (*PRINTED, "figure")  # figure: a position on a plot's axes
@@ -318,7 +319,18 @@ def _has_image(panel: Any, label: Any) -> bool:
 
 
 def _paper_never(proj: Project, paper: str) -> bool:
-    spec = Paper(paper, proj.paper_dir(paper)).spec
+    path = proj.paper_dir(paper) / "spec.yaml"
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    return _spec_never(path, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+
+
+@functools.lru_cache(maxsize=512)
+def _spec_never(path: Path, *_state: int) -> bool:
+    """Read once per version of the file: it's asked for every panel, and a spec can be long."""
+    spec = load_yaml(path)
     return bool(spec) and rts.ai_tools(spec) == "never"
 
 

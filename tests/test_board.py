@@ -372,6 +372,89 @@ def test_a_blind_pass_sees_nothing_from_other_branches(root, capsys, monkeypatch
     assert "what the code says" not in seen and "their task" not in seen and t["id"] in seen
 
 
+def test_changing_a_task_scores_nothing(root, capsys, monkeypatch):
+    """Agents run these all the time: a write reads task files, and the records of one paper for a computed task."""
+    other = root / "papers/other"
+    other.mkdir()
+    (other / "spec.yaml").write_text("paper: {id: other, title: x}\n")
+    edit_yaml(root, SPEC, add_gap)
+    commit(root)
+
+    def no(*_a, **_k):
+        raise AssertionError("this builds the overview")
+
+    for mod, name in ((bd, "_score"), (bd, "_cells"), (bd, "_collect"), (bd, "collect"), (bd, "changes"), (bd, "judge_again"), (bd.rp, "score"), (bd.vs, "look")):
+        monkeypatch.setattr(mod, name, no)
+    seen = []
+    real = bd._facts
+    monkeypatch.setattr(bd, "_facts", lambda p, paper, kinds=(): (seen.append((paper, *kinds)), real(p, paper, kinds))[1])
+    t = add(capsys, root, "a line")
+    for action, extra in (("take", ()), ("edit", ("--detail", "more")), ("release", ()), ("done", ()), ("reopen", ())):
+        for ref in (f"demo/{t['id']}", t["id"], t["id"][:-1]):
+            assert jcall(capsys, root, "task", action, ref, *extra)[0] in ((0,) if ref.startswith("demo/") else (0, 1)), (action, ref)
+    assert seen == []
+    assert jcall(capsys, root, "task", "take", "demo/gaps")[0] == jcall(capsys, root, "task", "release", "demo/gaps")[0] == 0
+    assert set(seen) == {("demo", "gaps")}
+
+
+def test_a_list_scores_nothing_and_says_what_the_overview_says(root, capsys, monkeypatch):
+    edit_yaml(root, SPEC, add_gap)
+    add(capsys, root, "a line")
+    want = [t for p in board(root)["papers"].values() for t in p["tasks"]]
+    monkeypatch.setattr(bd, "_score", lambda *_: 1 / 0)
+    monkeypatch.setattr(bd, "_cells", lambda *_: 1 / 0)
+    assert len(want) == 2 and jcall(capsys, root, "task", "list", "--all")[1]["tasks"] == want
+    assert jcall(capsys, root, "task", "list", "--paper", "demo", "--all")[1]["tasks"] == want
+    assert jcall(capsys, root, "task", "list", "--paper", "nope")[0] == 1
+
+
+def test_more_branches_mean_no_more_git_processes(root, capsys, monkeypatch):
+    def cost(*argv):
+        for c in (bd._COMMITS, bd._BLOBS, bd._LOGS, bd._PAPERS, bd._PLACES):
+            c.data.clear()
+        n = []
+        real = subprocess.Popen.__init__
+        with monkeypatch.context() as m:
+            m.setattr(subprocess.Popen, "__init__", lambda self, args, *a, **k: (n.append(args), real(self, args, *a, **k))[1])
+            assert jcall(capsys, root, "task", *argv)[0] == 0
+        return len(n)
+
+    t = add(capsys, root, "a line")
+    commit(root)
+    branch(root, "first")
+    (root / "papers/demo/x.txt").write_text("x")
+    commit(root)
+    few = cost("take", t["id"]), cost("list")
+    for i in range(6):
+        branch(root, f"b{i}")
+        (root / f"papers/demo/x{i}.txt").write_text(str(i))
+        commit(root)
+    assert cost("take", t["id"]) <= few[0] and cost("list") <= few[1]
+
+
+def test_a_task_that_lives_on_another_branch_can_be_changed(root, capsys):
+    branch(root, "side")
+    t = add(capsys, root, "their line")
+    commit(root)
+    _git(root, "switch", "-q", "-")
+    assert not (root / "papers/demo/tasks").exists()
+    assert jcall(capsys, root, "task", "take", t["id"][:-2])[1]["task"]["rev"] == 2
+    assert tasks(root, id=t["id"])[0]["owner"] == "Ada Example"
+
+
+def test_a_name_from_a_request_never_leaves_the_papers_folder(root, tmp_path):
+    out = root / "elsewhere/tasks"
+    out.mkdir(parents=True)
+    (out / "x-1.yaml").write_text("text: not a task of a paper\n")
+    proj = Project.load(root / "pawtrace.yaml")
+    for name in ("../elsewhere", "demo/../../elsewhere", "", ".", "..", "demo\nHEAD:papers", str(root / "elsewhere")):
+        with pytest.raises(tk.TaskError):
+            bd.edit(proj, name, "x-1", "take", by="Bo")
+        with pytest.raises(tk.TaskError):
+            tk.add(proj, name, "x", by="Bo", known=lambda: bd.known_papers(proj))
+    assert "owner" not in (out / "x-1.yaml").read_text()
+
+
 # -- contact cards ---------------------------------------------------------------------------------------
 
 

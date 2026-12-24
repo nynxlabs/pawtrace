@@ -58,7 +58,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import yaml
 
@@ -100,7 +100,7 @@ class _Cache:
         return value
 
 
-_COMMITS = _Cache(2048)   # (repo, folders, commit) -> what papers it holds
+_COMMITS = _Cache(2048)   # (repo, folders, commit, paper or None) -> what papers it holds
 _BLOBS = _Cache(8192)     # (repo, blob) -> its parsed text, or a task
 _LOGS = _Cache(64)        # (repo, folders, refs) -> when each paper last changed
 _PAPERS = _Cache(1024)    # one paper's worked-out facts, by the state of its files
@@ -108,6 +108,17 @@ _BOARDS = _Cache(16)      # a whole overview, by stamp()
 
 
 # -- the repo: every branch and tag, read without checking anything out --------------------
+
+
+def _entries(raw: bytes, width: int) -> dict[str, tuple[bool, str]]:
+    """A git tree object: ``{name: (it's a folder, id)}``."""
+    out, i = {}, 0
+    while i < len(raw):
+        end = raw.index(b"\0", i)
+        mode, _, name = raw[i:end].partition(b" ")
+        i = end + 1 + width
+        out[name.decode(errors="replace")] = (mode == b"40000", raw[end + 1:i].hex())
+    return out
 
 
 @dataclass(frozen=True)
@@ -125,6 +136,7 @@ class Repo:
     prefix: str           # the project folder, "" when it's the top
     refs: list[Ref] = field(default_factory=list)
     tags: list[tuple[str, str]] = field(default_factory=list)  # (name, commit)
+    remote: list[tuple[str, str]] = field(default_factory=list)  # every remote branch (remote/branch, commit), also those a local one stands for
     state: str = ""       # every ref and what it points at
 
     def paths(self, paper: str = "") -> list[str]:
@@ -135,45 +147,79 @@ class Repo:
         r = subprocess.run(["git", "-C", str(self.top), *args], input=data, capture_output=True, timeout=120)
         return r.stdout if r.returncode == 0 else b""
 
-    def tree(self, commit: str) -> dict[str, dict[str, Any]]:
-        """``{paper: {"key": what its files are, "files": {path in the paper's folder: blob}}}`` at a commit."""
-        return _COMMITS.get((self.top, self.papers, self.runs, commit), lambda: self._tree(commit))
-
-    def _tree(self, commit: str) -> dict[str, dict[str, Any]]:
-        out: dict[str, dict[str, Any]] = {}
-        for row in self.git("ls-tree", "-r", "-z", commit, "--", f"{self.papers}/").decode(errors="replace").split("\0"):
-            meta, _, path = row.partition("\t")
-            paper, _, rel = path[len(self.papers) + 1:].partition("/")
-            if not rel:
-                continue
-            p = out.setdefault(paper, {"files": {}, "sum": []})
-            blob = meta.split()[2]
-            if not rel.startswith(f"{tk.TASKS_DIR}/"):
-                p["sum"].append(f"{rel}:{blob}")
-            if rel in ("spec.yaml", "ledger.yaml") or re.match(rf"^({rp.STAGES_DIR}|{tk.TASKS_DIR})/[^/]+\.yaml$", rel):
-                p["files"][rel] = blob
-        for row in self.git("ls-tree", "-z", commit, "--", f"{self.runs}/").decode(errors="replace").split("\0") if self.runs else ():
-            meta, _, path = row.partition("\t")
-            if path and path.rsplit("/", 1)[-1] in out:
-                out[path.rsplit("/", 1)[-1]]["sum"].append(f"runs:{meta.split()[2]}")
-        return {k: {"files": v["files"], "key": rp._hash(v["sum"])} for k, v in out.items()}
-
-    def load(self, blobs: set[str]) -> None:
-        """Read these blobs in one git call, so :meth:`blob` finds them."""
-        want = [b for b in blobs if (self.top, b) not in _BLOBS.data]
-        if not want:
-            return
-        buf = io.BytesIO(self.git("cat-file", "--batch", data=("\n".join(want) + "\n").encode()))
-        for sha in want:
+    def objects(self, names: list[str]) -> dict[str, tuple[str, str, bytes]]:
+        """``{name: (id, type, content)}`` for the objects that exist, all in one git process."""
+        out: dict[str, tuple[str, str, bytes]] = {}
+        names = [n for n in names if "\n" not in n]  # one name a line
+        if not names:
+            return out
+        buf = io.BytesIO(self.git("cat-file", "--batch", data=("\n".join(names) + "\n").encode()))
+        for name in names:
             head = buf.readline().split()
-            if len(head) != 3:
-                continue
-            text = buf.read(int(head[2])).decode(errors="replace")
-            buf.read(1)
-            _BLOBS.get((self.top, sha), lambda text=text: text)
+            if len(head) == 3 and head[2].isdigit():  # else: missing
+                out[name] = (head[0].decode(), head[1].decode(), buf.read(int(head[2])))
+                buf.read(1)
+        return out
+
+    def tree(self, commit: str, paper: str | None = None) -> dict[str, dict[str, Any]]:
+        """``{paper: {"key": what its files are, "files": {path in the paper's folder: blob}, "ran": how many of
+        its panels have run records}}`` at a commit; ``paper``: only that one."""
+        return self.trees([commit], paper)[commit]
+
+    def trees(self, commits: Iterable[str], paper: str | None = None) -> dict[str, dict[str, dict[str, Any]]]:
+        """:meth:`tree` for many commits, in three git processes however many there are."""
+        def key(c: str) -> tuple[Any, ...]:
+            return (self.top, self.papers, self.runs, c, paper)
+
+        commits = list(dict.fromkeys(commits))
+        new = [c for c in commits if key(c) not in _COMMITS.data]
+        at = f"/{paper}" if paper else ""
+        first = self.objects([f"{c}:{d}{at}" for c in new for d in (self.papers, self.runs) if d])
+
+        def listing(obj: tuple[str, str, bytes] | None) -> dict[str, tuple[bool, str]]:
+            return _entries(obj[2], len(obj[0]) // 2) if obj and obj[1] == "tree" else {}
+
+        def per_paper(c: str, folder: str) -> dict[str, str]:  # {paper: its folder's tree}
+            obj = first.get(f"{c}:{folder}{at}") if folder else None
+            if paper:
+                return {paper: obj[0]} if obj and obj[1] == "tree" else {}
+            return {name: sha for name, (is_dir, sha) in listing(obj).items() if is_dir}
+
+        papers = {c: per_paper(c, self.papers) for c in new}
+        runs = {c: per_paper(c, self.runs) for c in new}
+        ids = {t for d in (*papers.values(), *runs.values()) for t in d.values()}
+        have = {v[0]: v for v in first.values()}
+        have |= self.objects(sorted(ids - have.keys()))
+        folders = {t: listing(have.get(t)) for t in ids}
+        inner = (rp.STAGES_DIR, tk.TASKS_DIR, "panels")
+        deep = self.objects(sorted({folders[t][n][1] for d in papers.values() for t in d.values() for n in inner if n in folders[t] and folders[t][n][0]}))
+
+        def one(paper_tree: str, runs_tree: str | None) -> dict[str, Any]:
+            top = folders[paper_tree]
+            files = {n: top[n][1] for n in ("spec.yaml", "ledger.yaml") if n in top and not top[n][0]}
+            inside = {n: listing(deep.get(top[n][1])) for n in inner if n in top}
+            for n in (rp.STAGES_DIR, tk.TASKS_DIR):
+                files |= {f"{n}/{f}": sha for f, (is_dir, sha) in inside.get(n, {}).items() if f.endswith(".yaml") and not is_dir}
+            panels = {f.removesuffix(".yaml") for f in inside.get("panels", {})}
+            return {"files": files, "key": rp._hash([sorted((n, x[1]) for n, x in top.items() if n != tk.TASKS_DIR), runs_tree]),
+                    "ran": len(panels & folders.get(runs_tree or "", {}).keys())}
+
+        made = {c: {name: one(t, runs[c].get(name)) for name, t in papers[c].items()} for c in new}
+        return {c: _COMMITS.get(key(c), lambda c=c: made[c]) for c in commits}
+
+    def load(self, blobs: Iterable[str]) -> None:
+        """Read these blobs in one git call, so :meth:`text` finds them."""
+        got = self.objects([b for b in dict.fromkeys(blobs) if (self.top, b) not in _BLOBS.data])
+        for sha, (_, _, body) in got.items():
+            _BLOBS.get((self.top, sha), lambda body=body: body.decode(errors="replace"))
 
     def text(self, blob: str) -> str:
         return _BLOBS.get((self.top, blob), lambda: self.git("cat-file", "blob", blob).decode(errors="replace"))
+
+    def tasks(self, paper: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        """The tasks in one paper's entry of :meth:`tree`."""
+        return {stem: _BLOBS.get((self.top, blob, "task", stem), lambda blob=blob, stem=stem: tk.parse(self.text(blob), stem))
+                for stem, blob in ((Path(f).stem, b) for f, b in paper["files"].items() if f.startswith(f"{tk.TASKS_DIR}/"))}
 
     def yaml(self, blob: str) -> dict[str, Any]:
         def parse() -> dict[str, Any]:
@@ -205,7 +251,7 @@ def open_repo(project: Project) -> Repo | None:
     top = git_top(project.root)
     if top is None:
         return None
-    papers, runs = rp._rel(project, project.papers_dir), rp._rel(project, project.runs_dir)
+    papers, runs = (d.resolve().relative_to(top).as_posix() if d.resolve().is_relative_to(top) else None for d in (project.papers_dir, project.runs_dir))
     if papers is None:
         return None
     prefix = project.root.relative_to(top).as_posix()
@@ -219,6 +265,8 @@ def open_repo(project: Project) -> Repo | None:
         name, commit, peeled, sym = (line.split(" ") + ["", ""])[:4]
         if sym:
             continue
+        if name.startswith("refs/remotes/"):
+            repo.remote.append((name[len("refs/remotes/"):], commit))
         if name.startswith("refs/tags/"):
             repo.tags.append((name[len("refs/tags/"):], peeled or commit))
         elif name.startswith("refs/heads/") or commit not in seen:  # a pushed branch is there once
@@ -231,19 +279,16 @@ def open_repo(project: Project) -> Repo | None:
 class Shared:
     """What the shared repo's branches held when last fetched, to tell what exists only in this copy."""
 
-    def __init__(self, repo: Repo, remote: str) -> None:
+    def __init__(self, repo: Repo, remote: str, paper: str | None = None) -> None:
         self.repo = repo
         self.where = f"refs/remotes/{remote}/"
-        self.commits = [c for c in repo.git("for-each-ref", "--format=%(objectname)", self.where).decode().split()]
         self.tasks: set[tuple[str, str, int, str]] = set()
         self.records: set[tuple[str, str]] = set()
-        for c in dict.fromkeys(self.commits):
-            for paper, t in repo.tree(c).items():
-                self.records.add((paper, t["key"]))
-                for f, blob in t["files"].items():
-                    if f.startswith(f"{tk.TASKS_DIR}/"):
-                        task = tk.parse(repo.text(blob), Path(f).stem)
-                        self.tasks.add(self._task(paper, task))
+        for t in repo.trees([c for name, c in repo.remote if name.startswith(f"{remote}/")], paper).values():
+            for pid, p in t.items():
+                self.records.add((pid, p["key"]))
+                for tid, task in repo.tasks(p).items():
+                    self.tasks.add(self._task(pid, task))
 
     @staticmethod
     def _task(paper: str, t: dict[str, Any]) -> tuple[str, str, int, str]:
@@ -288,27 +333,23 @@ def _last_touched(repo: Repo, ref: Ref, paper: str) -> int:
     return int(out) if out.strip() else 0
 
 
-def _panels_run(repo: Repo, ref: Ref, paper: str) -> int:
-    """How many of the paper's panels have run records on this branch."""
-    def names(folder: str) -> set[str]:
-        return {row.rsplit("/", 1)[-1].removesuffix(".yaml") for row in repo.git("ls-tree", "--name-only", "-z", ref.commit, "--", f"{folder}/").decode().split("\0") if row}
-
-    return len(names(f"{repo.papers}/{paper}/panels") & names(f"{repo.runs}/{paper}")) if repo.runs else 0
-
-
-def newest_ref(repo: Repo, paper: str, refs: list[Ref]) -> Ref | None:
-    """The branch that speaks for the paper: most panels run, then changed last, then a checked-out one."""
-    if len(refs) < 2:
-        return refs[0] if refs else None
-    return _LOGS.get((repo.top, repo.papers, repo.runs, paper, tuple((r.label, r.commit) for r in refs)),
-                     lambda: max(refs, key=lambda r: (_panels_run(repo, r, paper), _last_touched(repo, r, paper), r.path is not None, "/" not in r.label)))
+def newest_ref(repo: Repo, paper: str, refs: list[Ref], only: str | None = None) -> Ref | None:
+    """The branch that speaks for the paper: most panels run, then changed last, then a checked-out one.
+    ``only``: the paper the trees were read for, when that was one."""
+    ran = {r: t[r.commit].get(paper, {}).get("ran", 0) for t in [repo.trees([r.commit for r in refs], only)] for r in refs}
+    best = [r for r in refs if ran[r] == max(ran.values())]
+    if len(best) < 2:
+        return best[0] if best else None
+    return _LOGS.get((repo.top, repo.papers, repo.runs, paper, tuple((r.label, r.commit) for r in best)),
+                     lambda: max(best, key=lambda r: (_last_touched(repo, r, paper), r.path is not None, "/" not in r.label)))
 
 
 def _at_commit(repo: Repo, project: Project, commit: str, paper: str, use: Callable[[Project], Any]) -> Any:
     """``use(project)`` on a throwaway copy of one paper's files as they are at ``commit``."""
     pre = f"{repo.prefix}/" if repo.prefix else ""
     want = [f"{pre}{CONFIG_NAME}", *repo.paths(paper)]
-    have = [w for w in want if repo.git("ls-tree", commit, "--", w).strip()]
+    found = repo.git("cat-file", "--batch-check", data="".join(f"{commit}:{w}\n" for w in want).encode()).decode().splitlines()
+    have = [w for w, row in zip(want, found) if not row.endswith(" missing")]
     data = repo.git("archive", "--format=tar", commit, "--", *have)
     with tempfile.TemporaryDirectory(prefix="pawtrace-board-") as tmp:
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
@@ -376,16 +417,19 @@ def out_of_date(project: Project, paper: str) -> dict[str, dict[str, Any]]:
     return {r["panel"]: r for r in rows}
 
 
-def _facts(project: Project, paper: str) -> dict[str, Any]:
-    """What the paper's files in one place say is still open."""
+def _facts(project: Project, paper: str, kinds: Iterable[str] = tk.AUTO_KINDS) -> dict[str, Any]:
+    """What the paper's files in one place say is still open; ``kinds``: only what those computed tasks need."""
     from .digitize.guide import waiting_compare
 
     s = Paper(paper, project.paper_dir(paper)).summary()
-    items, _ = pv.collect(project, [paper])
+    items = pv.collect(project, [paper])[0] if "plots" in kinds else []
     plots = [{"panel": it.panel, "name": it.name, "path": it.path} for it in pv.group_gates(items) if it.state == "pending"]
     return {"items": s["items"], "candidates": s["candidates"], "open_items": s["open_items"], "plots": plots,
-            "compare": [{"panel": c["panel"], "name": c["figure"]} for c in waiting_compare(project, [paper])],
-            "verdicts": judge_again(project, paper)}
+            "compare": [{"panel": c["panel"], "name": c["figure"]} for c in waiting_compare(project, [paper])] if "compare" in kinds else [],
+            "verdicts": judge_again(project, paper) if "recheck" in kinds else []}
+
+
+NO_FACTS = {"items": 0, "candidates": 0, "open_items": [], "plots": [], "compare": [], "verdicts": []}
 
 
 def _score(project: Project, paper: str, stage: str) -> dict[str, Any] | None:
@@ -410,6 +454,7 @@ class _View:
     refs: list[Ref]                 # the branches that hold the paper, this checkout's own left out
     blind: bool = False
     shared: Shared | None = None    # None: no shared repo to compare with, so nothing is marked
+    only: bool = False              # the branches were read for this paper alone
     dirty: bool = False             # this checkout has changes to the paper's records that aren't committed
 
     def is_shared(self, ref: Ref | None) -> bool | None:
@@ -421,7 +466,7 @@ class _View:
         return not (ref is None and self.dirty) and (self.paper, key) in self.shared.records
 
     def files(self, ref: Ref) -> dict[str, str]:
-        return self.repo.tree(ref.commit).get(self.paper, {}).get("files", {}) if self.repo else {}
+        return self.repo.tree(ref.commit, self.paper if self.only else None).get(self.paper, {}).get("files", {}) if self.repo else {}
 
     def on(self, ref: Ref | None, what: str, use: Callable[[Project], Any]) -> Any:
         """``use(project)`` for this checkout (None), another worktree, or a branch's last commit."""
@@ -433,7 +478,7 @@ class _View:
 
     def at(self, commit: str, what: str, use: Callable[[Project], Any]) -> Any:
         repo = self.repo
-        key = repo.tree(commit).get(self.paper, {}).get("key")
+        key = repo.tree(commit, self.paper if self.only else None).get(self.paper, {}).get("key")
         return _PAPERS.get((what, self.paper, repo.top, key), lambda: _at_commit(repo, self.project, commit, self.paper, use))
 
 
@@ -557,8 +602,11 @@ def _cells(v: _View, home: Ref | None, facts: dict[str, Any], marks: dict[str, s
 def _filled_elsewhere(v: _View) -> set[str]:
     """Items some branch's ledger fills: a gap closed on a branch isn't still to do."""
     out: set[str] = set()
-    for r in v.refs:
-        if blob := v.files(r).get("ledger.yaml"):
+    blobs = [b for r in v.refs if (b := v.files(r).get("ledger.yaml"))]
+    if v.repo:
+        v.repo.load(blobs)
+    for blob in dict.fromkeys(blobs):
+        if blob:
             out |= {str(e.get("item")) for e in v.repo.yaml(blob).get("entries") or [] if isinstance(e, dict) and e.get("status") in LIVE_ENTRY}
     return out
 
@@ -643,25 +691,23 @@ def _groups(cfg: dict[str, Any], papers: dict[str, dict[str, Any]]) -> tuple[lis
 # -- the whole overview ---------------------------------------------------------------------------
 
 
-def _task_copies(project: Project, repo: Repo | None, here: str) -> list[tuple[str, dict[str, dict[str, dict[str, Any]]]]]:
-    """Every checkout's and branch's task files: ``[(label, {paper: {id: task}})]``, this checkout first."""
+def _task_copies(project: Project, repo: Repo | None, here: str, paper: str | None = None) -> list[tuple[str, dict[str, dict[str, dict[str, Any]]]]]:
+    """Every checkout's and branch's task files: ``[(label, {paper: {id: task}})]``, this checkout first.
+    ``paper``: only that one's."""
     def disk(papers_dir: Path) -> dict[str, dict[str, dict[str, Any]]]:
-        return {d.parent.name: tk.read_dir(d) for d in sorted(papers_dir.glob(f"*/{tk.TASKS_DIR}"))}
+        folders = [papers_dir / paper / tk.TASKS_DIR] if paper else sorted(papers_dir.glob(f"*/{tk.TASKS_DIR}"))
+        return {d.parent.name: tk.read_dir(d) for d in folders if d.is_dir()}
 
     out = [(here, disk(project.papers_dir))]
     if repo is None:
         return out
+    trees = repo.trees([r.commit for r in repo.refs], paper)
+    repo.load(b for t in trees.values() for p in t.values() for f, b in p["files"].items() if f.startswith(f"{tk.TASKS_DIR}/"))
     rel = project.papers_dir.relative_to(project.root) if project.papers_dir.is_relative_to(project.root) else None
     for ref in repo.refs:
         if ref.path is not None and rel is not None and ref.path.resolve() != project.root:
             out.append((ref.label, disk(ref.path / rel)))
-        found: dict[str, dict[str, dict[str, Any]]] = {}
-        for paper, t in repo.tree(ref.commit).items():
-            for f, blob in t["files"].items():
-                if f.startswith(f"{tk.TASKS_DIR}/"):
-                    stem = Path(f).stem
-                    found.setdefault(paper, {})[stem] = _BLOBS.get((repo.top, blob, "task", stem), lambda b=blob, s=stem: tk.parse(repo.text(b), s))
-        out.append((ref.label, found))
+        out.append((ref.label, {pid: found for pid, p in trees[ref.commit].items() if (found := repo.tasks(p))}))
     return out
 
 
@@ -690,12 +736,16 @@ def _merged(copies: list[tuple[str, dict[str, Any]]], paper: str) -> dict[str, d
     return tk.newest((label, t[paper]) for label, t in copies if paper in t)
 
 
+# What a computed task's file says about it: who has it, and what they added.
+_KEPT = ("owner", "detail", "blocks", "waits_on", "link", "agent", "rev", "at", "updated", "by", "history", "branch")
+
+
 def _paper_tasks(v: _View, copies: list[tuple[str, dict[str, Any]]], facts: dict[str, Any], log: dict[str, Any]) -> list[dict[str, Any]]:
     kept = _merged(copies[:1] if v.blind else copies, v.paper)
-    auto = _computed(facts, set() if v.blind else _filled_elsewhere(v))
+    auto = _computed(facts, _filled_elsewhere(v) if facts["open_items"] and not v.blind else set())
     for tid, t in kept.items():
         if tid in auto and not t.get("broken"):
-            auto[tid] = {**auto[tid], **{k: t.get(k) for k in ("owner", "detail", "blocks", "waits_on", "link", "agent", "rev", "at", "updated", "by", "history", "branch")}}
+            auto[tid] = {**auto[tid], **{k: t.get(k) for k in _KEPT}}
     hand = [t for t in kept.values() if t.get("broken") or not t.get("auto")]
     for t in hand:
         # written (or last changed) before the records moved; a commit of the task itself counts as a look at it
@@ -824,95 +874,170 @@ def collect(project: Project, me: str | None = None) -> dict[str, Any]:
     return {**out, "me": me, "papers": papers}
 
 
-def _collect(project: Project) -> dict[str, Any]:
-    repo = open_repo(project)
-    here = _here(project, repo)
-    mine = project.papers()
-    held: dict[str, list[Ref]] = {}
-    log: dict[str, Any] = {}
-    shared: Shared | None = None
-    dirty: dict[str, float] = {}
-    if repo is not None:
-        commits = {r.commit for r in repo.refs} | {c for _, c in repo.tags}
-        with ThreadPoolExecutor(8) as pool:
-            log_job = pool.submit(changes, repo)
-            trees = dict(zip(commits, pool.map(repo.tree, commits)))
-            log = log_job.result()
-        repo.load({b for t in trees.values() for p in t.values() for b in p["files"].values()})
-        for r in repo.refs:
-            if r.path is not None and r.path.resolve() == project.root:
-                continue  # its files on disk speak for it
-            for paper, t in trees[r.commit].items():
-                if "spec.yaml" in t["files"]:
-                    held.setdefault(paper, []).append(r)
-        dirty = _dirty(repo, project)
-        for paper, at in dirty.items():
-            row = log.get(paper) or {"at": 0, "tasks": {}}
-            if at > row["at"]:
-                log = {**log, paper: {**row, "at": at, "commit": None, "subject": f"not committed yet, in {here}"}}
-        mine_of = next((r["shared"] for r in vs.repos(project) if r["top"] == repo.top), None)
-        if remote := vs.shared_remote(repo.top, mine_of):
-            shared = Shared(repo, remote)
-    copies = _task_copies(project, repo, here)
+@dataclass
+class _Read:
+    """What an overview or a task list starts from: the branches, the papers in order, the task files."""
+
+    project: Project
+    repo: Repo | None
+    here: str
+    mine: list[str]                 # the papers in this checkout
+    held: dict[str, list[Ref]]      # the other branches that hold each paper
+    order: list[tuple[str, dict[str, Any]]]  # (paper, its grouping), one per row
+    everything: list[str]
+    copies: list[tuple[str, dict[str, Any]]]
+    log: dict[str, Any]
+    shared: Shared | None
+    dirty: dict[str, float]
+    cfg: dict[str, Any]
+    only: bool
+
+    def views(self, pid: str, conf: dict[str, Any]) -> Iterable[tuple[_View, Ref | None]]:
+        """Each paper of a row, and the branch that speaks for it (None: this checkout)."""
+        for one in (pid, *(x for x in conf["with"] if x in self.everything)):
+            blind = one in self.mine and _blind(self.project, one)
+            refs = [] if blind else self.held.get(one, [])
+            v = _View(self.project, self.repo, one, self.here, refs, blind, self.shared, self.only, one in self.dirty)
+            yield v, None if one in self.mine else newest_ref(self.repo, one, refs, one if self.only else None)
+
+    def tasks(self, v: _View, facts: dict[str, Any]) -> list[dict[str, Any]]:
+        return [{**t, "paper": v.paper} for t in _paper_tasks(v, self.copies, facts, {} if v.blind else self.log.get(v.paper, {}))]
+
+
+PLAIN = {"cite": None, "role": None, "runs_on": [], "confirmed": True, "with": [], "marks": {}}
+
+
+def _held(project: Project, repo: Repo, paper: str | None = None) -> dict[str, list[Ref]]:
+    """The branches that hold each paper, this checkout's own aside: its files on disk speak for it."""
+    out: dict[str, list[Ref]] = {}
+    refs = [r for r in repo.refs if r.path is None or r.path.resolve() != project.root]
+    trees = repo.trees([r.commit for r in refs], paper)
+    for r in refs:
+        for pid, t in trees[r.commit].items():
+            if "spec.yaml" in t["files"]:
+                out.setdefault(pid, []).append(r)
+    return out
+
+
+def _read(project: Project, paper: str | None = None) -> _Read:
+    """``paper``: read the branches for that one alone."""
+    with ThreadPoolExecutor(4) as pool:  # three git questions that don't wait for each other
+        repo = open_repo(project)
+        jobs = (pool.submit(changes, repo), pool.submit(_dirty, repo, project), pool.submit(vs.shared_here, project, repo.top)) if repo else None
+        here = _here(project, repo)
+        copies = _task_copies(project, repo, here, paper)
+        held = _held(project, repo, paper) if repo else {}
+        log, dirty, remote = (j.result() for j in jobs) if jobs else ({}, {}, None)
+    mine = [p for p in project.papers() if paper in (None, p)]
+    for pid, at in dirty.items():
+        row = log.get(pid) or {"at": 0, "tasks": {}}
+        if at > row["at"]:
+            log = {**log, pid: {**row, "at": at, "commit": None, "subject": f"not committed yet, in {here}"}}
     cfg = grouping(project)
     everything = [*mine, *sorted(set(held) - set(mine))]
-    joined = {x: pid for pid, p in cfg["papers"].items() for x in p["with"]}
-    order = [p for p in cfg["papers"] if p in everything] + [p for p in everything if p not in cfg["papers"] and p not in joined]
-    problems = [*cfg["problems"], *(f"overview.papers.{p}: no such paper on any branch" for p in cfg["papers"] if p not in everything)]
+    if paper is None:
+        joined = {x for p in cfg["papers"].values() for x in p["with"]}
+        rows = [p for p in cfg["papers"] if p in everything] + [p for p in everything if p not in cfg["papers"] and p not in joined]
+        order = [(p, cfg["papers"].get(p) or {"name": p, **PLAIN}) for p in rows]
+    else:
+        order = [(p, {"name": p, **PLAIN}) for p in everything]
+    return _Read(project, repo, here, mine, held, order, everything, copies, log,
+                 Shared(repo, remote, paper) if repo and remote else None, dirty, cfg, paper is not None)
+
+
+def _collect(project: Project) -> dict[str, Any]:
+    rd = _read(project)
+    if rd.repo is not None:  # the scores read every tag's snapshots and every branch's stages too
+        trees = rd.repo.trees({r.commit for r in rd.repo.refs} | {c for _, c in rd.repo.tags})
+        rd.repo.load(b for t in trees.values() for p in t.values() for b in p["files"].values())
+    problems = [*rd.cfg["problems"], *(f"overview.papers.{p}: no such paper on any branch" for p in rd.cfg["papers"] if p not in rd.everything)]
     people = pp.cards(project)
     problems += [x for c in people for x in c["problems"]]
     papers: dict[str, dict[str, Any]] = {}
-    for pid in order:
-        conf = cfg["papers"].get(pid) or {"name": pid, "cite": None, "role": None, "runs_on": [], "confirmed": True, "with": [], "marks": {}}
+    for pid, conf in rd.order:
         row: dict[str, Any] | None = None
-        for one in (pid, *(x for x in conf["with"] if x in everything)):
-            blind = one in mine and _blind(project, one)
-            refs = [] if blind else held.get(one, [])
-            v = _View(project, repo, one, here, refs, blind, shared, one in dirty)
-            home = None if one in mine else newest_ref(repo, one, refs)
+        for v, home in rd.views(pid, conf):
+            one = v.paper
             try:
                 facts = v.on(home, "facts", lambda p, one=one: _facts(p, one))
                 cells, wrong = _cells(v, home, facts, conf["marks"])
                 broken = None
             except Exception as exc:  # noqa: BLE001 - one broken paper mustn't take the page down
-                facts = {"items": 0, "candidates": 0, "open_items": [], "plots": [], "compare": [], "verdicts": []}
-                cells, wrong, broken = {s: None for s in rp.STAGE_ORDER}, [], f"{type(exc).__name__}: {exc}"
-            part = {"cells": cells, "tasks": [{**t, "paper": one} for t in _paper_tasks(v, copies, facts, {} if blind else log.get(one, {}))],
-                    "verdicts": facts["verdicts"], "problems": [*wrong, *([broken] if broken else [])], "branch": home.label if home else None}
+                facts, cells, wrong, broken = NO_FACTS, {s: None for s in rp.STAGE_ORDER}, [], f"{type(exc).__name__}: {exc}"
+            part = {"cells": cells, "tasks": rd.tasks(v, facts), "verdicts": facts["verdicts"],
+                    "problems": [*wrong, *([broken] if broken else [])], "branch": home.label if home else None}
             if row is None:
-                title = "" if one not in mine else str((Paper(one, project.paper_dir(one)).spec.get("paper") or {}).get("title") or "") if not broken else ""
-                row = {"id": pid, "title": title, **conf, **part, "blind": blind}
+                title = str((Paper(one, project.paper_dir(one)).spec.get("paper") or {}).get("title") or "") if one in rd.mine and not broken else ""
+                row = {"id": pid, "title": title, **conf, **part, "blind": v.blind}
             else:
                 row["cells"] = {s: row["cells"][s] or c for s, c in cells.items()}
                 row.update({k: [*row[k], *part[k]] for k in ("verdicts", "problems")})
                 row["tasks"] = tk.rank([*row["tasks"], *part["tasks"]])
         papers[pid] = row
-    groups, folded = _groups(cfg, papers)
-    return {"project": project.name, "title": project.title, "by": cfg["by"], "stages": list(rp.STAGE_ORDER), "here": here,
+    groups, folded = _groups(rd.cfg, papers)
+    return {"project": project.name, "title": project.title, "by": rd.cfg["by"], "stages": list(rp.STAGE_ORDER), "here": rd.here,
             "papers": papers, "groups": groups, "folded": folded, "problems": problems,
             "people": [{k: v for k, v in c.items() if k != "problems"} for c in people if c["name"]]}
 
 
-def paper_tasks(project: Project, paper: str) -> Callable[[], dict[str, dict[str, Any]]]:
-    """``read`` for :func:`pawtrace.tasks.change`: the paper's tasks now, every branch's, computed ones too."""
+# -- tasks alone: no scores, and one paper's files when one paper is asked about ----------------------
+
+
+def all_tasks(project: Project, me: str | None = None, paper: str | None = None) -> list[dict[str, Any]]:
+    """Every paper's tasks (or one's), in the overview's order. Nothing is scored for it."""
+    rd = _read(project, paper)
+    if paper is not None and not rd.everything:
+        raise tk.TaskError(f"no paper {paper!r}")
+    out = []
+    for pid, conf in rd.order:
+        rows = []
+        for v, home in rd.views(pid, conf):
+            try:
+                facts = v.on(home, "facts", lambda p, one=v.paper: _facts(p, one))
+            except Exception:  # noqa: BLE001 - a broken paper shows on the overview; its written tasks still list
+                facts = NO_FACTS
+            rows += rd.tasks(v, facts)
+        out += tk.rank(rows)
+    return [{**t, "who": tk.party(t, me), "quiet": tk.quiet(t)} for t in out]
+
+
+def _computed_task(project: Project, repo: Repo | None, here: str, paper: str, kind: str) -> dict[str, dict[str, Any]]:
+    """One paper's computed task of one kind, if its records say there's anything to do."""
+    blind = paper in project.papers() and _blind(project, paper)
+    refs = _held(project, repo, paper).get(paper, []) if repo and not blind else []
+    home = None if paper in project.papers() else newest_ref(repo, paper, refs, paper) if repo else None
+    if home is None and paper not in project.papers():
+        return {}
+    v = _View(project, repo, paper, here, refs, blind, only=True)
+    facts = v.on(home, f"facts:{kind}", lambda p: _facts(p, paper, (kind,)))
+    found = _computed(facts, _filled_elsewhere(v) if kind == "gaps" and facts["open_items"] and not blind else set())
+    return {tid: t for tid, t in found.items() if t["auto"] == kind}
+
+
+def paper_tasks(project: Project, paper: str, kind: str | None = None) -> Callable[[], dict[str, dict[str, Any]]]:
+    """``read`` for :func:`pawtrace.tasks.change`: the paper's task files as they are now on every branch, and
+    with ``kind`` that computed task."""
     def read() -> dict[str, dict[str, Any]]:
-        # the files are read again here, whatever the overview last saw
         repo = open_repo(project)
+        if paper not in project.papers() and (Path(paper).name != paper or not (repo and _held(project, repo, paper))):
+            return {}  # the name may come from a request: only a paper's own folder is read or written
+        here = _here(project, repo)
         blind = paper in project.papers() and _blind(project, paper)
-        copies = _task_copies(project, repo, _here(project, repo))
+        copies = _task_copies(project, repo, here, paper)
         tasks = _merged(copies[:1] if blind else copies, paper)
-        for p in collect(project)["papers"].values():
-            for t in p["tasks"]:
-                if t.get("auto") and t["paper"] == paper and not tasks.get(t["id"], {}).get("broken"):
-                    tasks[t["id"]] = {**t, **{k: x for k, x in tasks.get(t["id"], {}).items() if k in ("owner", "detail", "blocks", "waits_on", "link", "agent", "rev", "history")}}
+        if kind and not tasks.get(f"{tk.AUTO}{kind}", {}).get("broken"):
+            kept = tasks.pop(f"{tk.AUTO}{kind}", {})  # who has it; whether there's anything to do is up to the records
+            for tid, t in _computed_task(project, repo, here, paper, kind).items():
+                tasks[tid] = {**t, **{k: x for k, x in kept.items() if k in _KEPT}}
         return tasks
 
     return read
 
 
-def all_tasks(project: Project, me: str | None = None) -> list[dict[str, Any]]:
-    """Every paper's tasks, in the overview's order."""
-    return [t for p in collect(project, me)["papers"].values() for t in p["tasks"]]
+def known_papers(project: Project) -> set[str]:
+    """Every paper with a spec, on any branch."""
+    repo = open_repo(project)
+    return {*project.papers(), *(_held(project, repo) if repo else ())}
 
 
 def resolve(project: Project, ref: str, paper: str | None = None) -> tuple[str, str]:
@@ -920,23 +1045,32 @@ def resolve(project: Project, ref: str, paper: str | None = None) -> tuple[str, 
     Computed tasks go by their kind too: ``<paper>/plots``."""
     head, sep, tail = ref.partition("/")
     paper, want = (head, tail) if sep else (paper, ref)
-    rows = [t for t in all_tasks(project) if paper is None or t["paper"] == paper]
-    exact = [t for t in rows if want in (t["id"], t.get("auto"))]
-    hits = exact or [t for t in rows if want and t["id"].startswith(want)]
+    if paper is not None and paper in project.papers():
+        # named in full: changing it reads its newest copy anyway
+        if want.removeprefix(tk.AUTO) in tk.AUTO_KINDS:
+            return paper, f"{tk.AUTO}{want.removeprefix(tk.AUTO)}"
+        if tk._ID.match(want) and not want.startswith(tk.AUTO) and (tk.tasks_dir(project, paper) / f"{want}.yaml").is_file():
+            return paper, want
+    if want and any(f"{tk.AUTO}{k}".startswith(want) or k == want for k in tk.AUTO_KINDS):
+        rows = [(t["paper"], t["id"], t.get("auto")) for t in all_tasks(project, paper=paper)]
+    else:
+        repo = open_repo(project)
+        papers = [p for p in {*project.papers(), *(_held(project, repo, paper) if repo else ())} if paper in (None, p)]
+        copies = _task_copies(project, repo, _here(project, repo), paper)
+        rows = [(p, t["id"], None) for p in sorted(papers)
+                for t in _merged(copies[:1] if p in project.papers() and _blind(project, p) else copies, p).values() if t.get("broken") or not t.get("auto")]
+    exact = [r for r in rows if want in (r[1], r[2])]
+    hits = exact or [r for r in rows if want and r[1].startswith(want)]
     if len(hits) != 1:
         raise tk.TaskError(f"no task {ref!r} (`pawtrace task list`)" if not hits
-                           else f"{ref!r} fits several: {', '.join(t['paper'] + '/' + t['id'] for t in hits[:6])}")
-    return hits[0]["paper"], hits[0]["id"]
+                           else f"{ref!r} fits several: {', '.join(f'{p}/{t}' for p, t, _ in hits[:6])}")
+    return hits[0][:2]
 
 
 def edit(project: Project, paper: str, tid: str, action: str, **kw: Any) -> dict[str, Any]:
     """:func:`pawtrace.tasks.change` on the newest copy of a task, whichever branch it's on."""
-    return tk.change(project, paper, tid, paper_tasks(project, paper), action, **kw)
-
-
-def known_papers(project: Project) -> list[str]:
-    papers = collect(project)["papers"].values()
-    return [x for p in papers for x in (p["id"], *p["with"])]
+    kind = tid.removeprefix(tk.AUTO) if tid.startswith(tk.AUTO) else None
+    return tk.change(project, paper, tid, paper_tasks(project, paper, kind if kind in tk.AUTO_KINDS else None), action, **kw)
 
 
 # -- as text --------------------------------------------------------------------------------------

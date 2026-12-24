@@ -66,7 +66,8 @@ def repos(project: Project) -> list[dict[str, Any]]:
 
 
 def remotes(top: Path) -> dict[str, str]:
-    return {n: _out(top, "remote", "get-url", n) for n in _out(top, "remote").split()}
+    rows = (ln.removesuffix(" (fetch)").partition("\t") for ln in _out(top, "remote", "-v").splitlines() if ln.endswith(" (fetch)"))
+    return {name: url for name, _, url in rows}
 
 
 def shared_remote(top: Path, shared: str | None) -> str | None:
@@ -76,6 +77,17 @@ def shared_remote(top: Path, shared: str | None) -> str | None:
         return next((n for n, url in have.items() if _bare_url(url) == _bare_url(shared)), None)
     follows = _out(top, "config", f"branch.{_out(top, 'branch', '--show-current')}.remote")
     return next((n for n in ("upstream", follows, "origin") if n in have), next(iter(have)) if len(have) == 1 else None)
+
+
+def shared_here(project: Project, top: Path) -> str | None:
+    """:func:`shared_remote` for the project's own repo, without looking at the others."""
+    raw = project.cfg.get("repos")
+    for row in raw if isinstance(raw, list) else ():
+        paths = row.get("path") or "." if isinstance(row, dict) else []
+        found = (p for p in (project.path(str(x)) for x in (paths if isinstance(paths, list) else [paths])) if p.is_dir())
+        if next((t for t in (top if p.resolve() == project.root else git_top(p) for p in found) if t), None) == top:
+            return shared_remote(top, str(row["shared"]) if row.get("shared") else None)
+    return shared_remote(top, None)
 
 
 def _main_of(top: Path, remote: str, want: str | None) -> str | None:

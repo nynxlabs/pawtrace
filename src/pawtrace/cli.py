@@ -906,16 +906,14 @@ def cmd_task(args: argparse.Namespace) -> int:
     agent = getattr(args, "agent", None) or os.environ.get("PAWTRACE_AGENT") or None
     try:
         if args.action == "list":
-            rows = bd.all_tasks(proj, me)
-            if args.paper and args.paper not in bd.known_papers(proj):
-                raise tk.TaskError(f"no paper {args.paper!r}")
-            rows = [t for t in rows if (args.all or t["status"] == "open") and (not args.paper or t["paper"] == args.paper)
+            rows = bd.all_tasks(proj, me, args.paper)
+            rows = [t for t in rows if (args.all or t["status"] == "open")
                     and (not args.owner or tk.same(t["owner"], args.owner)) and (not args.mine or t["who"] == "you")
                     and (not args.unassigned or t["who"] == "open")]
             _emit(args, {"me": me, "tasks": rows}, "\n".join(bd.task_line(t) for t in rows) or "no tasks")
             return 0
         if args.action == "add":
-            t = tk.add(proj, args.paper, args.text, by=me, agent=agent, known=bd.known_papers(proj),
+            t = tk.add(proj, args.paper, args.text, by=me, agent=agent, known=lambda: bd.known_papers(proj),
                        **{k: getattr(args, k) for k in ("detail", "blocks", "waits_on", "link")})
             _emit(args, {"result": "added", "task": t}, f"added {t['paper']}/{t['id']}: {t['text']}")
             return 0

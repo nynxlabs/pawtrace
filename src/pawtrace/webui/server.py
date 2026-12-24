@@ -457,7 +457,7 @@ class UiState:
         words = {k: body[k] for k in ("text", "detail", "blocks", "waits_on", "link") if k in body}
         try:
             if action == "add":
-                return tk.add(proj, paper, str(words.pop("text", "") or ""), by=self.cfg.by, known=bd.known_papers(proj), **words)
+                return tk.add(proj, paper, str(words.pop("text", "") or ""), by=self.cfg.by, known=lambda: bd.known_papers(proj), **words)
             if not isinstance(body.get("rev"), int):
                 raise BadRequest("send the rev that was shown")
             return bd.edit(proj, paper, str(body.get("id") or ""), str(action), by=self.cfg.by, rev=body["rev"],

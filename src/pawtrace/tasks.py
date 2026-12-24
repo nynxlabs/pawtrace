@@ -55,7 +55,7 @@ import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 from urllib.parse import urlsplit
 
 import yaml
@@ -251,9 +251,10 @@ def new_id(text: str) -> str:
 
 
 def add(project: Project, paper: str, text: str, *, by: str | None = None, agent: str | None = None, detail: str | None = None,
-        blocks: str | None = None, waits_on: str | None = None, link: str | None = None, known: Iterable[str] = ()) -> dict[str, Any]:
-    """Write a new, open task in this checkout. ``known``: papers that exist on other branches."""
-    if paper not in project.papers() and paper not in set(known):
+        blocks: str | None = None, waits_on: str | None = None, link: str | None = None, known: Callable[[], Iterable[str]] = tuple) -> dict[str, Any]:
+    """Write a new, open task in this checkout. ``known``: the papers on every branch, asked only when
+    this checkout doesn't have it."""
+    if paper not in project.papers() and paper not in set(known()):
         raise TaskError(f"no paper {paper!r}")
     body = _line(text, "text")
     if not body:
