@@ -83,10 +83,12 @@ export type Checkout = { id: string; label: string; branch: string | null; path:
 /** A project the server serves (its views are under /p/<slug>/). */
 export type ProjectRef = { name: string; slug: string };
 /** One top folder of a workspace, in the server's order: a project (`slug` for its views) or a notes-only folder. `tree` is its top tree path. */
-export type Entry = { kind: "project" | "folder"; name: string; slug: string | null; tree: string };
+export type Entry = { kind: "project" | "folder"; name: string; title?: string; slug: string | null; tree: string };
 export type Meta = {
   version: string;
   project: string;
+  /** What headings call it (`title:` in pawtrace.yaml, else its name). */
+  title?: string;
   /** This project's slug and prefix ("" for the server's first), every project, and the workspace's entries (older servers: absent). */
   slug?: string;
   base?: string;

@@ -1,0 +1,523 @@
+// The overview: every paper's scores by stage and its open tasks, one row each (/api/overview,
+// src/pawtrace/board.py). Made to stay open in a narrow tile, for several people at once: the server
+// says whose task is "you", and every file change redraws it. No color: filled, half, striped and
+// dashed carry the meaning.
+
+import { Fragment, useContext, useEffect, useState, type ReactNode } from "react";
+import { ProjectCtx, useApi, usePost } from "./api";
+import { CheckoutPicker, PageLink, Problem, useProject, type OpenFile } from "./pages";
+
+type Score = { passed: number; required: number; run: number; panels: number };
+type Cell = {
+  kind: "frozen" | "tagged" | "live" | "word";
+  label?: string;
+  score?: Score | null;
+  word?: string;
+  marked?: boolean;
+  branch?: string;
+  tag?: string;
+  at?: string | null;
+  others?: { label: string; score: Score | null; at: string | null }[];
+} | null;
+type Who = "you" | "other" | "open" | "job" | "authors";
+type Task = {
+  id: string;
+  paper: string;
+  text: string;
+  detail?: string | null;
+  owner: string | null;
+  who: Who;
+  blocks?: string | null;
+  waits_on?: string | null;
+  status: "open" | "done";
+  by: string | null;
+  at: string | null;
+  updated: string | null;
+  rev: number;
+  auto?: string;
+  list?: string[];
+  broken?: boolean;
+  branch?: string;
+  maybe_old?: { at: string; commit: string | null; subject: string };
+  also?: { branch: string; owner: string | null; text: string | null; status: string }[];
+};
+type BoardPaper = {
+  id: string;
+  title: string;
+  name: string;
+  cite: string | null;
+  role: string | null;
+  runs_on: string[];
+  confirmed: boolean;
+  with: string[];
+  branch: string | null;
+  blind: boolean;
+  cells: Record<string, Cell>;
+  tasks: Task[];
+  verdicts: { panel: string; saved: [number, number]; now: [number, number]; changed: boolean; why: string }[];
+  claims: { panel: string; by: string; task: string }[];
+  problems: string[];
+};
+type Board = {
+  title: string;
+  by: string | null;
+  stages: string[];
+  me: string | null;
+  can_write: boolean;
+  papers: Record<string, BoardPaper>;
+  groups: { id: string; name: string; paper: string | null; papers: string[] }[];
+  folded: { role: string; papers: string[] }[];
+  remote: { upstream: string; ahead: number; behind: number; fetched_at: string | null } | null;
+  problems: string[];
+  names: string[];
+};
+
+const SHORT: Record<string, string> = { "paper-only": "paper", "similar-work": "similar" };
+const TOTALS: [Who, string][] = [
+  ["you", "yours"],
+  ["other", "other people’s"],
+  ["open", "up for grabs"],
+  ["job", "running"],
+  ["authors", "wait on authors"],
+];
+
+function ago(iso: string | null | undefined): string {
+  const t = iso ? Date.parse(iso) : NaN;
+  if (Number.isNaN(t)) return "";
+  const m = Math.max(0, Math.floor((Date.now() - t) / 60000));
+  return m < 1 ? "now" : m < 60 ? `${m} min` : m < 48 * 60 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} d`;
+}
+const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "");
+const frac = (s: Score | null | undefined) => (s ? `${s.passed}/${s.required}` : "no score");
+const open = (p: BoardPaper) => p.tasks.filter((t) => t.status === "open");
+
+/** Redraws once a minute, so ages stay right on a page nobody touches. */
+function useMinute() {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => tick((n) => n + 1), 60000);
+    return () => clearInterval(id);
+  }, []);
+}
+
+function cellTip(stage: string, c: Cell): string {
+  if (!c) return `${stage}: not started`;
+  if (c.kind === "word") return `${stage}: ${c.word}, no score${c.marked ? " (the project’s own word)" : ""}`;
+  const s = c.score;
+  const what = s ? `${s.passed} of ${s.required} required checks passed${s.run < s.panels ? `, ${s.run} of ${s.panels} panels run` : ""}` : "nothing run";
+  const state =
+    c.kind === "frozen" ? `frozen ${when(c.at)}` : c.kind === "tagged" ? `not frozen: ${c.tag} was tagged by hand, with no snapshot` : `not frozen, on ${c.branch}, judged now`;
+  const rest = c.others?.length ? ` · also frozen: ${c.others.map((o) => `${o.label} ${frac(o.score)}`).join(", ")}` : "";
+  return `${c.label}: ${what} · ${state}${rest}`;
+}
+
+function CellBox({ stage, c }: { stage: string; c: Cell }) {
+  const s = c?.score;
+  const part = s && s.run ? s.passed / s.required : 0;
+  const cls = !c ? "pb-none" : c.kind === "word" ? "pb-word" : [c.kind === "frozen" ? "" : "pb-loose", part === 1 ? "pb-full" : ""].join(" ");
+  return (
+    <span className={`pb-cell ${cls}`} style={{ "--p": `${100 * part}%` } as React.CSSProperties} data-tip={cellTip(stage, c)}>
+      {!c ? "" : c.kind === "word" ? c.word : s?.run ? frac(s) : "no run"}
+    </span>
+  );
+}
+
+const Tag = ({ t }: { t: Pick<Task, "who" | "owner"> }) => (
+  <span className={`pb-tag pb-${t.who}`}>{t.who === "you" ? "you" : t.who === "open" ? "open" : t.who === "job" ? "running" : t.owner}</span>
+);
+
+export function Overview({ onOpen }: { onOpen: OpenFile }) {
+  const { m, co } = useProject();
+  const slug = useContext(ProjectCtx);
+  const res = useApi<Board>(m ? `/api/overview?co=${co}` : null);
+  const key = `pawtrace.overview.group.${slug}`;
+  const [byWho, setByWho] = useState(() => localStorage.getItem(key) === "who");
+  const [filter, setFilter] = useState<Who | null>(null);
+  const [shown, setShown] = useState<string | null>(null); // the row opened, as `<section>/<paper>`
+  useMinute();
+  const b = res.data;
+  if (!b) return res.error ? <Problem error={res.error} /> : <p className="pt-muted">Reading the project…</p>;
+
+  const group = (who: boolean) => {
+    localStorage.setItem(key, who ? "who" : "");
+    setByWho(who);
+  };
+  const folded = new Set(b.folded.flatMap((f) => f.papers));
+  const rows = b.groups.flatMap((g) => [...(g.paper ? [g.paper] : []), ...g.papers]).map((id) => b.papers[id]!);
+  const every = Object.values(b.papers).flatMap(open);
+  const count = (w: Who) => every.filter((t) => t.who === w).length;
+  // a filter whose last task was just finished lets go by itself
+  const only = filter && count(filter) ? filter : null;
+
+  const row = (p: BoardPaper, section: string, pick: (t: Task) => boolean, kid?: "kid" | "last") => {
+    const id = `${section}/${p.id}`;
+    return <Row key={id} b={b} p={p} pick={pick} kid={kid} shown={shown === id} toggle={() => setShown(shown === id ? null : id)} onOpen={onOpen} co={co} reload={res.reload} />;
+  };
+  const wanted = (t: Task) => !only || t.who === only;
+
+  let body: ReactNode;
+  if (byWho) {
+    const people = [...new Set(every.filter((t) => t.who === "other").map((t) => t.owner!))].sort((x, y) => x.localeCompare(y));
+    const sections: { id: string; title: string; pick: (t: Task) => boolean; who: Who }[] = [
+      { id: "you", title: "yours", who: "you", pick: (t) => t.who === "you" },
+      ...people.map((n) => ({ id: `@${n}`, title: n, who: "other" as Who, pick: (t: Task) => t.who === "other" && t.owner === n })),
+      { id: "open", title: "up for grabs", who: "open", pick: (t) => t.who === "open" },
+      { id: "job", title: "running", who: "job", pick: (t) => t.who === "job" },
+      { id: "authors", title: "waiting on authors", who: "authors", pick: (t) => t.who === "authors" },
+    ];
+    const all = Object.values(b.papers);
+    body = sections
+      .filter((s) => !only || s.who === only)
+      .map((s) => ({ ...s, papers: all.filter((p) => open(p).some(s.pick)) }))
+      .filter((s) => s.papers.length)
+      .map((s) => (
+        <Fragment key={s.id}>
+          <h2 className="pb-group">
+            {s.title} · {all.flatMap(open).filter(s.pick).length}
+          </h2>
+          {s.papers.map((p) => row(p, s.id, s.pick))}
+        </Fragment>
+      ));
+  } else {
+    const has = (id: string) => !only || open(b.papers[id]!).some(wanted);
+    body = b.groups.map((g) => {
+      const kids = g.papers.filter(has);
+      const head = g.paper && has(g.paper) ? b.papers[g.paper]! : null;
+      if (!head && !kids.length) return null;
+      return (
+        <Fragment key={g.id}>
+          {head ? (
+            <>
+              <div className="pb-gap" />
+              {row(head, "", wanted)}
+            </>
+          ) : (
+            g.name && (
+              <h2 className="pb-group">
+                {g.name}
+                {!g.paper && b.by && ` · ${b.by}, no paper of its own here`}
+              </h2>
+            )
+          )}
+          {kids.map((id, i) => row(b.papers[id]!, "", wanted, g.name ? (i === kids.length - 1 ? "last" : "kid") : undefined))}
+        </Fragment>
+      );
+    });
+  }
+
+  const cut = b.title.replace(/\/+$/, "").lastIndexOf("/") + 1;
+  return (
+    <div className="pb">
+      <header className="pb-head">
+        <h1>
+          <span className="pb-org">{b.title.slice(0, cut)}</span>
+          {b.title.slice(cut)}
+        </h1>
+        <span className="pt-muted">
+          {rows.length} {rows.length === 1 ? "replication" : "replications"}
+        </span>
+        <span className="pt-grow" />
+        <CheckoutPicker m={m} />
+      </header>
+      <Problem error={res.error} />
+      {b.remote && b.remote.behind > 0 && (
+        <p className="pt-muted">
+          {b.remote.behind} commit{b.remote.behind === 1 ? "" : "s"} behind {b.remote.upstream}
+          {b.remote.fetched_at ? `, as fetched ${ago(b.remote.fetched_at)} ago` : ""}: pull to see others’ changes here
+        </p>
+      )}
+      {every.length > 0 && (
+        <div className="pb-totals">
+          {TOTALS.filter(([w]) => count(w)).map(([w, label]) => (
+            <button key={w} className={only === w ? "pb-on" : ""} aria-pressed={only === w} onClick={() => setFilter(only === w ? null : w)}>
+              <b>{count(w)}</b>
+              <span>{w === "other" && !b.me ? "assigned" : label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="pb-cols">
+        <span>
+          group by
+          <button className={byWho ? "" : "pb-on"} aria-pressed={!byWho} onClick={() => group(false)}>
+            {b.by ?? "paper"}
+          </button>
+          <button className={byWho ? "pb-on" : ""} aria-pressed={byWho} onClick={() => group(true)}>
+            who it waits on
+          </button>
+        </span>
+        {b.stages.map((s) => (
+          <span key={s} data-tip={s}>
+            {SHORT[s] ?? s}
+          </span>
+        ))}
+      </div>
+      {body}
+      {b.folded.map((f) => (
+        <p key={f.role} className="pb-fold">
+          {f.papers.length} {f.role}
+          {f.papers.length === 1 ? "" : "s"}:{" "}
+          {f.papers.map((id, i) => (
+            <Fragment key={id}>
+              {i > 0 && ", "}
+              <PageLink to={`paper/${id}`} onOpen={onOpen}>
+                {b.papers[id]!.name}
+              </PageLink>
+              {open(b.papers[id]!).length > 0 && ` (${open(b.papers[id]!).length} open)`}
+            </Fragment>
+          ))}
+        </p>
+      ))}
+      <Tried b={b} rows={rows.filter((p) => !folded.has(p.id))} />
+      {b.problems.map((x) => (
+        <p key={x} className="pt-muted">
+          pawtrace.yaml: {x}
+        </p>
+      ))}
+      <div className="pb-legend">
+        <span>
+          <i className="pb-cell" style={{ "--p": "60%" } as React.CSSProperties} /> checks passed, frozen
+        </span>
+        <span>
+          <i className="pb-cell pb-full" /> all passed
+        </span>
+        <span>
+          <i className="pb-cell pb-loose" style={{ "--p": "60%" } as React.CSSProperties} /> not frozen
+        </span>
+        <span>
+          <i className="pb-cell pb-word" /> under way, no score
+        </span>
+        <span>
+          <i className="pb-cell pb-none" /> not started
+        </span>
+      </div>
+    </div>
+  );
+}
+
+function Row({ b, p, pick, kid, shown, toggle, ...rest }: { b: Board; p: BoardPaper; pick: (t: Task) => boolean; kid?: "kid" | "last"; shown: boolean; toggle: () => void; onOpen: OpenFile; co: string; reload: () => void }) {
+  const mine = open(p).filter(pick);
+  const t = mine.find((x) => x.who === "you") ?? mine[0];
+  const more = mine.length - 1;
+  return (
+    <div className={`pb-item ${kid ? "pb-kid" : ""} ${kid === "last" ? "pb-last" : ""} ${shown ? "pb-shown" : ""}`}>
+      <button className="pb-row" aria-expanded={shown} onClick={toggle}>
+        <span className="pb-name">
+          <b>{p.name}</b>
+          {p.cite || p.role || p.title ? <span className="pb-dim"> · {p.cite ?? p.role ?? p.title}</span> : null}
+          {!p.confirmed && <span className="pb-unsure">{b.by ?? "grouping"} not confirmed</span>}
+        </span>
+        {b.stages.map((s) => (
+          <CellBox key={s} stage={s} c={p.cells[s] ?? null} />
+        ))}
+        {(t || p.claims.length > 0) && (
+          <span className="pb-task">
+            {t && <Tag t={t} />}
+            <span className="pb-text">
+              {t?.text}
+              {t?.detail && <span className="pb-dim"> · {t.detail}</span>}
+              {p.claims.length > 0 && <span className="pb-dim">{t ? " · " : ""}{[...new Set(p.claims.map((c) => c.by))].join(", ")} working on it now</span>}
+            </span>
+            {t?.maybe_old && <span className="pb-old" data-tip={`The paper’s records changed after this was written: ${t.maybe_old.subject}`}>maybe old</span>}
+            {t?.updated && <span className="pb-age" data-tip={`${t.by}, ${when(t.updated)}`}>{ago(t.updated)}</span>}
+            {more > 0 && <span className="pb-more">+{more}</span>}
+          </span>
+        )}
+      </button>
+      {shown && <Details b={b} p={p} {...rest} />}
+    </div>
+  );
+}
+
+function Details({ b, p, onOpen, co, reload }: { b: Board; p: BoardPaper; onOpen: OpenFile; co: string; reload: () => void }) {
+  const post = usePost();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const act = async (body: Record<string, unknown>) => {
+    setBusy(true);
+    try {
+      await post("/api/task", { co, paper: p.id, ...body });
+      setError(null);
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    } finally {
+      setBusy(false);
+      reload();
+    }
+  };
+  const can = b.can_write && !!b.me;
+  const done = p.tasks.filter((t) => t.status === "done");
+  const text = (id: string) => p.tasks.find((t) => t.id === id)?.text ?? id;
+  return (
+    <div className="pb-details">
+      {open(p).map((t) => (
+        <div key={`${t.paper}/${t.id}`} className="pb-line">
+          <Tag t={t} />
+          <div className="pb-text">
+            {t.text}
+            {t.detail && <span className="pb-dim"> · {t.detail}</span>}
+            <div className="pb-dim pt-small">
+              {[
+                t.auto ? "from the paper’s records" : t.by && `${t.by}, ${ago(t.at)}${ago(t.at) === "now" ? "" : " ago"}`,
+                t.blocks && `blocks ${text(t.blocks)}`,
+                t.waits_on && `after: ${text(t.waits_on)}`,
+                t.maybe_old && `maybe old: records changed ${ago(t.maybe_old.at)} ago (${t.maybe_old.subject})`,
+                t.branch && t.also?.length && `changed apart on ${t.also.map((a) => a.branch).join(", ")}: ${t.also.map((a) => a.text ?? a.owner ?? "open").join(" / ")}`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </div>
+            {t.list && t.list.length > 0 && (
+              <details className="pb-dim pt-small">
+                <summary>which</summary>
+                {t.list.map((x) => (
+                  <div key={x}>{x}</div>
+                ))}
+              </details>
+            )}
+          </div>
+          {can && !t.broken && (
+            <span className="pb-acts">
+              {t.who === "open" && (
+                <button className="pt-button" disabled={busy} onClick={() => act({ action: "take", paper: t.paper, id: t.id, rev: t.rev })}>
+                  take
+                </button>
+              )}
+              <Assign names={[...new Set([b.me!, ...b.names, "authors", "job"])]} owner={t.owner} disabled={busy} onPick={(owner) => act({ action: "assign", paper: t.paper, id: t.id, rev: t.rev, owner })} />
+              {!t.auto && (
+                <button className="pt-button" disabled={busy} onClick={() => act({ action: "done", paper: t.paper, id: t.id, rev: t.rev })}>
+                  done
+                </button>
+              )}
+            </span>
+          )}
+        </div>
+      ))}
+      <Problem error={error} />
+      {can ? (
+        <AddTask busy={busy} add={(t) => act({ action: "add", text: t })} />
+      ) : (
+        b.can_write && <p className="pt-muted pt-small">Set your name in Settings to take, finish or add tasks.</p>
+      )}
+      {done.length > 0 && (
+        <details className="pb-dim pt-small">
+          <summary>{done.length} done</summary>
+          {done.map((t) => (
+            <div key={t.id}>
+              {t.text} · {t.owner ?? "nobody"}, {ago(t.updated)} ago{" "}
+              {can && (
+                <button className="pb-plain" disabled={busy} onClick={() => act({ action: "reopen", paper: t.paper, id: t.id, rev: t.rev })}>
+                  reopen
+                </button>
+              )}
+            </div>
+          ))}
+        </details>
+      )}
+      <div className="pb-dim pt-small pb-facts">
+        {b.stages.filter((s) => p.cells[s]).map((s) => <div key={s}>{cellTip(s, p.cells[s]!)}</div>)}
+        {p.verdicts.map((v) => (
+          <div key={v.panel}>
+            {v.panel}: saved verdict {v.saved.join("/")} is out of date, {v.changed ? `the same run now gives ${v.now.join("/")}` : "same result now"} ({v.why})
+          </div>
+        ))}
+        {p.claims.map((c) => (
+          <div key={c.panel}>
+            {c.by} is on {c.panel} now{c.task ? `: ${c.task}` : ""}
+          </div>
+        ))}
+        {p.blind && <div>this checkout is in a blind pass: later stages and other branches’ tasks are left out</div>}
+        {p.problems.map((x) => <div key={x}>{x}</div>)}
+        {p.branch ? <div>only on branch {p.branch}</div> : [p.id, ...p.with].map((id) => <div key={id}><PageLink to={`paper/${id}`} onOpen={onOpen}>open {id}’s page</PageLink></div>)}
+      </div>
+    </div>
+  );
+}
+
+function AddTask({ add, busy }: { add: (text: string) => Promise<boolean>; busy: boolean }) {
+  const [text, setText] = useState("");
+  return (
+    <form
+      className="pb-add"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (text.trim()) void add(text).then((ok) => ok && setText(""));
+      }}
+    >
+      <input className="pt-input" value={text} maxLength={200} placeholder="add a task" aria-label="add a task" onChange={(e) => setText(e.target.value)} />
+      <button className="pt-button" disabled={busy || !text.trim()}>
+        add
+      </button>
+    </form>
+  );
+}
+
+/** Hand a task to someone: the names already here, or a new one. */
+function Assign({ names, owner, disabled, onPick }: { names: string[]; owner: string | null; disabled: boolean; onPick: (owner: string | null) => void }) {
+  const [typing, setTyping] = useState(false);
+  if (typing)
+    return (
+      <input
+        className="pt-input pb-who"
+        autoFocus
+        placeholder="name"
+        aria-label="owner’s name"
+        onBlur={() => setTyping(false)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") setTyping(false);
+          if (e.key === "Enter" && e.currentTarget.value.trim()) {
+            onPick(e.currentTarget.value);
+            setTyping(false);
+          }
+        }}
+      />
+    );
+  return (
+    <select className="pt-select pb-who" aria-label="owner" value={owner ?? ""} disabled={disabled} onChange={(e) => (e.target.value === "+" ? setTyping(true) : onPick(e.target.value || null))}>
+      <option value="">nobody</option>
+      {[...new Set([...(owner ? [owner] : []), ...names])].map((n) => (
+        <option key={n}>{n}</option>
+      ))}
+      <option value="+">someone new…</option>
+    </select>
+  );
+}
+
+/** Which papers ran on which host, from the project's grouping; only papers with a score. */
+function Tried({ b, rows }: { b: Board; rows: BoardPaper[] }) {
+  const ran = rows.filter((p) => p.runs_on.length && b.stages.some((s) => p.cells[s]?.score));
+  // a host nothing has run on yet keeps its empty column: that gap is worth seeing
+  const hosts = b.groups.filter((g) => rows.some((p) => p.runs_on.includes(g.id)));
+  if (!b.by || hosts.length < 2 || !ran.length) return null;
+  return (
+    <section>
+      <h2 className="pb-tried">what’s run on which {b.by}</h2>
+      <div className="pt-scroll">
+        <table className="pb-table">
+          <thead>
+            <tr>
+              <th />
+              {hosts.map((g) => (
+                <th key={g.id}>{g.name}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {ran.map((p) => (
+              <tr key={p.id}>
+                <td>{p.name}</td>
+                {hosts.map((g) => (
+                  <td key={g.id}>
+                    <i className={p.runs_on.includes(g.id) ? (p.confirmed ? "pb-yes" : "pb-maybe") : ""} />
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}

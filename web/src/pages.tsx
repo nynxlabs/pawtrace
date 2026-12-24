@@ -3,10 +3,11 @@
 
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, isWorkspace, meta, ProjectCtx, setCheckout, useApi, useCheckout, useMeta, usePost, type Meta } from "./api";
+import { Overview } from "./overview";
 import { sessionTitle, useHolder } from "./handoff";
 import { newTabButtonMode, setNewTabButtonMode, setSidebarButtonMode, sidebarButtonMode } from "densk-core";
 
-type OpenFile = (path: string, inNewTab?: boolean) => void;
+export type OpenFile = (path: string, inNewTab?: boolean) => void;
 type FileRef = { space: string; path: string; tree: string | null } | null;
 type Stage = { name: string; state: string; note: string };
 type StageScore = { stage: string; label: string; how: "blind" | "late" | null; name: string; score: { gates_passed: number; gates_required: number } | null };
@@ -94,7 +95,7 @@ function AllFigures({ onOpen }: { onOpen: OpenFile }) {
       {projects.map((p, i) => (
         <ProjectCtx.Provider key={p.slug} value={p.slug!}>
           <section className="pt-project">
-            <Figures onOpen={onOpen} prefill={null} title={p.name} intro={i === 0} />
+            <Figures onOpen={onOpen} prefill={null} title={p.title ?? p.name} intro={i === 0} />
           </section>
         </ProjectCtx.Provider>
       ))}
@@ -104,12 +105,12 @@ function AllFigures({ onOpen }: { onOpen: OpenFile }) {
 
 // -- shared bits ---------------------------------------------------------------------------------
 
-function useProject(): { m: Meta | null; co: string } {
+export function useProject(): { m: Meta | null; co: string } {
   const m = useMeta();
   return { m, co: useCheckout(m).id };
 }
 
-function CheckoutPicker({ m }: { m: Meta | null }) {
+export function CheckoutPicker({ m }: { m: Meta | null }) {
   const { label } = useCheckout(m);
   if (!m || m.checkouts.length < 2) return null;
   return (
@@ -137,7 +138,7 @@ function Header({ title, sub, m, children }: { title: ReactNode; sub?: ReactNode
   );
 }
 
-function Problem({ error }: { error: string | null }) {
+export function Problem({ error }: { error: string | null }) {
   return error ? <p className="pt-error">{error}</p> : null;
 }
 
@@ -154,13 +155,13 @@ function Stages({ stages }: { stages: Stage[] }) {
 const gates = (s: StageScore) => (s.score ? `${s.score.gates_passed}/${s.score.gates_required}` : "—");
 
 /** How far each kind of information got the replication: paper-only 12/20 → similar-work 14/20 → … */
-function StageScores({ scores, short }: { scores: StageScore[]; short?: boolean }) {
+function StageScores({ scores }: { scores: StageScore[] }) {
   if (!scores.length) return <span className="pt-muted">nothing frozen</span>;
   return (
     <span className="pt-scores">
       {scores.map((s) => (
         <span key={s.label} data-tip={`${s.label}, ${s.name}: required gates passed`}>
-          <span className="pt-muted">{short && s.how ? `${s.stage} (${s.how})` : s.label}</span> {gates(s)}
+          <span className="pt-muted">{s.label}</span> {gates(s)}
         </span>
       ))}
     </span>
@@ -199,7 +200,7 @@ function FileLink({ file, onOpen, children }: { file: FileRef | undefined; onOpe
   );
 }
 
-function PageLink({ to, onOpen, children }: { to: string; onOpen: OpenFile; children: ReactNode }) {
+export function PageLink({ to, onOpen, children }: { to: string; onOpen: OpenFile; children: ReactNode }) {
   const page = usePagePath();
   return (
     <a href="#" className="pt-link" onClick={(e) => (e.preventDefault(), onOpen(page(to), true))}>
@@ -208,128 +209,7 @@ function PageLink({ to, onOpen, children }: { to: string; onOpen: OpenFile; chil
   );
 }
 
-// -- overview ------------------------------------------------------------------------------------
-
-type HomePaper = {
-  id: string;
-  title: string;
-  year: unknown;
-  stages: Stage[];
-  replication: StageScore[];
-  items: number;
-  candidates: number;
-  open_items: number;
-  open_questions: number;
-  panels: { n: number; pass: number; fail: number; unchecked: number };
-  rights: Rights | null;
-};
-type Home = { project: string; profile: string; modules_on: string[]; papers: HomePaper[] };
 type NoteRow = { root: number; rel: string; title: string; kind: string; counts: Record<string, number>; total: number; mtime: number; file: FileRef };
-
-function Overview({ onOpen }: { onOpen: OpenFile }) {
-  const { m, co } = useProject();
-  const page = usePagePath();
-  const home = useApi<Home>(m ? `/api/home?co=${co}` : null);
-  const notes = useApi<{ notes: NoteRow[] }>("/api/notes");
-  const h = home.data;
-  const sum = (f: (p: HomePaper) => number) => (h ? h.papers.reduce((a, p) => a + f(p), 0) : 0);
-  const panels = sum((p) => p.panels.n);
-  const forms = (notes.data?.notes ?? []).filter((n) => n.kind !== "note");
-  return (
-    <>
-      <Header title={m?.project ?? "pawtrace"} m={m} sub={h && `profile ${h.profile} · modules: ${h.modules_on.join(", ") || "none"}`} />
-      <Problem error={home.error} />
-      {h && (
-        <>
-          <div className="pt-tiles">
-            <Tile v={h.papers.length} k="papers" />
-            <Tile v={sum((p) => p.items)} k="spec items" />
-            <Tile v={sum((p) => p.open_items)} k="gaps without a fill" />
-            <Tile v={sum((p) => p.candidates)} k="candidates to review" />
-            <Tile v={sum((p) => p.open_questions)} k="open questions" />
-            <Tile v={panels ? `${sum((p) => p.panels.pass)}/${panels}` : "—"} k="panels passing" />
-          </div>
-          <h2>Papers</h2>
-          <div className="pt-scroll">
-            <table className="pt-table">
-              <thead>
-                <tr>
-                  <th>Paper</th>
-                  <th data-tip="intake · foundations · gaps · build · run · check · audit">Stages</th>
-                  <th className="pt-num">Items</th>
-                  <th className="pt-num">Gaps</th>
-                  <th className="pt-num">Questions</th>
-                  <th>Gates</th>
-                  <th data-tip="required gates passed in each replication stage's newest snapshot">Replication</th>
-                  <th>Rights</th>
-                </tr>
-              </thead>
-              <tbody>
-                {h.papers.map((p) => (
-                  <tr key={p.id} className="pt-click" onClick={() => onOpen(page(`paper/${p.id}`), true)}>
-                    <td>
-                      <strong>{p.id}</strong>
-                      <div className="pt-muted">
-                        {p.title}
-                        {p.year ? ` · ${fmt(p.year)}` : ""}
-                      </div>
-                    </td>
-                    <td>
-                      <Stages stages={p.stages} />
-                    </td>
-                    <td className="pt-num">{p.items}</td>
-                    <td className="pt-num">{p.open_items}</td>
-                    <td className="pt-num">{p.open_questions}</td>
-                    <td>
-                      <GateBar n={p.panels.n} pass={p.panels.pass} fail={p.panels.fail} />
-                    </td>
-                    <td>
-                      <StageScores scores={p.replication} short />
-                    </td>
-                    <td>
-                      <RightsChips r={p.rights} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <p className="pt-muted pt-small">Stages: intake · foundations · gaps · build · run · check · audit. Filled = done, half = under way, outline = not started, dashed = module off.</p>
-        </>
-      )}
-      {forms.length > 0 && (
-        <>
-          <h2>Forms to mark</h2>
-          <FormsTable rows={forms} onOpen={onOpen} />
-        </>
-      )}
-    </>
-  );
-}
-
-function Tile({ v, k }: { v: ReactNode; k: string }) {
-  return (
-    <div className="pt-tile">
-      <div className="pt-tile-v">{v}</div>
-      <div className="pt-tile-k">{k}</div>
-    </div>
-  );
-}
-
-function GateBar({ n, pass, fail }: { n: number; pass: number; fail: number }) {
-  if (!n) return <span className="pt-muted">no panels</span>;
-  return (
-    <span data-tip={`${pass} pass · ${fail} fail · ${n - pass - fail} not checked`}>
-      <span className="pt-bar">
-        <span style={{ width: `${(100 * pass) / n}%`, background: "var(--success)" }} />
-        <span style={{ width: `${(100 * fail) / n}%`, background: "var(--danger)" }} />
-      </span>{" "}
-      <span className="pt-muted">
-        {pass}/{n}
-      </span>
-    </span>
-  );
-}
 
 // -- reviews -------------------------------------------------------------------------------------
 
@@ -440,6 +320,7 @@ type PanelView = {
   title: string;
   runs: number;
   latest: { id?: string; source?: string } | null;
+  out_of_date?: { now: [number, number]; why: string } | null;
   report: { pass: boolean; n_passed: number; n_required: number; gates: Gate[] } | null;
   overlay: string | null;
   overlay_name: string | null;
@@ -699,6 +580,11 @@ function PanelCard({ p, x, onOpen, co, reload }: { p: PaperView; x: PanelView; o
           </span>
         ) : (
           <span className="pt-chip pt-mute">not checked</span>
+        )}
+        {x.out_of_date && (
+          <span className="pt-chip" data-tip={`${x.out_of_date.why}; pawtrace check ${x.id} saves the new verdict`}>
+            {x.out_of_date.now.join("/")} if checked again now
+          </span>
         )}
         <span className="pt-grow" />
         <span className="pt-muted">
