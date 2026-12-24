@@ -662,7 +662,10 @@ def grouping(project: Project) -> dict[str, Any]:
         if not isinstance(e, dict):
             problems.append(f"overview.papers.{pid}: should be a mapping")
             continue
-        on = e.get("runs_on") or []
+        on = e.get("runs_on")
+        if on is not None and not isinstance(on, str):
+            problems.append(f"overview.papers.{pid}.runs_on: one paper's id, or a name")
+            on = None
         marks = {}
         for stage, word in (e.get("marks") or {}).items() if isinstance(e.get("marks") or {}, dict) else ():
             if stage in rp.STAGE_ORDER and _MARK.match(str(word)):
@@ -671,7 +674,7 @@ def grouping(project: Project) -> dict[str, Any]:
                 problems.append(f"overview.papers.{pid}.marks.{stage}: a stage and a short word (no numbers: scores come from records)")
         papers[str(pid)] = {"name": str(e.get("name") or pid), "cite": str(e["cite"]) if e.get("cite") else None,
                             "role": str(e["role"]) if e.get("role") else None,
-                            "runs_on": [str(x) for x in (on if isinstance(on, list) else [on])],
+                            "runs_on": on or None,
                             "confirmed": e.get("confirmed") is not False, "with": [str(x) for x in e.get("with") or []], "marks": marks}
     return {"by": str(raw["by"]) if raw.get("by") else None, "fold": [str(x) for x in (fold if isinstance(fold, list) else [fold])],
             "papers": papers, "problems": problems}
@@ -681,12 +684,12 @@ def _groups(cfg: dict[str, Any], papers: dict[str, dict[str, Any]]) -> tuple[lis
     """Papers under what they run on, in the config's order: ``(groups, folded roles)``."""
     folded: dict[str, list[str]] = {}
     groups: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
-    hosts = {p["runs_on"][0] for p in papers.values() if p["runs_on"]}
+    hosts = {p["runs_on"] for p in papers.values() if p["runs_on"]}
     for pid, p in papers.items():
         if p["role"] in cfg["fold"] and pid not in hosts:
             folded.setdefault(p["role"], []).append(pid)
             continue
-        host = p["runs_on"][0] if p["runs_on"] else pid if pid in hosts or pid in cfg["papers"] else ""
+        host = p["runs_on"] or (pid if pid in hosts or pid in cfg["papers"] else "")
         g = groups.setdefault(host, {"id": host, "paper": host if host in papers else None,
                                      "name": papers[host]["name"] if host in papers else host, "papers": []})
         if pid != host:
@@ -911,7 +914,7 @@ class _Read:
         return [{**t, "paper": v.paper} for t in _paper_tasks(v, self.copies, facts, {} if v.blind else self.log.get(v.paper, {}))]
 
 
-PLAIN = {"cite": None, "role": None, "runs_on": [], "confirmed": True, "with": [], "marks": {}}
+PLAIN = {"cite": None, "role": None, "runs_on": None, "confirmed": True, "with": [], "marks": {}}
 
 
 def _held(project: Project, repo: Repo, paper: str | None = None) -> dict[str, list[Ref]]:
@@ -983,7 +986,7 @@ def _collect(project: Project) -> dict[str, Any]:
         papers[pid] = row
     groups, folded = _groups(rd.cfg, papers)
     return {"project": project.name, "title": project.title, "by": rd.cfg["by"], "stages": list(rp.STAGE_ORDER), "here": rd.here,
-            "papers": papers, "groups": groups, "folded": folded, "problems": problems,
+            "papers": {pid: {k: v for k, v in p.items() if k != "runs_on"} for pid, p in papers.items()}, "groups": groups, "folded": folded, "problems": problems,
             "people": [{k: v for k, v in c.items() if k != "problems"} for c in people if c["name"]]}
 
 

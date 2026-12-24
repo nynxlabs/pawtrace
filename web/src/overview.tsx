@@ -54,7 +54,6 @@ type BoardPaper = {
   name: string;
   cite: string | null;
   role: string | null;
-  runs_on: string[];
   confirmed: boolean;
   with: string[];
   branch: string | null;
@@ -174,7 +173,6 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
     localStorage.setItem(key, who ? "who" : "");
     setByWho(who);
   };
-  const folded = new Set(b.folded.flatMap((f) => f.papers));
   const rows = b.groups.flatMap((g) => [...(g.paper ? [g.paper] : []), ...g.papers]).map((id) => b.papers[id]!);
   const every = Object.values(b.papers).flatMap(open);
   const count = (w: Who) => every.filter((t) => t.who === w).length;
@@ -294,7 +292,6 @@ export function Overview({ onOpen }: { onOpen: OpenFile }) {
           ))}
         </p>
       ))}
-      <Tried b={b} rows={rows.filter((p) => !folded.has(p.id))} />
       {b.problems.map((x) => (
         <p key={x} className="pt-muted">
           {x}
@@ -634,42 +631,5 @@ function AddTask({ add, busy }: { add: (text: string) => Promise<boolean>; busy:
         add
       </button>
     </form>
-  );
-}
-
-/** Which papers ran on which host, from the project's grouping; only papers with a score. */
-function Tried({ b, rows }: { b: Board; rows: BoardPaper[] }) {
-  const ran = rows.filter((p) => p.runs_on.length && b.stages.some((s) => p.cells[s]?.score));
-  // a host nothing has run on yet keeps its empty column: that gap is worth seeing
-  const hosts = b.groups.filter((g) => rows.some((p) => p.runs_on.includes(g.id)));
-  if (!b.by || hosts.length < 2 || !ran.length) return null;
-  return (
-    <section>
-      <h2 className="pb-tried">what’s run on which {b.by}</h2>
-      <div className="pt-scroll">
-        <table className="pb-table">
-          <thead>
-            <tr>
-              <th />
-              {hosts.map((g) => (
-                <th key={g.id}>{g.name}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {ran.map((p) => (
-              <tr key={p.id}>
-                <td>{p.name}</td>
-                {hosts.map((g) => (
-                  <td key={g.id}>
-                    <i className={p.runs_on.includes(g.id) ? (p.confirmed ? "pb-yes" : "pb-maybe") : ""} />
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
   );
 }

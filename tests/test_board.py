@@ -540,7 +540,7 @@ overview:
   papers:
     rig: {name: Rig 1, role: rig}
     demo: {name: Demo, runs_on: rig, confirmed: false, marks: {code: done, authors: 9/9}}
-    part: {role: part}
+    part: {role: part, runs_on: [rig, demo]}
     gone: {name: Gone}
 """)
     b = board(root)
@@ -549,7 +549,7 @@ overview:
     assert b["folded"] == [{"role": "part", "papers": ["part"]}]
     d = b["papers"]["demo"]
     assert not d["confirmed"] and d["cells"]["code"]["word"] == "done" and d["cells"]["authors"] is None
-    assert len(b["problems"]) == 2  # a number as a mark, a paper that isn't there
+    assert len(b["problems"]) == 3 and "runs_on" not in d  # a number as a mark, two hosts, a paper that isn't there
 
 
 def test_overview_cli(root, capsys):
