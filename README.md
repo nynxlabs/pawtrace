@@ -24,6 +24,7 @@ panel-claims and author-questions modules). Scope and design notes: `docs/design
 | digitizer | `pawtrace digitize` | trace a figure by hand in a local web page, or check and fix an existing digitization (`--review`); saves curves-json with provenance |
 | review queue | `pawtrace review`, `source:` on references and gates | every figure value an agent made waits for a person's check; lint warns, `prereg freeze` refuses until then |
 | overlays | `pawtrace overlay` | the run and the digitized paper on the same axes, versioned PNGs |
+| overview | `pawtrace overview`, `pawtrace task list` | every paper's scores by stage and open tasks, from every branch |
 | status | `pawtrace status --write` | a generated status page — never hand-edited |
 | playbooks | `pawtrace playbook <stage>` | step-by-step instructions per stage that a person or an agent can follow alone |
 | paper rights | `rights:` in `papers/<paper>/spec.yaml` | the paper's license, access terms, and what the project may do with its content; lint errors without it and when the rules don't allow what the project does |
@@ -236,8 +237,8 @@ With several entries (projects, or notes-only folders as `NAME=DIR`), the front 
 one window, side by side in that order, and its Figures page covers every project
 ([docs/api.md](docs/api.md) § Several projects: a workspace).
 
-- **views:** the overview (stages, items, gaps, questions, gates and rights per paper), each
-  paper (spec items, ledger, questions, panels with gate verdicts and overlays), intake and
+- **views:** the overview (every paper's scores by stage and its open tasks, live for several
+  people at once), each paper (spec items, ledger, questions, panels with gate verdicts and overlays), intake and
   review forms in notes folders with their marks, and every panel reference with how it was
   made. `pawtrace digitize` sessions run inside it too.
 - **host interface:** spaces (the project's checkouts and the notes folders), list / stat /
@@ -257,6 +258,40 @@ editors. `pawtrace serve` serves its build at `/` (committed, so a plain clone n
 step). The desktop app ([desktop/](desktop/README.md)) is a window over it: it starts `pawtrace
 serve` for a local project, or follows a server on another machine through a loopback tunnel, and
 keeps the session token in memory.
+
+## Overview and tasks
+
+`pawtrace overview` (and the app's Overview page) shows every paper on any branch or tag: its score in
+each replication stage, frozen or not, and what still needs doing. `~` marks a score nobody froze.
+
+```bash
+uv run pawtrace overview                                        # --json for a script
+uv run pawtrace task add base2016 "ask for the dataset" --owner "Ada Smith" --blocks "the freeze"
+uv run pawtrace task list --mine                                # or --owner NAME, --paper ID, --unassigned, --all
+uv run pawtrace task take base2016/plots                        # a computed task: plots, compare, candidates, gaps, recheck
+uv run pawtrace task assign base2016/ask-for authors            # a name, authors, job or nobody
+uv run pawtrace task done base2016/ask-for
+```
+
+Each task is one small file, `papers/<paper>/tasks/<id>.yaml`, so two people adding some at once merge
+cleanly. Plots waiting for a person, unread candidates, gaps and out-of-date verdicts are worked out
+from the records: they show up and go away by themselves. Your name is `by` in the user config, or
+`$PAWTRACE_CLAIMANT`.
+
+Headings and grouping are the project's own, in `pawtrace.yaml`:
+
+```yaml
+title: my-lab/my-project/       # what headings show; name stays the one in addresses
+overview:
+  by: apparatus                 # what papers run on, in your field's word
+  fold: [ingredient]            # roles listed on one line instead of rows
+  papers:                       # in the order shown
+    base2016: {name: Base 2016, role: apparatus}
+    method2024: {name: Fast method, cite: Method 2024, role: method, runs_on: base2016}
+    other2025: {name: Other method, runs_on: base2016, confirmed: false}   # our reading, not the paper's words
+```
+
+Which snapshot and which branch count: [docs/design.md](docs/design.md) § The overview and tasks.
 
 ## Seed stats, preregistration, panel claims, author questions (optional modules)
 

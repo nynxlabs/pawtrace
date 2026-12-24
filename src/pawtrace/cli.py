@@ -840,6 +840,85 @@ def cmd_prereg(args: argparse.Namespace) -> int:
         raise CliError(str(exc)) from exc
 
 
+def cmd_overview(args: argparse.Namespace) -> int:
+    from . import board as bd
+
+    proj = _project(args)
+    data = bd.collect(proj, args.me or _me(proj))
+    _emit(args, data, bd.render(data))
+    return 0
+
+
+def _me(proj: Project) -> str:
+    """Who is asking: $PAWTRACE_CLAIMANT, else ``by`` in the user config, else user@host."""
+    import os
+
+    from .claims import default_holder
+    from .webui.command import load_user_config
+
+    if os.environ.get("PAWTRACE_CLAIMANT"):
+        return os.environ["PAWTRACE_CLAIMANT"]
+    cfg = load_user_config()
+    per = cfg.get("projects")
+    per = per.get(proj.name) if isinstance(per, dict) else None
+    return str((per or {}).get("by") or cfg.get("by") or default_holder())
+
+
+def cmd_task(args: argparse.Namespace) -> int:
+    from . import board as bd
+    from . import tasks as tk
+
+    proj = _project(args)
+    me = getattr(args, "by", None) or _me(proj)
+    try:
+        if args.action == "list":
+            rows = bd.all_tasks(proj, me)
+            if args.paper and args.paper not in bd.known_papers(proj):
+                raise tk.TaskError(f"no paper {args.paper!r}")
+            rows = [t for t in rows if (args.all or t["status"] == "open") and (not args.paper or t["paper"] == args.paper)
+                    and (not args.owner or tk.same(t["owner"], args.owner)) and (not args.mine or t["who"] == "you")
+                    and (not args.unassigned or t["who"] == "open")]
+            _emit(args, {"me": me, "tasks": rows}, "\n".join(bd.task_line(t) for t in rows) or "no tasks")
+            return 0
+        if args.action == "add":
+            t = tk.add(proj, args.paper, args.text, by=me, owner=args.owner, detail=args.detail, blocks=args.blocks,
+                       waits_on=args.waits_on, known=bd.known_papers(proj))
+            _emit(args, {"result": "added", "task": t}, f"added {t['paper']}/{t['id']} ({t['owner'] or 'open'}): {t['text']}" + _near(proj, t["owner"]))
+            return 0
+        paper, tid = bd.resolve(proj, args.task)
+        kw: dict[str, Any] = {"by": me, "rev": args.rev}
+        if args.action == "take":
+            kw.update(take=True, force=args.force)
+        elif args.action == "assign":
+            kw["owner"] = args.owner
+        elif args.action in ("done", "reopen"):
+            kw["status"] = "done" if args.action == "done" else "open"
+        else:
+            kw.update({k: getattr(args, k) for k in ("text", "detail", "blocks", "waits_on") if getattr(args, k) is not None})
+        t = bd.edit(proj, paper, tid, **kw)
+        was = "; ".join(f"{k} was {v if v is not None else ('open' if k == 'owner' else 'empty')}" for k, v in t["was"].items())
+        _emit(args, {"result": args.action, "task": t}, f"{args.action} {paper}/{tid}: " + (was or "nothing to change")
+              + (_near(proj, t["owner"]) if args.action == "assign" else ""))
+        return 0
+    except tk.TaskError as exc:
+        if args.json:
+            print(json.dumps({"result": "refused", "error": str(exc)}))
+        else:
+            print(f"pawtrace: {exc}", file=sys.stderr)
+        return 1
+
+
+def _near(proj: Project, owner: str | None) -> str:
+    """A hint when a new owner looks like someone already here ("Ada" beside "Ada Smith")."""
+    from . import board as bd
+
+    if not owner:
+        return ""
+    words = set(owner.casefold().split())
+    near = [n for n in bd.collect(proj)["names"] if n.casefold() != owner.casefold() and words & set(n.casefold().split())]
+    return f"\nnote: there's also {', '.join(near)}; use one name per person, so their tasks stay together" if near else ""
+
+
 def cmd_claim(args: argparse.Namespace) -> int:
     from . import claims as cl
 
@@ -1225,6 +1304,41 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--reason", help="freeze: why (required to supersede an earlier freeze; the old one moves to history)")
     s.add_argument("--force", action="store_true", help="freeze: reserve seeds even if already used (recorded in the file)")
     s.set_defaults(fn=cmd_prereg)
+
+    s = sub.add_parser("overview", parents=[common], help="every paper's scores by stage and open tasks, from every branch (~: not frozen)")
+    s.add_argument("--me", help="whose tasks show as you (default $PAWTRACE_CLAIMANT, else `by` in the user config)")
+    s.set_defaults(fn=cmd_overview)
+
+    s = sub.add_parser("task", help="what still needs doing on a paper, and who it waits on: one small file per task")
+    act = s.add_subparsers(dest="action", required=True)
+    by = argparse.ArgumentParser(add_help=False)
+    by.add_argument("--by", help="who you are (default $PAWTRACE_CLAIMANT, else `by` in the user config, else user@host)")
+    one = argparse.ArgumentParser(add_help=False)
+    one.add_argument("task", help="<paper>/<id>, an id or the start of one; computed ones: <paper>/plots, /gaps, /candidates, /compare, /recheck")
+    one.add_argument("--rev", type=int, help="refuse if the task isn't at this rev any more")
+    more = argparse.ArgumentParser(add_help=False)
+    more.add_argument("--detail", help="a second short line")
+    more.add_argument("--blocks", help="what this holds up: words, or another task's id")
+    more.add_argument("--waits-on", help="what has to happen first: another task's id, or words")
+    a = act.add_parser("add", parents=[common, by, more], help="write a new task")
+    a.add_argument("paper")
+    a.add_argument("text")
+    a.add_argument("--owner", help="a person's or team's name, `authors` or `job` (default: nobody yet)")
+    a = act.add_parser("list", parents=[common, by], help="open tasks, computed ones too")
+    a.add_argument("--paper")
+    a.add_argument("--owner", help="one person's, `authors` or `job`")
+    a.add_argument("--mine", action="store_true")
+    a.add_argument("--unassigned", action="store_true", help="nobody has them yet")
+    a.add_argument("--all", action="store_true", help="finished ones too")
+    a = act.add_parser("assign", parents=[common, by, one], help="hand a task to someone")
+    a.add_argument("owner", help="a name, `authors`, `job`, or `nobody`")
+    a = act.add_parser("take", parents=[common, by, one], help="assign it to yourself (refused when someone else has it)")
+    a.add_argument("--force", action="store_true", help="take it from someone else")
+    act.add_parser("done", parents=[common, by, one], help="mark it finished")
+    act.add_parser("reopen", parents=[common, by, one], help="open a finished one again")
+    a = act.add_parser("edit", parents=[common, by, one, more], help="change its words (an empty value clears one)")
+    a.add_argument("--text")
+    s.set_defaults(fn=cmd_task)
 
     for name, hlp in (("claim", "panel-claims module: claim a panel before working on it (renews your own claim)"),
                       ("release", "panel-claims module: release a panel claim"),

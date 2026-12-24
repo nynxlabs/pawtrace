@@ -42,6 +42,8 @@ from typing import Any, Callable
 from urllib.parse import unquote, urlencode, urlparse
 
 from .. import __version__
+from .. import board as bd
+from .. import tasks as tk
 from ..localweb import TOKEN_HEADER, BadRequest, GuardedHandler, new_token
 from ..project import CONFIG_NAME, Project, ProjectError, git_top
 from . import data as dv
@@ -77,7 +79,7 @@ FILE_TYPES = {**nts.IMAGE_EXT, ".pdf": "application/pdf"}
 # in the background. A changed pawtrace.yaml rebuilds it at once; a new worktree shows up within this.
 LAYOUT_TTL_S = 10.0
 # GET views that read the whole project (seconds on a big one): identical requests in flight share one computation.
-SHARED_VIEWS = frozenset({"/api/home", "/api/paper", "/api/figures", "/api/review", "/api/notes", "/api/settings"})
+SHARED_VIEWS = frozenset({"/api/home", "/api/overview", "/api/paper", "/api/figures", "/api/review", "/api/notes", "/api/settings"})
 
 
 def slugify_entry(name: str) -> str:
@@ -253,6 +255,7 @@ class UiState:
             raise nts.NotesError(f"--frontend: no index.html in {self.frontend}")
         self.state = StateStore.for_project(Project.load(self.root / CONFIG_NAME).name, cfg.state_dir)
         self.project_name = Project.load(self.root / CONFIG_NAME).name
+        self.title = Project.load(self.root / CONFIG_NAME).title
         self.settings = None
         if cfg.settings:
             sp = Path(cfg.settings).expanduser()
@@ -261,7 +264,12 @@ class UiState:
         self.docs, source = fa.pawtrace_docs() if cfg.docs else ({}, False)
         self.docs_writable = source and not cfg.read_only
         self.layout()
-        self.hub = fa.Hub(self.tree, lambda: fa.theme_rev(self.theme.path), lambda: fa.theme_snapshot(self.theme.path))
+        self.hub = fa.Hub(self.tree, lambda: fa.theme_rev(self.theme.path), lambda: fa.theme_snapshot(self.theme.path),
+                          self.stamp)
+
+    def stamp(self) -> str:
+        """Changes when an overview of this project would."""
+        return bd.stamp(Project.load(self.root / CONFIG_NAME))
 
     # -- layout: checkouts, spaces and trees, kept between requests ---------------------------
     def layout(self) -> Layout:
@@ -429,6 +437,36 @@ class UiState:
             return True
         return self.cfg.write_checkout
 
+    def tasks_writable(self, project: Project) -> bool:
+        """Whether the page may change tasks: unless read-only, where the file API may write the papers folder."""
+        if self.cfg.read_only:
+            return False
+        p = project.papers_dir.resolve()
+        bases = [sp.root.resolve() for sp in self.spaces() if sp.writable]
+        return self.cfg.write_checkout or any(p == b or b in p.parents for b in bases)
+
+    def task(self, body: dict[str, Any]) -> dict[str, Any]:
+        """``POST /api/task``: add, take, assign, finish, reopen or edit one, as this machine's ``by``."""
+        proj = self.project(body.get("co"))
+        if not self.tasks_writable(proj):
+            raise BadRequest("this server is read-only for this project", 403)
+        if not self.cfg.by:
+            raise BadRequest("set your name in Settings first, so others see who it was", 409)
+        action, paper = body.get("action"), str(body.get("paper") or "")
+        words = {k: body[k] for k in ("text", "detail", "blocks", "waits_on", "owner") if k in body}
+        try:
+            if action == "add":
+                return tk.add(proj, paper, str(words.pop("text", "") or ""), by=self.cfg.by, known=bd.known_papers(proj), **words)
+            if not isinstance(body.get("rev"), int):
+                raise BadRequest("send the rev that was shown")
+            kw: dict[str, Any] = {"take": {"take": True}, "assign": {"owner": words.get("owner")}, "done": {"status": "done"},
+                                  "reopen": {"status": "open"}, "edit": words}.get(str(action))
+            if kw is None:
+                raise BadRequest(f"unknown action {action!r}")
+            return bd.edit(proj, paper, str(body.get("id") or ""), by=self.cfg.by, rev=body["rev"], **kw)
+        except tk.TaskError as exc:
+            raise BadRequest(str(exc), 409) from None
+
     # -- views ------------------------------------------------------------------
     def meta(self) -> dict[str, Any]:
         """What a front end needs to start: from the kept layout, so it costs no git calls or file walks."""
@@ -437,6 +475,7 @@ class UiState:
         return {
             "version": __version__,
             "project": self.project_name,
+            "title": self.title,
             "checkouts": lay.checkouts,
             "notes": [{"id": r.id, "label": r.label, "path": str(r.path)} for r in self.roots],
             "can_edit": bool(self.cfg.edit_cmd),
@@ -599,6 +638,9 @@ def _view(st: UiState, path: str, q: dict[str, str]) -> dict[str, Any]:
         for p in home["papers"]:  # where the paper's folder is in the file tree (None: not shown)
             p["folder"] = (st.file_ref(proj.paper_dir(p["id"]), co) or {}).get("tree")
         return home
+    if path == "/api/overview":
+        proj = st.project(q.get("co") or "0")
+        return {**bd.collect(proj, st.cfg.by), "can_write": st.tasks_writable(proj)}
     if path == "/api/settings":
         from . import settings as us
 
@@ -921,6 +963,8 @@ class _Handler(GuardedHandler):
                     self.send_bytes(404, b"not found", "text/plain")
             elif path == "/api/overlay":
                 self.send_json(st.overlay(body.get("co"), body.get("panel")))
+            elif path == "/api/task":
+                self.send_json(st.task(body))
             elif path == "/api/files/open":
                 self.send_json(st.open_file(body))
             elif path == "/api/files/write":
@@ -1028,7 +1072,7 @@ class UiServer(ThreadingHTTPServer):
         self.state = states[0]
         slug_of = {id(st): slug for slug, st in self.states.items()}
         listing = [{"name": st.project_name, "slug": slug} for slug, st in self.states.items()]
-        entries_json = [{"kind": "project", "name": e.project_name, "slug": slug_of[id(e)], "tree": e.tree(own=False).project}
+        entries_json = [{"kind": "project", "name": e.project_name, "slug": slug_of[id(e)], "title": e.title, "tree": e.tree(own=False).project}
                         if isinstance(e, UiState) else {"kind": "folder", "name": e.label, "slug": None, "tree": fa.slugify(e.label)}
                         for e in entries]
         for slug, st in self.states.items():
@@ -1041,13 +1085,23 @@ class UiServer(ThreadingHTTPServer):
             except ValueError as exc:
                 raise nts.NotesError(str(exc)) from None
             first = self.state
-            self.hub = fa.Hub(self.workspace_tree, lambda: fa.theme_rev(first.theme.path), lambda: fa.theme_snapshot(first.theme.path))
+            self.hub = fa.Hub(self.workspace_tree, lambda: fa.theme_rev(first.theme.path), lambda: fa.theme_snapshot(first.theme.path),
+                              lambda: [st.stamp() for st in states])
         self.token = token or new_token()
         self.flight = SingleFlight()
         self.app = AppLink()
         self.writes = 0  # bumped before and after every POST and PUT (generation())
         self.writes_lock = threading.Lock()
         super().__init__(("127.0.0.1", port), _Handler)
+        # the first overview reads every run record; start before anyone waits for it
+        threading.Thread(target=self._warm, daemon=True, name="pawtrace-warm").start()
+
+    def _warm(self) -> None:
+        for st in list(self.states.values()):
+            try:
+                bd.collect(st.project("0"))
+            except Exception:  # noqa: BLE001 - the page says what's wrong when it's opened
+                pass
 
     def wrote(self) -> None:
         with self.writes_lock:

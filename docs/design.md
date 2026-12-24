@@ -220,6 +220,44 @@ documents, validates and prints the declaration; it never acts on it.
 | undeclared | JSON `"resources": null` and `"declared": false`; text says `(not declared)` | nothing is known, so the runner picks its own default. A missing number must not read as zero |
 | run records | resources are not stamped into run records and don't enter the config hash | they describe the machine, not the result; changing them doesn't change a verdict |
 
+## The overview and tasks (dec 23 2026)
+
+The overview answers two questions at a glance: how far is each replication, and who is each one
+waiting on. It stores nothing of its own (`board.py`); tasks are plain files (`tasks.py`).
+
+| question | default | why |
+| --- | --- | --- |
+| which branches | every local and fetched branch, every `pawtrace/` tag and every worktree | work lives on branches for weeks; a page that read one checkout called a finished replication "no run" and missed a paper altogether |
+| what "frozen" means | a snapshot file held by a `pawtrace/<paper>/…` tag whose hash still matches | a snapshot whose tag was removed, or whose content was edited, isn't a freeze. A tag set by hand without a snapshot shows its score as not frozen; `stage freeze --unstamped-runs` can make it a real one |
+| which snapshot counts when a stage has several | the furthest stage's newest, then what it builds on (`base`), back to the start; a stage outside that chain shows its newest | the scores in one row then belong to one line of work. Never the best score: that rewards trying often. The others are listed with it |
+| which branch counts for unfrozen work | the checkout being shown if it has the paper in that stage; else the branch that has run the most of its panels, then the one changed last | "changed last" alone lets a side branch about one panel speak for the paper |
+| old verdicts | each panel's newest run is judged again in memory; a different result is named, and becomes a computed task | a `gates_hash` alone can't tell: the reference files and pawtrace's own code change results too |
+| a task's file | one per task, `papers/<paper>/tasks/<id>.yaml`, the id with a random end | two people adding tasks to one paper never touch the same file. One list per paper would conflict on nearly every merge |
+| the same task on several branches | the highest `rev` wins; finished tasks stay as `status: done` | a deleted file would come back from any older branch. Two copies changed apart at the same `rev` are both shown until one is changed again |
+| two changes at once on one machine | read, change one field and write under a lock shared by the clone's worktrees; `take` refuses a task someone has; the page sends the `rev` it showed and is refused when it moved on. Every change keeps what it replaced (`history`) | nobody's words disappear without a trace |
+| computed tasks | plots waiting for a person, traced plots to compare, unread candidates, gaps (not those a branch's ledger fills), out-of-date verdicts. Only who has one is stored | they go away when the records say so, so nobody has to tick them off |
+| "maybe old" | a task whose paper's records were committed, or changed on disk, after the task was last changed or committed. Markdown notes don't count | a hint to look, not a verdict |
+| tasks and claims | separate: a claim says "I'm on this panel right now", expires, and stays in the clone; a task says "this needs doing", lasts, and travels with the project. They share the lock folder and the default name, and the overview shows live claims beside the tasks | one file meaning both would expire work nobody had finished, or leave claims lying around |
+| color | none: filled, half, striped and dashed; line styles and grey levels on overlays | it reads the same in print, on any theme and for color-blind readers. The digitize page keeps its colors: marks have to stand out from the figure under them, and series from each other |
+
+### Several people
+
+**Now.** Several pages on one server update from its change stream within a second or two, whichever
+page, CLI call or branch made the change. Each `pawtrace serve` has one name (`by`), so everyone on that
+server is "you" as that person; people normally run their own. Between machines, tasks travel by git
+like everything else: the page says how far the checkout is behind its remote as last fetched, and
+never fetches or pulls by itself.
+
+**What the design allows later.** Names are only in `owner` and `by`, so accounts can map onto them. All
+changes go through one function (`tasks.change`) with a name and a `rev`, so a shared server could take
+the name from a sign-in instead of its settings and check permissions there. The file format would stay.
+
+**What it doesn't.** No accounts, permissions or shared hosted server are built. `by` is what someone
+typed, not proof; the server listens on loopback with one token, and whoever has it can do everything
+that server can. Hosting it for several people needs sign-in, a permission check per project (rights
+rules included: a paper's local-only files must not reach everyone), a commit per change under the
+person's name, and a rule for pushing. That is a design of its own.
+
 ## Not built yet
 
 13 of the 18 optional modules (extract, seed-stats, preregistration, panel-claims and

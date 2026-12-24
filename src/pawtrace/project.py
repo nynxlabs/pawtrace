@@ -98,6 +98,11 @@ class Project:
         return str(self.cfg.get("name") or self.root.name)
 
     @property
+    def title(self) -> str:
+        """What headings call the project (``title:``); ``name`` stays the one in addresses and files."""
+        return str(self.cfg.get("title") or self.name)
+
+    @property
     def config_path(self) -> Path:
         return self.root / CONFIG_NAME
 

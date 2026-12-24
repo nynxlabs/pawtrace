@@ -367,8 +367,12 @@ def find(tree: Tree, query: str, limit: int = 50) -> list[dict[str, str]]:
 
 
 class Hub:
-    def __init__(self, tree_fn, theme_rev_fn, theme_snapshot_fn):
+    """Polls the tree and the theme file, and tells every listening page. ``extra_fn``: a value that changes
+    with what the pages show beyond the tree (:func:`pawtrace.board.stamp`: runs, branches, other worktrees)."""
+
+    def __init__(self, tree_fn, theme_rev_fn, theme_snapshot_fn, extra_fn=lambda: None):
         self.tree_fn = tree_fn
+        self.extra_fn = extra_fn
         self.theme_rev_fn = theme_rev_fn
         self.theme_snapshot_fn = theme_snapshot_fn
         self.clients: set[queue.Queue] = set()
@@ -405,9 +409,16 @@ class Hub:
                     pass
                 q.put_nowait(("change", {"paths": [], "tree": True, "all": True}))
 
+    def _extra(self, last: Any) -> Any:
+        try:
+            return self.extra_fn()
+        except Exception:  # noqa: BLE001 - a config being edited: look again next time
+            return last
+
     def _run(self) -> None:
         last = self.tree_fn().files(dirs=True)
         rev = self.theme_rev_fn()
+        extra = self._extra(None)
         while not self.stop.wait(POLL_S):
             try:
                 now = self.tree_fn().files(dirs=True)
@@ -419,6 +430,10 @@ class Hub:
             if added or removed or changed:
                 self.publish("change", {"paths": sorted([*changed, *added, *removed]), "tree": bool(added or removed)})
             last = now
+            x = self._extra(extra)
+            if x != extra and not (added or removed or changed):
+                self.publish("change", {"paths": [], "tree": False})
+            extra = x
             r = self.theme_rev_fn()
             if r != rev:
                 rev = r

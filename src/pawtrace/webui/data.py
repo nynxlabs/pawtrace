@@ -208,6 +208,9 @@ def paper_view(project: Project, paper_id: str, files: Files) -> dict[str, Any]:
         qq = {k: q.get(k) for k in ("id", "to", "question", "why", "items", "panels", "answer", "answer_source", "asked") if q.get(k) is not None}
         qq["status"] = status_of(q)
         questions.append(qq)
+    from ..board import out_of_date
+
+    stale = out_of_date(project, paper_id)
     panels = []
     for p in pv.panels:
         try:
@@ -219,6 +222,7 @@ def paper_view(project: Project, paper_id: str, files: Files) -> dict[str, Any]:
             "id": p.id, "title": p.title, "runs": p.runs,
             "latest": {k: latest.get(k) for k in ("id", "source", "created", "date", "config", "seed") if latest.get(k) is not None} or None,
             "report": _report(p.report),
+            "out_of_date": stale.get(p.id),  # the saved verdict, judged again now, came out differently
             "overlay": files.url(p.ours_png) if p.ours_png else None,
             "overlay_name": p.ours_png.name if p.ours_png else None,
             "overlay_path": str(p.ours_png) if p.ours_png else None,
