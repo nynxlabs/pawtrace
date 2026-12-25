@@ -92,6 +92,7 @@ from .panel import Panel
 from .project import Project, git_top
 from . import headline as hl
 from . import yamlio
+from .provenance import run_blockers
 from .runs import RunStore, config_changed, config_hash, is_sensitivity, meaningful, now, wiring_names
 from .spec import Paper, hints, is_authors_code
 
@@ -1058,6 +1059,20 @@ def _assert_newest(project: Project, paper: str, base: str) -> None:
                          f"(git switch -c <branch> {tag_name(paper, stage, name)}), or name the one you mean with --base")
 
 
+def _blocked_panels(project: Project, paper: str, config: str | None) -> list[str]:
+    """What ``pawtrace run`` would refuse each panel for, with the config a freeze scores."""
+    out = []
+    for pid in project.panel_ids(paper):
+        try:
+            panel = Panel.load(project, pid)
+        except Exception:  # noqa: BLE001 - reported on its own
+            continue
+        cfgs = panel.configs()
+        name = config if config in cfgs else panel.default_config_name()
+        out += [f"{pid}: {b}" for b in run_blockers(panel, cfgs.get(name) or {} if name else {})]
+    return out
+
+
 def freeze(project: Project, paper: str, name: str, *, stage: str | None = None, note: str | None = None,
            commit: bool = True, when: str | None = None, config: str | None = None, seed: int | None = None,
            unstamped: bool = False) -> tuple[Path, dict[str, Any]]:
@@ -1103,6 +1118,10 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
     legacy = cur.get("base") is None or unstamped
     if st == SIMILAR:
         config, seed = _scored_as(_frozen_under(project, paper), config, seed)
+    blocked = _blocked_panels(project, paper, config)
+    if blocked:
+        raise StageError(f"{paper}: a frozen score can't rest on figure values no person has checked, or values with no source "
+                         f"(`pawtrace review {paper}`):\n  " + "\n  ".join(blocked))
     sc = score(project, paper, st, legacy=legacy, config=config, seed=seed)
     partial = {pid: row["missing_seeds"] for pid, row in sc["panels"].items()
                if row.get("missing_seeds") and row.get("scored") is not False}

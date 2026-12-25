@@ -114,3 +114,31 @@ def test_a_rerun_whose_check_cannot_run_keeps_no_old_verdict(tmp_path, capsys):
     assert last_report(latest_verdict(RunStore(root / "runs"), Project.find(root), "demo/p1")) is None
     (past,) = rec["past_checks"]
     assert past["checks"][0]["report"]["pass"] is True and past["data_hash"]
+
+
+# -- figure readings nobody checked --------------------------------------------------------------
+
+
+def by_eye(o):
+    o["gates"]["g"]["source"] = {"from": "figure", "figure": "Fig. 1", "method": "by-eye", "by": "agent"}
+
+
+def test_import_refuses_what_run_refuses(staged, tmp_path, capsys):
+    edit_yaml(staged, PANEL, by_eye)
+    f = tmp_path / "x.json"
+    f.write_text(json.dumps({"y": [9.0] * 10, "seed": 0}))
+    for argv in (["run", "p1"], ["import", "p1", str(f)], ["import", "p1", str(f), "--no-check"]):
+        code, data = jcall(capsys, staged, *argv)
+        assert code == 2 and "no person has checked" in data["error"] and "gate g" in data["error"]
+    assert run_files(staged) == []
+
+
+def test_freeze_refuses_what_run_refuses(staged, capsys):
+    assert jcall(capsys, staged, "run", "p1")[0] == 0   # from before the gate said where its number came from
+    edit_yaml(staged, PANEL, by_eye)
+    commit(staged)
+    code, data = freeze(capsys, staged, "a")
+    assert code == 2 and "demo/p1: gate g" in data["error"]
+    edit_yaml(staged, PANEL, lambda o: o["gates"]["g"]["source"].update(by="human"))
+    commit(staged)
+    assert freeze(capsys, staged, "a")[0] == 0

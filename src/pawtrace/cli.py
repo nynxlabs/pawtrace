@@ -581,6 +581,11 @@ def cmd_import(args: argparse.Namespace) -> int:
         raise CliError("--label goes with --role sensitivity")
     if args.role and not (args.label or "").strip():
         raise CliError(f"--role {args.role} needs --label (what the reading varies, e.g. 'input at half strength')")
+    name = args.config or panel.default_config_name()
+    blockers = pv.run_blockers(panel, panel.configs().get(name) or {} if name else {})
+    if blockers:
+        raise CliError(f"{panel.id}: this import would be judged by figure values no person has checked, or values with no source:\n  "
+                       + "\n  ".join(blockers) + f"\n`pawtrace review {panel.paper}` lists them with the command that opens each over its figure.")
     rp.assert_stage_clean(proj, panel.paper, "record runs")
     stage = rp.run_stage(proj, panel.paper)
     declared = list((panel.cfg.get("outputs") or {}).keys())
