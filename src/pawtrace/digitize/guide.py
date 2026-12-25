@@ -41,7 +41,7 @@ import yaml
 
 from .. import formats
 from ..data import Series
-from ..gates.engine import _Resolver
+from ..gates.engine import _Resolver, is_required
 from ..gates.library import CHECKS, OPS
 from .core import DigitizeError, load_document
 
@@ -282,7 +282,7 @@ def guide(panel: Any, label: str | None, *, mode: str, focus: str | None = None,
         "y": y,
         "series": series,
         "focus": focus,
-        "gates": [{"gate": gid, "why": g.get("why"), "required": g.get("required", True)} for gid, g in gates.items()],
+        "gates": [{"gate": gid, "why": g.get("why"), "required": is_required(g)} for gid, g in gates.items()],
         "compare": bool(gates),
         "has_view": bool(figure_spec(panel, label).get("view")) if label else False,
     }
@@ -368,7 +368,7 @@ def compare(panel: Any, label: str, out: Path) -> dict[str, Any]:
         src = g.get("source") or {}
         current = {k: float(g[k]) for k in THRESHOLDS.get(check, ()) if _finite(g.get(k))}
         row: dict[str, Any] = {
-            "gate": gid, "check": check, "required": bool(g.get("required", True)), "why": g.get("why"),
+            "gate": gid, "check": check, "required": is_required(g), "why": g.get("why"),
             "read": _jsonnum(src.get("read")) if _finite(src.get("read")) else None,
             "thresholds": current, "trace": None, "passes": None, "error": None, "suggest": None,
             "decided": _decided(g, sha),

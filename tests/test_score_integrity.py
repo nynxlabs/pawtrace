@@ -384,3 +384,10 @@ def test_what_a_panel_does_to_its_config_stays_in_that_run(tmp_path, capsys):
     recs = RunStore(root / "runs").list("demo/p1")
     assert [r["data"]["series"]["y"]["y"][0] for r in recs] == [2, 2]
     assert [r["config"] for r in recs] == [{"p": {"a": 1}}] * 2
+
+
+def test_a_blank_required_leaves_the_gate_required(staged, capsys):
+    edit_yaml(staged, PANEL, lambda o: o["gates"]["g"].update(required=None))
+    assert jcall(capsys, staged, "run", "p1", "--config", "paper_only")[0] == 1
+    total, row = score(staged, config="paper_only")
+    assert (total["gates_passed"], total["gates_required"]) == (0, 1) and row["failing"] == ["g"]

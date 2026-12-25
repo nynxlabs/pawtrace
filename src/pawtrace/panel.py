@@ -49,6 +49,7 @@ import numpy as np
 from . import formats, yamlio
 from .data import PanelData, Series, coerce_panel_data, sort_and_bin
 from .gates import GateReport, evaluate, gates_hash, validate
+from .gates.engine import is_required
 from .project import Project
 from .provenance import gate_inputs, lint_panel
 
@@ -256,7 +257,7 @@ class Panel:
         return self.cfg.get("scored") is not False or bool(self.required_gates())
 
     def required_gates(self) -> list[str]:
-        return [k for k, g in (self.gate_cfg().get("gates") or {}).items() if (g or {}).get("required", True)]
+        return [k for k, g in (self.gate_cfg().get("gates") or {}).items() if is_required(g)]
 
     def entry(self) -> Any:
         run = self.cfg.get("run") or {}

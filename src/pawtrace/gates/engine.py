@@ -91,6 +91,12 @@ class GateReport:
         }
 
 
+def is_required(gate: Any) -> bool:
+    """Whether a gate counts: yes unless it says ``required: false`` (a blank ``required:`` says nothing)."""
+    v = gate.get("required") if isinstance(gate, dict) else None
+    return True if v is None else bool(v)
+
+
 def gates_hash(cfg: dict[str, Any]) -> str:
     """Stable hash of the metric + gate definitions (ignores why/history notes)."""
     gates = {
@@ -255,7 +261,7 @@ def evaluate(
     for gid, g in (cfg.get("gates") or {}).items():
         spec = CHECKS[g["check"]]
         raw = {k: v for k, v in g.items() if k not in GATE_META_KEYS}
-        required = bool(g.get("required", True))
+        required = is_required(g)
         try:
             args = {k: (res.get(v) if k in spec.refs else v) for k, v in raw.items()}
             if tolerance_hook is not None:

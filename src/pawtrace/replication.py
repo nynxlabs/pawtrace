@@ -611,7 +611,7 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
         if skipped:
             row["skipped_runs"] = skipped
         used: list[dict[str, Any]] = []
-        n_required = sum(1 for g in (panel.gate_cfg().get("gates") or {}).values() if (g or {}).get("required", True))
+        n_required = len(panel.required_gates())
         if mode == "mean":
             seeds = panel.seeds()
             row.update({"headline": "mean", "seeds": seeds, "n_required": n_required, "n_passed": 0})
