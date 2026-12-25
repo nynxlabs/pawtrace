@@ -25,6 +25,7 @@ import numpy as np
 from .. import __version__, formats
 from ..localweb import TOKEN_HEADER, GuardedHandler, new_token
 from ..data import Series
+from ..project import folder_lock
 from .core import (
     Calibration,
     DigitizeError,
@@ -101,6 +102,15 @@ class StaleDraft(ValueError):
     """A draft based on an older version than the one kept."""
 
 
+class SaveConflict(ValueError):
+    """The output file isn't the one this session opened or last saved."""
+
+
+def file_state(path: Path) -> str | None:
+    """sha256 of a file, None when it isn't there: what a session opened, and what a save may replace."""
+    return sha256_file(path) if Path(path).is_file() else None
+
+
 @dataclass
 class Session:
     """One digitize session: a new digitization, or a review of an existing reference."""
@@ -129,6 +139,14 @@ class Session:
     # after a reload. In memory only; ``rev`` counts the versions.
     draft: dict[str, Any] | None = None
     draft_rev: int = 0
+    # The state of ``out`` this session's work starts from (:func:`file_state`, taken before the file was read;
+    # by default as it is now), then of its own last save. Any other state is somebody else's work.
+    opened: str | None = ""
+    conflict: Path | None = None  # where this session's version went when ``out`` had changed
+
+    def __post_init__(self) -> None:
+        if self.opened == "":
+            self.opened = file_state(self.out)
 
     # -- what the page loads ---------------------------------------------------
     def describe(self) -> dict[str, Any]:
@@ -231,6 +249,7 @@ class Session:
     def compare(self) -> dict[str, Any]:
         from .guide import compare  # noqa: PLC0415
 
+        self._still_ours()
         out = compare(self._panel(), self.figure_label or "", self.out)
         out["can_decide"] = self.panel_writable and not self.agent
         return out
@@ -242,13 +261,45 @@ class Session:
             raise DigitizeError("an agent's session can't settle thresholds: only a person decides them")
         if not self.panel_writable:
             raise DigitizeError("this server can't write the panel file (read-only); decide in a writable checkout")
+        self._still_ours()
         res = decide(self._panel(), self.figure_label or "", self.out, body, by=self.by)
         res["compare"] = self.compare()
         return res
 
+    def _changed(self) -> bool:
+        """``out`` holds work this session hasn't seen (a file that's gone holds none)."""
+        now = file_state(self.out)
+        return now is not None and now != self.opened
+
+    def _still_ours(self) -> None:
+        if self._changed():
+            raise SaveConflict(f"{self.out.name} was changed outside this session, so these aren't the points on this "
+                               "page. Open the figure again to work from the saved file.")
+
+    def _keep_beside(self, doc: dict[str, Any]) -> Path:
+        """This session's version, in a file of its own next to ``out`` (the same one at every try)."""
+        n = 0
+        while self.conflict is None:
+            n += 1
+            p = self.out.with_name(f"{self.out.stem}.conflict-{n}{self.out.suffix}")
+            try:
+                p.open("x").close()
+            except FileExistsError:
+                continue
+            self.conflict = p
+        write_document(self.conflict, doc)
+        return self.conflict
+
     def save(self, body: dict[str, Any]) -> dict[str, Any]:
         doc = self.build(body)
-        write_document(self.out, doc)
+        with folder_lock(self.out.parent):   # another session may be in another process
+            if self._changed():
+                mine = self._keep_beside(doc)
+                raise SaveConflict(f"not saved over {self.out.name}: it was changed outside this session (another digitize "
+                                   f"page?). Both versions are kept: that one, and this page's as {mine.name} in the same "
+                                   "folder. Open the figure again to carry on from the one you want.")
+            write_document(self.out, doc)
+            self.opened = file_state(self.out)
         info = {
             "path": str(self.out),
             "series": {k: v["n"] for k, v in doc["series"].items()},
@@ -408,6 +459,8 @@ def route_post(h: GuardedHandler, sess: Session, path: str, body: dict[str, Any]
                 return False
     except StaleDraft as exc:
         h.send_json({"error": str(exc), "rev": sess.draft_rev}, 409)
+    except SaveConflict as exc:
+        h.send_json({"error": str(exc), "conflict": sess.conflict.name if sess.conflict else None}, 409)
     except (DigitizeError, ValueError, KeyError, TypeError) as exc:
         h.send_json({"error": str(exc)}, 400)
     return True

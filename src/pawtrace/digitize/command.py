@@ -15,7 +15,7 @@ from ..project import Project, ProjectError
 from ..spec import Paper
 from .core import DigitizeError, load_document, sha256_file
 from .guide import default_digitization, figure_labels, figure_spec, guide
-from .server import DigitizeServer, Figure, Session, git_info, load_original
+from .server import DigitizeServer, Figure, Session, file_state, git_info, load_original
 
 AI_NOTE = ("{paper}: rights.rules.ai_tools is never. This tool makes no model calls and uploads nothing; "
            "colour snap is plain image matching and stays off unless you turn it on for this figure "
@@ -138,6 +138,7 @@ def build_session(args: Any) -> Session:
                 raise DigitizeError(f"--options is not JSON: {exc}") from None
             if not isinstance(options, dict):
                 raise DigitizeError("--options must be a JSON object")
+        before = file_state(src)
         original, doc = load_original(src, fmt, options)
         fmt = fmt or "curves-json"
         if args.out:
@@ -154,7 +155,8 @@ def build_session(args: Any) -> Session:
         return Session(
             figure=figure, out=out, mode="review", by=args.by, note=note, agent=bool(getattr(args, "agent", False)),
             title=f"check {panel.id} · {ref_name}" + (f" — {label}" if label else ""), original=original, original_info=info,
-            previous=doc if out.resolve() == src.resolve() else None, focus=focus, root=proj.root,
+            previous=doc if out.resolve() == src.resolve() else None,
+            opened=before if out.resolve() == src.resolve() else file_state(out), focus=focus, root=proj.root,
             guide=guide(panel, label, mode="review", focus=focus, series_names=list(original)),
             project=proj, panel_id=panel.id, figure_label=label, name=session_name(proj, paper, label or ref_name),
         )
@@ -165,6 +167,7 @@ def build_session(args: Any) -> Session:
     if args.out and proj is not None and label and not out.is_absolute():
         out = proj.path(args.out)
     previous = None
+    before = file_state(out)
     if out.exists() and not args.force:
         doc = load_document(out)
         made = ((doc or {}).get("meta") or {}).get("digitization") or {}
@@ -178,7 +181,7 @@ def build_session(args: Any) -> Session:
     if label:
         title = f"{panel.id} · {label}"  # type: ignore[union-attr]
     return Session(figure=figure, out=out, mode="new", by=args.by, note=note, title=f"trace {title}",
-                   agent=bool(getattr(args, "agent", False)), previous=previous, root=proj.root if proj else None,
+                   agent=bool(getattr(args, "agent", False)), previous=previous, opened=before, root=proj.root if proj else None,
                    guide=guide(panel, label, mode="new") if (panel is not None and label) else None,
                    project=proj, panel_id=panel.id if panel else None, figure_label=label,
                    name=session_name(proj, paper, label or ref_name or image_path.name))
@@ -221,6 +224,9 @@ def run(args: Any, emit) -> int:
     last = sess.saves[-1] if sess.saves else None
     text = "no save" if not last else f"saved {last['path']} ({', '.join(f'{k} {v}' for k, v in last['series'].items())})" + (
         ", reviewed" if last.get("reviewed") else "")
+    if sess.conflict:
+        result["conflict"] = str(sess.conflict)
+        text += f"\n{sess.out} was changed outside this session; this session's later version is in {sess.conflict}"
     if args.review and last and Path(last["path"]).suffix == ".json" and sess.original_info.get("format") != "curves-json":
         text += f"\nupdate the panel reference: path: {_rel(Path(last['path']), sess.root or Path.cwd())}, format: curves-json (drop options:)"
     emit(result, text)

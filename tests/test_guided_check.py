@@ -194,6 +194,8 @@ def test_decide_refusals(proj, serve):
     doc = json.loads(out.read_text())
     doc["series"]["psd_off"]["xy"]["y"][0] = 99
     out.write_text(json.dumps(doc))
+    assert _post(srv, "/api/decide", {"gate": "narrow", "action": "keep"})[0] == 409   # not what this page shows
+    srv = serve(session(proj))
     status, _, body = _post(srv, "/api/decide", {"gate": "narrow", "action": "keep"})
     assert status == 400 and b"edited after it was saved" in body
     assert "history: []" in panel_text(proj) and cmp["rows"]

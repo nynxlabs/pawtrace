@@ -459,3 +459,58 @@ def test_cli_parses_review_pair():
     ns = cli.build_parser().parse_args(["digitize", "--review", "demo/fig1", "paper", "--by", "x"])
     assert ns.review == ["demo/fig1", "paper"]
     assert ns.by == "x"
+
+
+# ---------------------------------------------------------------------------
+# two sessions on one file
+# ---------------------------------------------------------------------------
+
+
+def _trace(y: float) -> dict:
+    return {"state": {"calibration": CAL, "series": [{"name": "paper", "kind": "curve", "points": [{"px": px_of(0, y)}]}]}}
+
+
+def _y(path: Path) -> float:
+    return json.loads(path.read_text())["series"]["paper"]["xy"]["y"][0]
+
+
+@pytest.mark.parametrize("review", [False, True])
+def test_a_save_never_replaces_another_sessions_work(tmp_path, serve, review):
+    root, png, _ = make_project(tmp_path)
+    if review:
+        a, b = _review_session(root), _review_session(root)
+    else:
+        a, b = (build_session(_args(image=str(png), out=str(tmp_path / "new.json"), project=str(root))) for _ in "ab")
+    assert a.out == b.out
+    first, second = serve(a), serve(b)
+    _json(_post(first, "/api/save", _trace(10)))
+    _json(_post(first, "/api/save", _trace(11)))        # its own file: saved again
+
+    for y in (20, 21):
+        status, _, body = _post(second, "/api/save", _trace(y))
+        err = json.loads(body)
+        assert status == 409 and "not saved over" in err["error"] and err["conflict"] in err["error"]
+        assert _y(a.out) == pytest.approx(11)           # the first session's work stands
+        assert _y(a.out.with_name(err["conflict"])) == pytest.approx(y)   # and so does this one's
+    assert len(list(a.out.parent.glob("*.conflict-*"))) == 1 and b.saves == []
+
+    _json(_post(first, "/api/save", _trace(12)))        # the first one goes on undisturbed
+    assert _y(a.out) == pytest.approx(12)
+
+
+def test_a_save_after_the_file_went_away_writes_it(tmp_path, serve):
+    sess = _review_session(make_project(tmp_path)[0])
+    srv = serve(sess)
+    sess.out.unlink()
+    _json(_post(srv, "/api/save", _trace(9)))
+    assert _y(sess.out) == pytest.approx(9)
+
+
+def test_thresholds_are_never_settled_on_another_sessions_points(tmp_path):
+    root, png, _ = make_project(tmp_path)
+    sess = build_session(_args(image=str(png), out=str(tmp_path / "new.json"), project=str(root)))
+    sess._panel = lambda: pytest.fail("compared the other session's points")
+    write_document(sess.out, {"series": {}})
+    for ask in (sess.compare, lambda: sess.decide({})):
+        with pytest.raises(ValueError, match="changed outside this session"):
+            ask()

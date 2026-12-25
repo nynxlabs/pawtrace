@@ -117,6 +117,9 @@ uv run pawtrace digitize --panel smith2024/fig3 --figure "Fig. 3B"   # guided ch
   next to it as `<name>.json`, and the command prints the `path:`/`format:` change for
   the panel. `--options '{...}'` replaces the reference's reader options for the review
   (e.g. a table-csv `err:` mapping), and `--out` writes the result somewhere else. A later review of the same image starts from the saved calibration.
+- **one file, two pages:** a save never replaces work the page hasn't seen. When the file changed
+  since this session opened or saved it, the save is refused and this page's version goes beside
+  it as `<name>.conflict-1.json`, so both are kept.
 - **the figure:** pass the image, or set `figure: {image, page, crop, dpi}` on the panel or
   on one reference (`${var}` paths work, so restricted figures can stay outside the repo), or
   describe each figure under `figures:` (below).
