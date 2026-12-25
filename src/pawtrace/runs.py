@@ -86,13 +86,6 @@ def wiring_names(project: Any, panel_id: str) -> list[str]:
     return [str(x) for x in (raw if isinstance(raw, list) else [raw])]
 
 
-def latest_verdict(store: "RunStore", project: Any, panel_id: str) -> dict[str, Any] | None:
-    """The newest record whose verdict counts (wiring checks and sensitivity readings skipped),
-    without its ``data`` (:meth:`RunStore.headers`)."""
-    recs = headline_records(store.headers(panel_id), wiring_names(project, panel_id))
-    return recs[-1] if recs else None
-
-
 def config_hash(config: Any) -> str:
     blob = json.dumps(config, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:8]

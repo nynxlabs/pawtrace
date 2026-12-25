@@ -73,7 +73,8 @@ from . import yamlio
 from .data import PanelData
 from .panel import Panel
 from .project import CONFIG_NAME, Project, git_top
-from .runs import RunStore, forget_headers, last_report, latest_verdict
+from .runs import RunStore, forget_headers
+from .shown import shown
 from .spec import Paper, hints
 
 TRACES_DIR = "digitization"      # papers/<paper>/digitization/: figures traced with `pawtrace digitize`
@@ -400,13 +401,13 @@ def _disk_key(project: Project, paper: str) -> str:
 
 
 def judge_again(project: Project, paper: str) -> list[dict[str, Any]]:
-    """The paper's saved verdicts that no longer hold: each panel's newest verdict against the same run
-    judged now. ``changed``: the result differs; without it only the gates were edited since."""
+    """The paper's saved verdicts that no longer hold: the verdict each panel is shown by against the same
+    run judged now (a mean always is). ``changed``: the result differs; without it only the gates were edited since."""
     store, out = RunStore(project.runs_dir), []
     for pid in project.panel_ids(paper):
-        rec = latest_verdict(store, project, pid)
-        saved = last_report(rec) if rec else None
-        if not saved:
+        sel = shown(project, pid, store)
+        rec, saved = sel.run, sel.report
+        if not rec or not saved or sel.mean or sel.carried:
             continue
         try:
             panel = Panel.load(project, pid)

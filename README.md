@@ -461,6 +461,11 @@ one record: importing it again under another config, role or label is refused.
   left out and listed with why. Keys that can't change a result don't matter: `workers`, and what the
   panel lists in `run.neutral_keys: [threads, cache_dir]`. Imports whose settings differ or aren't in the
   file still count, with a warning. A panel that can't be read stays in the total and blocks a freeze.
+- **Every view shows the run the score reads.** `status`, `panels`, `check`, `overlay` and the app pick
+  the same run (or mean) as the stage score, not the newest one. A panel with only other runs (another
+  config, seed or stage, changed settings) has no verdict; its newest run is named with why it isn't
+  the score. Wiring checks and sensitivity readings are never picked. A saved verdict whose gates
+  were edited since is marked until `pawtrace check` runs again.
 - **A mean over seeds.** When the paper's numbers rest on several runs, list them all and say how
   they combine: `run.seeds: "0-15"` with `run.headline: mean` scores the mean over every listed
   seed (one record per seed; `freeze` refuses while any is missing), each series averaged and the

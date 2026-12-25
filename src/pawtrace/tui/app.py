@@ -167,7 +167,7 @@ class PaperScreen(Screen):
         t = self.query_one("#panels", DataTable)
         t.add_column("panel", key="panel")
         t.add_column("title", key="title", width=30)
-        t.add_column("verdict", key="verdict", width=12)
+        t.add_column("verdict", key="verdict", width=24)
         t.add_column("runs", key="runs")
         g = self.query_one("#gates", DataTable)
         g.add_column("", key="mark")
@@ -182,7 +182,7 @@ class PaperScreen(Screen):
         t.clear()
         for p in pv.panels:
             title = p.title if len(p.title) <= 30 else p.title[:29] + "…"
-            t.add_row(Text(p.id.split("/", 1)[1], style="bold"), title, verdict_text(p.verdict, p.score), str(p.runs), key=p.id)
+            t.add_row(Text(p.id.split("/", 1)[1], style="bold"), title, verdict_text(p.verdict, p.score, p.shown), str(p.runs), key=p.id)
         self.query_one("#spec", Static).update(self._spec_text(pv))
         self.query_one("#rights", Static).update(self._rights_text(pv))
         self.query_one("#sources", Static).update(self._sources_text(pv))
@@ -208,8 +208,9 @@ class PaperScreen(Screen):
             check = check if len(check) <= 34 else check[:33] + "…"
             g.add_row(mark, name, Text(check, style="dim"), Text(str(gate.get("why") or ""), style="dim"))
         ours_note = (
-            f"{p.ours_png.name} · run {p.latest['id']}" if p.ours_png and p.latest else "no overlay yet: `pawtrace overlay " + p.id + "`"
-        )
+            f"{p.ours_png.name} · run {p.shown.label}" if p.ours_png and p.latest and p.shown
+            else p.ours_png.name if p.ours_png else "no overlay yet: `pawtrace overlay " + p.id + "`"
+        ) + (f" · {p.note}" if p.note else "")
         self.query_one("#fig-ours", Figure).show(p.ours_png, f"ours  ·  {p.id}", ours_note)
         self.query_one("#fig-paper", Figure).show(p.paper_png, "paper", p.paper_png_note)
 

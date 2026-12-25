@@ -528,24 +528,25 @@ class UiState:
         return {"ok": True, "path": str(p)}
 
     def overlay(self, co: Any, panel_id: Any) -> dict[str, Any]:
-        from ..data import PanelData
         from ..overlay import next_versioned, plot_panel
         from ..panel import Panel
-        from ..runs import RunStore, last_report
+        from ..shown import shown
 
         proj = self.project(co)
         panel = Panel.load(proj, str(panel_id))
-        rec = RunStore(proj.runs_dir).latest(panel.id)
-        if not rec:
-            raise BadRequest(f"no runs for {panel.id}", 409)
+        sel = shown(proj, panel.id, panel=panel)
+        if not sel.runs and sel.other is None:
+            raise BadRequest(f"no runs for {panel.id}" + (" but wiring checks or sensitivity readings" if sel.total and not sel.carried else ""), 409)
+        label, data, report, why = sel.to_plot()
         out, _ = next_versioned(proj.images_dir / panel.paper / panel.id.split("/", 1)[1], "replication")
         with self.lock:
             try:
-                info = plot_panel(panel, PanelData.from_json(rec["data"]), out, report=last_report(rec))
+                info = plot_panel(panel, data, out, report=report)
             except RuntimeError as exc:
                 raise BadRequest(str(exc), 409) from None
-        return {"out": Path(info["out"]).name, "run": rec["id"], "url": self.files.url(Path(info["out"])),
-                "file": self.file_ref(Path(info["out"]), str(co or "0")), "warnings": info.get("warnings", [])}
+        return {"out": Path(info["out"]).name, "run": label, "url": self.files.url(Path(info["out"])),
+                "file": self.file_ref(Path(info["out"]), str(co or "0")),
+                "warnings": [*info.get("warnings", []), *([f"this run isn't the score: {why}"] if why else [])]}
 
     def start_digitize(self, body: dict[str, Any]) -> dict[str, Any]:
         from ..digitize.command import build_session

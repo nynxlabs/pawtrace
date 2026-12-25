@@ -18,7 +18,8 @@ from pawtrace import replication as rp
 from pawtrace.data import PanelData, Series
 from pawtrace.gates import evaluate
 from pawtrace.project import Project
-from pawtrace.runs import RunStore, latest_verdict
+from pawtrace.runs import RunStore
+from pawtrace.shown import shown
 from test_replication import LEDGER, PANEL, SPEC, commit, edit_yaml, freeze, lint_errors
 from test_runs_cli import _git, call, jcall, make_project
 
@@ -94,7 +95,7 @@ def test_sensitivity_import_is_never_the_headline(staged, tmp_path, capsys):
     rec = store.load("demo/p1", row["run"])
     assert rec["role"] == "sensitivity" and rec["label"] == "low a" and rec["config_name"] is None
     # the newest record is the sensitivity one, but status and the stage score skip it
-    assert latest_verdict(store, proj, "demo/p1")["config_name"] == "adopted"
+    assert shown(proj, "demo/p1", store).run["config_name"] == "adopted"
     sc = rp.score(proj, "demo", "paper-only", legacy=True)
     p1 = sc["panels"]["demo/p1"]
     assert p1["config"] == "adopted" and p1["pass"] is True and sc["score"]["gates_passed"] == 2

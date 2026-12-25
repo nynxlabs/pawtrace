@@ -322,6 +322,9 @@ type PanelView = {
   title: string;
   runs: number;
   latest: { id?: string; source?: string } | null;
+  note?: string;
+  gates_changed?: boolean;
+  other_run?: { run: string; config?: string; seed?: number; why: string; pass: boolean | null; n_passed: number; n_required: number } | null;
   out_of_date?: { now: [number, number]; why: string } | null;
   report: { pass: boolean; n_passed: number; n_required: number; gates: Gate[] } | null;
   overlay: string | null;
@@ -581,7 +584,12 @@ function PanelCard({ p, x, onOpen, co, reload }: { p: PaperView; x: PanelView; o
             {rep.pass ? "pass" : "fail"} {rep.n_passed}/{rep.n_required}
           </span>
         ) : (
-          <span className="pt-chip pt-mute">not checked</span>
+          <span className="pt-chip pt-mute">{x.other_run ? "no scored run" : "not checked"}</span>
+        )}
+        {x.gates_changed && !x.out_of_date && (
+          <span className="pt-chip" data-tip={`pawtrace check ${x.id} judges the run by the gates as they are now`}>
+            gates changed since
+          </span>
         )}
         {x.out_of_date && (
           <span className="pt-chip" data-tip={`${x.out_of_date.why}; pawtrace check ${x.id} saves the new verdict`}>
@@ -591,7 +599,7 @@ function PanelCard({ p, x, onOpen, co, reload }: { p: PaperView; x: PanelView; o
         <span className="pt-grow" />
         <span className="pt-muted">
           {x.runs} run{x.runs === 1 ? "" : "s"}
-          {x.latest?.id ? ` · latest ${x.latest.id}` : ""}
+          {x.latest?.id ? ` · scored on ${x.latest.id}` : ""}
         </span>
         {x.runs > 0 && (
           <button className="pt-button" onClick={draw} disabled={busy === "Drawing…"}>
@@ -600,6 +608,11 @@ function PanelCard({ p, x, onOpen, co, reload }: { p: PaperView; x: PanelView; o
         )}
       </div>
       {busy && busy !== "Drawing…" && <p className="pt-error">{busy}</p>}
+      {x.other_run && (
+        <p className="pt-muted">
+          Newest run {x.other_run.run}, {x.note}
+        </p>
+      )}
       {rep && rep.gates.length > 0 && (
         <div className="pt-scroll">
           <table className="pt-table">

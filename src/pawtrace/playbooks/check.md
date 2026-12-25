@@ -59,7 +59,7 @@ digitization **before results exist**, and verdicts on recorded runs.
    units or seeds move levels.
 3. Gates go in before the results they judge. Any later change (tolerance, window,
    new gate) gets a `history` entry with date and reason.
-4. `pawtrace check <panel>` (latest run), `--run <id>`, or `--all` for per-gate pass
+4. `pawtrace check <panel>` (the run the score reads), `--run <id>`, or `--all` for per-gate pass
    counts across runs/seeds. `--json` for agents.
 
 ## Overlay

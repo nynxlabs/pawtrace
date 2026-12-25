@@ -29,7 +29,8 @@ from .gates import CHECKS, OPS, GateConfigError
 from .panel import Panel, PanelError
 from .project import CONFIG_NAME, Project, ProjectError, git_top
 from .runs import ROLES as RUN_ROLES
-from .runs import WIRING_VERDICT, RunStore, config_hash, git_state, last_report, latest_verdict
+from .runs import WIRING_VERDICT, RunStore, config_hash, git_state, last_report
+from .shown import Shown, shown
 from .spec import Paper
 from .tasks import QUIET_DAYS
 
@@ -366,17 +367,19 @@ def _fmt_extraction(proj: Project, paper: str, man: dict[str, Any]) -> str:
 def cmd_panels(args: argparse.Namespace) -> int:
     proj = _project(args)
     store = RunStore(proj.runs_dir)
-    rows = []
+    rows, notes = [], []
     for pid in proj.panel_ids():
-        rec = latest_verdict(store, proj, pid)
-        rep = last_report(rec) if rec else None
+        sel = shown(proj, pid, store)
         try:
             title = Panel.load(proj, pid).title
         except Exception as exc:  # noqa: BLE001
             title = f"(error: {exc})"
-        rows.append({"panel": pid, "title": title, "runs": len(store.list(pid)), "latest": rec["id"] if rec else None, "pass": rep["pass"] if rep else None})
+        rows.append({"panel": pid, "title": title, "runs": sel.total, "latest": sel.label or None,
+                     "pass": sel.report["pass"] if sel.report else None, **sel.marks()})
+        notes.append(sel.note())
     text = "\n".join(
-        f"  {r['panel']:<16} {('PASS' if r['pass'] else 'FAIL') if r['pass'] is not None else '—':<5} runs={r['runs']:<3} {r['title']}" for r in rows
+        f"  {r['panel']:<16} {('PASS' if r['pass'] else 'FAIL') if r['pass'] is not None else '—':<5} runs={r['runs']:<3} {r['title']}"
+        + (f"  [{note}]" if note else "") for r, note in zip(rows, notes)
     )
     _emit(args, {"panels": rows}, text or "no panels")
     return 0
@@ -642,11 +645,25 @@ def cmd_import(args: argparse.Namespace) -> int:
     return worst
 
 
+def _pick_runs(proj: Project, panel: Panel, store: RunStore) -> Shown:
+    """The runs ``check`` and ``overlay`` take without ``--run``: what the stage score is read from, else the
+    newest other one (the caller says which)."""
+    sel = shown(proj, panel.id, store, panel)
+    if sel.carried and not sel.runs:
+        raise CliError(f"{panel.id}: its result is carried from {sel.carried}, and the runs behind it aren't here; pick one with --run")
+    if not sel.runs and sel.other is None:
+        only = f": its {sel.total} are wiring checks or sensitivity readings; pick one with --run (`pawtrace runs {panel.id}`)" if sel.total \
+            else " — `pawtrace run` or `pawtrace import` first"
+        raise CliError(f"no runs for {panel.id}{only}")
+    return sel
+
+
 def cmd_check(args: argparse.Namespace) -> int:
     proj = _project(args)
     panel = Panel.load(proj, args.panel)
     store = RunStore(proj.runs_dir)
     targets: list[tuple[str, PanelData, dict[str, Any] | None]] = []
+    sel: Shown | None = None
     if args.data:
         if panel.cfg.get("import") and not args.data.endswith(".panel.json"):
             data, _ = panel.import_artifact(args.data)
@@ -654,10 +671,15 @@ def cmd_check(args: argparse.Namespace) -> int:
             data = PanelData.load(args.data)
         targets.append((f"file:{args.data}", data, None))
     else:
-        recs = store.list(panel.id) if args.all else [store.load(panel.id, args.run)] if args.run else [store.latest(panel.id)]
-        recs = [r for r in recs if r]
-        if not recs:
-            raise CliError(f"no runs for {panel.id} — `pawtrace run` or `pawtrace import` first")
+        if args.all:
+            recs = store.list(panel.id)
+            if not recs:
+                raise CliError(f"no runs for {panel.id} — `pawtrace run` or `pawtrace import` first")
+        elif args.run:
+            recs = [store.load(panel.id, args.run)]
+        else:
+            sel = _pick_runs(proj, panel, store)
+            recs = sel.runs or [sel.other]
         targets += [(r["id"], PanelData.from_json(r["data"]), r) for r in recs]
         if not args.no_save:
             rp.assert_stage_clean(proj, panel.paper, "record checks")
@@ -679,7 +701,17 @@ def cmd_check(args: argparse.Namespace) -> int:
         text = f"{panel.id}: {n_pass}/{len(out)} runs pass\n" + "\n".join(f"  {g:<36} {c}/{len(out)}" for g, c in per_gate.items())
         _emit(args, {"panel": panel.id, "summary": summary, "runs": out}, text)
     else:
-        _emit(args, {"panel": panel.id, "runs": out}, "\n".join(_fmt_report(panel.id, o["run"], o["report"]) for o in out))
+        obj: dict[str, Any] = {"panel": panel.id, "runs": out}
+        text = "\n".join(_fmt_report(panel.id, o["run"], o["report"]) for o in out)
+        if sel is not None and sel.mean:   # the score is the mean's, not each seed's
+            mean = panel.check(sel.data).to_json()
+            obj["mean"] = mean
+            text += "\n" + _fmt_report(panel.id, sel.label, mean)
+            worst = 0 if mean["pass"] else 1
+        elif sel is not None and not sel.runs:
+            obj["not_the_score"] = sel.why
+            text += f"\nnote: this run isn't the score ({sel.why})"
+        _emit(args, obj, text)
     return worst
 
 
@@ -709,17 +741,20 @@ def cmd_overlay(args: argparse.Namespace) -> int:
     proj = _project(args)
     panel = Panel.load(proj, args.panel)
     store = RunStore(proj.runs_dir)
-    rec = store.load(panel.id, args.run) if args.run else store.latest(panel.id)
-    if not rec:
-        raise CliError(f"no runs for {panel.id}")
-    data = PanelData.from_json(rec["data"])
+    if args.run:
+        rec = store.load(panel.id, args.run)
+        label, data, report, why = rec["id"], PanelData.from_json(rec["data"]), last_report(rec), None
+    else:
+        label, data, report, why = _pick_runs(proj, panel, store).to_plot()
     if args.out:
         out = Path(args.out)
     else:
         out, _ = next_versioned(proj.images_dir / panel.paper / panel.id.split("/", 1)[1], "replication")
-    info = plot_panel(panel, data, out, report=last_report(rec))
-    info["run"] = rec["id"]
-    _emit(args, info, f"wrote {info['out']} (run {rec['id']})" + "".join(f"\nwarning: {w}" for w in info.get("warnings", [])))
+    info = plot_panel(panel, data, out, report=report)
+    info["run"] = label
+    if why:
+        info["warnings"] = [*info.get("warnings", []), f"this run isn't the score: {why}"]
+    _emit(args, info, f"wrote {info['out']} (run {label})" + "".join(f"\nwarning: {w}" for w in info.get("warnings", [])))
     return 0
 
 
@@ -1256,7 +1291,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--dry-run", action="store_true", help="seed: list what would be added")
     s.set_defaults(fn=cmd_extract)
 
-    s = sub.add_parser("panels", parents=[common], help="list panels with their latest verdict")
+    s = sub.add_parser("panels", parents=[common], help="list panels with the verdict of the run their score is read from")
     s.set_defaults(fn=cmd_panels)
 
     s = sub.add_parser("resources", parents=[common], help="what one run of a panel needs (run.resources), for a job runner")

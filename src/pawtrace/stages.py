@@ -15,7 +15,8 @@ from typing import Any
 from . import rights as rts
 from .panel import Panel
 from .project import Project
-from .runs import RunStore, last_report, latest_verdict
+from .runs import RunStore
+from .shown import shown
 from .spec import Paper
 
 STAGES = ("intake", "foundations", "gaps", "build", "run", "check", "audit")
@@ -92,7 +93,7 @@ def paper_stages(project: Project, paper_id: str, store: RunStore | None = None)
 
     # 4–6 per panel: contract, runs, latest verdicts
     pids = project.panel_ids(paper_id)
-    with_entry = imported = runs = passed = checked = 0
+    with_entry = imported = runs = passed = checked = others = 0
     for pid in pids:
         try:
             panel = Panel.load(project, pid)
@@ -103,13 +104,12 @@ def paper_stages(project: Project, paper_id: str, store: RunStore | None = None)
             with_entry += 1
         elif cfg.get("import"):
             imported += 1
-        rec = latest_verdict(store, project, pid)
-        if rec:
-            runs += 1
-            rep = last_report(rec)
-            if rep:
-                checked += 1
-                passed += bool(rep.get("pass"))
+        sel = shown(project, pid, store)
+        runs += bool(sel.runs or sel.report or sel.other)
+        others += sel.other is not None   # it ran, but nothing the score is read from: no verdict
+        if sel.report:
+            checked += 1
+            passed += bool(sel.report.get("pass"))
     n = len(pids)
     if not n:
         out += [Stage("build", "todo", "no panels"), Stage("run", "todo", "no panels"), Stage("check", "todo", "no panels")]
@@ -118,7 +118,8 @@ def paper_stages(project: Project, paper_id: str, store: RunStore | None = None)
         out.append(Stage("build", "done" if with_entry == n else "active" if with_entry or imported else "todo", build_note))
         out.append(Stage("run", "done" if runs == n else "active" if runs else "todo", f"{runs}/{n} panels have runs"))
         out.append(Stage("check", "done" if checked and passed == n else "active" if checked else "todo",
-                         f"{passed}/{n} panels pass" + (f" ({checked} checked)" if checked != n else "")))
+                         f"{passed}/{n} panels pass" + (f" ({checked} checked)" if checked != n else "")
+                         + (f", {others} with only runs the score doesn't read" if others else "")))
 
     # 7 audit: failing panels and open author questions
     failing = checked - passed

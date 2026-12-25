@@ -15,7 +15,8 @@ import yaml
 from pawtrace import replication as rp
 from pawtrace.panel import Panel, PanelError
 from pawtrace.project import Project
-from pawtrace.runs import RunStore, last_report, latest_verdict
+from pawtrace.runs import RunStore
+from pawtrace.shown import shown
 from test_replication import PANEL, _isolated_state, commit, edit_yaml, freeze, lint_errors  # noqa: F401 - the fixture isolates state
 from test_runs_cli import _git, call, jcall, make_project, run_files
 
@@ -113,7 +114,7 @@ def test_a_rerun_whose_check_cannot_run_keeps_no_old_verdict(tmp_path, capsys):
     assert run_files(root) == [f]
     rec = json.loads(f.read_text())
     assert rec["data"]["series"]["y"]["y"] == [0.0] * 10 and rec["checks"] == [] and rec["reruns"] == 2
-    assert last_report(latest_verdict(RunStore(root / "runs"), Project.find(root), "demo/p1")) is None
+    assert shown(Project.find(root), "demo/p1").report is None
     (past,) = rec["past_checks"]
     assert past["checks"][0]["report"]["pass"] is True and past["data_hash"]
 
@@ -425,6 +426,8 @@ def test_a_carried_result_keeps_what_it_was_judged_by(judged, capsys):
     assert code == 0, data
     row = data["snapshot"]["panels"]["demo/p1"]
     assert row["carried"] == "paper-only/a" and "inputs" not in row
+    sel = shown(Project.find(judged), "demo/p1")   # every other view says so too
+    assert sel.carried == "paper-only/a" and sel.report["n_passed"] == row["n_passed"] and sel.run["id"] == row["run"]
 
 
 def test_a_recorded_reference_that_moved_stops_the_carry(judged, capsys):
@@ -455,3 +458,133 @@ def test_a_preregistration_without_its_inputs_was_edited(judged, capsys):
     edit_yaml(judged, "papers/demo/prereg/p1.yaml", lambda o: o.pop("inputs"))
     (res,) = jcall(capsys, judged, "prereg", "check", "p1")[1]["panels"]
     assert any("was edited" in p["message"] for p in res["problems"])
+
+
+# -- every view shows the run the score is read from ---------------------------------------------------
+
+
+def views(capsys, root):
+    """The panel as `status`, `panels`, the paper page and the overview's tallies have it."""
+    from pawtrace.stages import paper_stages
+    from pawtrace.views import load_paper
+    from pawtrace.webui import data as wd
+
+    proj = Project.find(root)
+    (st,) = jcall(capsys, root, "status")[1]["panels"]
+    (pn,) = jcall(capsys, root, "panels")[1]["panels"]
+    (pv,) = load_paper(proj, "demo").panels
+    home = wd.home(proj)["papers"][0]["panels"]
+    check = next(s for s in paper_stages(proj, "demo", RunStore(proj.runs_dir)) if s.name == "check")
+    assert st["latest_run"] == pn["latest"] == (pv.shown.label or None)
+    assert st["pass"] is pn["pass"] is pv.verdict
+    assert st.get("other_run") == pn.get("other_run") == pv.shown.other_json()
+    assert (home["pass"], home["fail"], home["unchecked"]) == (st["pass"] is True, st["pass"] is False, st["pass"] is None)
+    assert check.state == ("todo" if st["pass"] is None else "done" if st["pass"] else "active")
+    return st
+
+
+def plotted(capsys, root):
+    return jcall(capsys, root, "overlay", "p1", "--out", str(root / "runs" / "o.png"))[1]
+
+
+@pytest.mark.parametrize("in_stage", [True, False])
+def test_a_newer_run_of_another_config_or_seed_is_not_the_verdict(tmp_path, capsys, in_stage):
+    root = make_project(tmp_path)
+    if in_stage:
+        jcall(capsys, root, "stage", "start", "demo")
+    edit_yaml(root, PANEL, lambda o: o["gates"].update(g={"check": "in_range", "value": "m", "lo": 5, "hi": 10}))
+    ours = jcall(capsys, root, "run", "p1")[1]["runs"][0]["run"]
+    for other in (["--config", "paper_only"], ["--seed", "3"], ["--set", "a=0.1"]):   # all newer, all fail
+        assert jcall(capsys, root, "run", "p1", *other)[0] == 1
+    st = views(capsys, root)
+    assert st["latest_run"] == ours and st["pass"] is True and st["runs"] == 4 and st["note"] == ""
+    assert score(root)[1]["run"] == ours
+    assert plotted(capsys, root)["run"] == ours
+    assert jcall(capsys, root, "check", "p1")[1]["runs"][0]["run"] == ours
+
+
+@pytest.mark.parametrize(("argv", "why"), [
+    (["--config", "paper_only", "--seed", "1"], "config paper_only, not adopted"),
+    (["--seed", "3"], "seed 3, not 0"),
+    (["--set", "a=9.0"], "it ran with a: 9.0 (now 2.0)")])
+def test_a_panel_with_only_other_runs_has_no_verdict_but_names_them(tmp_path, capsys, argv, why):
+    root = make_project(tmp_path)
+    run = jcall(capsys, root, "run", "p1", *argv)[1]["runs"][0]["run"]   # passes its gates
+    st = views(capsys, root)
+    assert st["latest_run"] is None and st["n_passed"] is None and st["failing"] == []
+    assert st["other_run"]["run"] == run and st["other_run"]["why"] == why and st["other_run"]["pass"] is True
+    assert st["note"] == f"not the score ({why}): PASS 1/1"
+    assert f"not the score ({why}): PASS 1/1" in call(capsys, "panels", "--project", str(root))[1]
+    assert any(why in w for w in plotted(capsys, root)["warnings"])
+    assert jcall(capsys, root, "check", "p1")[1]["not_the_score"] == why
+
+
+def test_wiring_checks_are_never_shown_or_plotted(tmp_path, capsys):
+    root = make_project(tmp_path)
+    edit_yaml(root, PANEL, lambda o: o["run"].update(wiring_only=["smoke"], configs={**o["run"]["configs"], "smoke": {"a": 9.0}}))
+    wired = jcall(capsys, root, "run", "p1", "--config", "smoke")[1]["runs"][0]["run"]
+    st = views(capsys, root)
+    assert st["latest_run"] is None and "other_run" not in st and st["runs"] == 1
+    for cmd in ("check", "overlay"):
+        code, data = jcall(capsys, root, cmd, "p1")
+        assert code == 2 and "wiring checks" in data["error"] and "--run" in data["error"]
+    assert jcall(capsys, root, "check", "p1", "--run", wired)[0] == 0
+
+
+def test_a_verdict_of_edited_gates_is_marked_until_checked_again(tmp_path, capsys):
+    root = make_project(tmp_path)
+    jcall(capsys, root, "run", "p1")
+    assert "gates_changed" not in views(capsys, root)
+    edit_yaml(root, PANEL, lambda o: o["gates"]["g"].update(min=50))
+    st = views(capsys, root)
+    assert st["pass"] is True and st["gates_changed"] is True and "gates changed since" in st["note"]
+    assert "PASS (old gates)" in call(capsys, "status", "--project", str(root))[1]
+    assert jcall(capsys, root, "check", "p1")[0] == 1
+    st = views(capsys, root)
+    assert st["pass"] is False and "gates_changed" not in st
+
+
+def test_a_mean_is_shown_as_the_mean(tmp_path, capsys):
+    root = make_project(tmp_path)
+    edit_yaml(root, PANEL, lambda o: (o["run"].update(seeds=[0, 1], headline="mean", default_config="paper_only"),
+                                      o["gates"]["g"].update(min=4.9)))
+    jcall(capsys, root, "run", "p1", "--seed", "1")   # alone: 5.5, passes; seed 0: 4.5, fails; the mean: 5.0, passes
+    st = views(capsys, root)
+    assert st["pass"] is None and "the mean also needs seed 0" in st["note"]
+    assert jcall(capsys, root, "run", "p1", "--seed", "0")[0] == 1
+    st = views(capsys, root)
+    assert st["latest_run"] == "mean of seeds 0-1" and st["pass"] is True and len(st["scored_runs"]) == 2
+    assert score(root)[1]["pass"] is True and plotted(capsys, root)["run"] == "mean of seeds 0-1"
+    code, data = jcall(capsys, root, "check", "p1")
+    assert code == 0 and data["mean"]["pass"] is True and [r["report"]["pass"] for r in data["runs"]] == [False, True]
+    edit_yaml(root, PANEL, lambda o: o["gates"]["g"].update(min=5.1))   # judged when shown: nothing to mark
+    st = views(capsys, root)
+    assert st["pass"] is False and "gates_changed" not in st
+
+
+def test_runs_of_the_stage_before_are_named_not_scored(staged, capsys):
+    jcall(capsys, staged, "run", "p1")
+    commit(staged)
+    freeze(capsys, staged, "a")
+    assert views(capsys, staged)["pass"] is True
+    assert jcall(capsys, staged, "stage", "open", "demo", "--stage", "code", "--reason", "nothing to look up")[0] == 0
+    st = views(capsys, staged)
+    assert st["pass"] is None and st["other_run"]["why"] == "from the paper-only stage, not code"
+
+
+def test_the_web_overlay_draws_the_scored_run(tmp_path, capsys):
+    from types import SimpleNamespace
+
+    from pawtrace.webui.server import BadRequest, UiState
+
+    root = make_project(tmp_path)
+    ours = jcall(capsys, root, "run", "p1")[1]["runs"][0]["run"]
+    jcall(capsys, root, "run", "p1", "--config", "paper_only")
+    me = SimpleNamespace(project=lambda co: Project.find(root), lock=mock.MagicMock(), file_ref=lambda *a: None,
+                         files=SimpleNamespace(url=lambda p: str(p)))
+    out = UiState.overlay(me, "0", "demo/p1")
+    assert out["run"] == ours and out["warnings"] == []
+    for f in run_files(root):
+        f.unlink()
+    with pytest.raises(BadRequest):
+        UiState.overlay(me, "0", "demo/p1")

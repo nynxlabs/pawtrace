@@ -5,6 +5,7 @@ from rich.text import Text
 from textual.widgets import Static
 
 from . import brand
+from ..shown import Shown
 
 STATE_GLYPH = {"done": brand.PASS, "active": brand.PARTIAL, "todo": brand.FAIL, "off": brand.NONE}
 
@@ -13,10 +14,13 @@ def glyph(state: str) -> str:
     return STATE_GLYPH.get(state, "?")
 
 
-def verdict_text(verdict: bool | None, score: str = "") -> Text:
-    """PASS reads plain, FAIL reverse video: shape and weight, never hue."""
+def verdict_text(verdict: bool | None, score: str = "", shown: Shown | None = None) -> Text:
+    """PASS reads plain, FAIL reverse video: shape and weight, never hue. ``shown`` adds what the verdict
+    leaves out: gates edited since, or runs that aren't the score."""
     if verdict is None:
-        return Text("—", style="dim")
+        return Text("— no scored run" if shown and shown.other else "—", style="dim")
+    if shown and shown.gates_changed:
+        score += ", old gates"
     if verdict:
         return Text(f"{brand.PASS} pass {score}".rstrip())
     return Text(f" FAIL {score} ", style="reverse")

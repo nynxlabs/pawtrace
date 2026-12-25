@@ -372,20 +372,20 @@ def test_panels_lists_latest_verdict(tmp_path, capsys):
     jcall(capsys, root, "run", "p1", "--config", "paper_only")
     _, data1 = jcall(capsys, root, "panels")
     row = data1["panels"][0]
-    assert row["runs"] == 1
-    assert row["pass"] is False
-    assert row["latest"]
+    assert row["runs"] == 1 and row["latest"] is None and row["pass"] is None   # adopted is the scored config
+    assert row["other_run"]["config"] == "paper_only" and row["other_run"]["pass"] is False
+    jcall(capsys, root, "run", "p1")
+    row = jcall(capsys, root, "panels")[1]["panels"][0]
+    assert row["runs"] == 2 and row["latest"] and row["pass"] is True and "other_run" not in row
 
 
 def test_panels_latest_is_the_most_recent_run(tmp_path, capsys):
-    """`latest` must be the run made last, even if two runs land in the same second."""
+    """Of the runs a score may be read from, `latest` is the one made last, even if two land in the same second."""
     root = make_project(tmp_path)
-    jcall(capsys, root, "run", "p1", "--config", "adopted")
-    jcall(capsys, root, "run", "p1", "--config", "paper_only")  # made last: fails
-    _, data = jcall(capsys, root, "panels")
-    assert data["panels"][0]["pass"] is False
-    _, checked = jcall(capsys, root, "check", "p1")
-    assert checked["runs"][0]["report"]["pass"] is False
+    ids = [jcall(capsys, root, "run", "p1", "--set", f"workers={n}")[1]["runs"][0]["run"] for n in (1, 2)]
+    assert ids[0] != ids[1]
+    assert jcall(capsys, root, "panels")[1]["panels"][0]["latest"] == ids[1]
+    assert jcall(capsys, root, "check", "p1")[1]["runs"][0]["run"] == ids[1]
 
 
 def test_check_default_uses_latest(tmp_path, capsys):
@@ -461,7 +461,9 @@ def test_import_failing_artifact_exits_one(tmp_path, capsys):
 
 def test_status_text_and_json(tmp_path, capsys):
     root = make_project(tmp_path)
-    jcall(capsys, root, "run", "p1", "--config", "paper_only")
+    edit = root / "papers/demo/panels/p1.yaml"
+    edit.write_text(edit.read_text().replace("min: 5", "min: 50"))
+    jcall(capsys, root, "run", "p1")
     code, out, _ = call(capsys, "status", "--project", str(root))
     assert code == 0
     assert "## Panels" in out

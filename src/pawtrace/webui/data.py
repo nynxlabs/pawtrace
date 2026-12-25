@@ -18,7 +18,8 @@ from .. import rights as rts
 from ..panel import Panel
 from ..project import CONFIG_NAME, Project
 from ..questions import status_of
-from ..runs import RunStore, last_report, latest_verdict
+from ..runs import RunStore
+from ..shown import shown
 from ..spec import CANDIDATE, ITEM_STATUS, Paper
 from ..views import latest_png, load_paper, paper_figure
 from . import notes as nts
@@ -141,8 +142,7 @@ def home(project: Project) -> dict[str, Any]:
         n_pass = n_fail = n_unchecked = 0
         pids = project.panel_ids(pid)
         for panel_id in pids:
-            rec = latest_verdict(store, project, panel_id)
-            rep = last_report(rec) if rec else None
+            rep = shown(project, panel_id, store).report
             if rep is None:
                 n_unchecked += 1
             elif rep.get("pass"):
@@ -217,11 +217,12 @@ def paper_view(project: Project, paper_id: str, files: Files) -> dict[str, Any]:
             cfg = Panel.load(project, p.id).cfg
         except Exception:
             cfg = {}
-        latest = p.latest or {}
+        latest = {**p.latest, "id": p.shown.label} if p.latest and p.shown else {}
         panels.append({
             "id": p.id, "title": p.title, "runs": p.runs,
             "latest": {k: latest.get(k) for k in ("id", "source", "created", "date", "config", "seed") if latest.get(k) is not None} or None,
             "report": _report(p.report),
+            "note": p.note, **(p.shown.marks() if p.shown else {}),
             "out_of_date": stale.get(p.id),  # the saved verdict, judged again now, came out differently
             "overlay": files.url(p.ours_png) if p.ours_png else None,
             "overlay_name": p.ours_png.name if p.ours_png else None,

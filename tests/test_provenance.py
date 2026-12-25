@@ -459,7 +459,8 @@ def test_printed_numbers_need_no_review(root, capsys):
 
 def test_old_smoke_records_are_wiring_checks_by_config_name(root, capsys):
     """Records made before the flag existed (or before a config joined run.wiring_only) still drop out."""
-    from pawtrace.runs import RunStore, is_wiring, latest_verdict
+    from pawtrace.runs import RunStore, is_wiring
+    from pawtrace.shown import shown
 
     settle_all(root)
     edit_panel(root, lambda c: c["run"].update(configs={**c["run"]["configs"], "smoke": {"a": 0.1}}))
@@ -468,7 +469,7 @@ def test_old_smoke_records_are_wiring_checks_by_config_name(root, capsys):
     proj = Project.find(root)
     (rec,) = RunStore(proj.runs_dir).list("demo/p2")
     assert "wiring_only" not in rec and is_wiring(rec, ["smoke"])
-    assert latest_verdict(RunStore(proj.runs_dir), proj, "demo/p2") is None
+    assert shown(proj, "demo/p2").run is None and shown(proj, "demo/p2").other is None
     code, data = jcall(capsys, root, "panels")
     assert next(p for p in data["panels"] if p["panel"] == "demo/p2")["latest"] is None
 
