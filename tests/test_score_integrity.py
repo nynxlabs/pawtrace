@@ -287,3 +287,41 @@ def test_the_guard_sees_a_snapshot_moved_away(staged, capsys):
     (staged / "elsewhere").mkdir()
     _git(staged, "mv", "papers/demo/stages/paper-only--a.yaml", "elsewhere/a.yaml")
     assert any("paper-only--a.yaml: a frozen snapshot can't change" in p for p in rp.guard_staged(Project.find(staged)))
+
+
+# -- preregistration and reruns ----------------------------------------------------------------------
+
+
+def test_a_preregistration_shows_reruns(judged, capsys):
+    jcall(capsys, judged, "modules", "enable", "preregistration")
+    jcall(capsys, judged, "run", "p1", "--seed", "100")
+    jcall(capsys, judged, "prereg", "freeze", "p1", "--seeds", "100-101", "--force")
+    commit(judged)
+    jcall(capsys, judged, "run", "p1", "--seed", "101")
+    jcall(capsys, judged, "run", "p1", "--seed", "101")
+    (res,) = jcall(capsys, judged, "prereg", "check", "p1")[1]["panels"]
+    assert any("seed 101 was run 2 times" in p["message"] for p in res["problems"])
+    assert [r["reruns"] for r in res["final_runs"]] == [1]
+
+
+def test_a_rerun_never_makes_a_used_seed_fresh(judged, capsys):
+    jcall(capsys, judged, "modules", "enable", "preregistration")
+    jcall(capsys, judged, "run", "p1", "--seed", "100")
+    store = RunStore(judged / "runs")
+    (rec,) = [r for r in store.list("demo/p1") if r["seed"] == 100]
+    jcall(capsys, judged, "prereg", "freeze", "p1", "--seeds", "100-101", "--force")
+    # the same record again, after the freeze: a new created_at, the first one kept
+    store.record_run("demo/p1", Panel.load(Project.find(judged), "p1").run(None, 100)[0], seed=100,
+                     config_name="adopted", config={"a": 2.0}, git=rec["git"])
+    (res,) = jcall(capsys, judged, "prereg", "check", "p1")[1]["panels"]
+    assert any("reserved seed 100 was used before the preregistration" in p["message"] for p in res["problems"])
+    assert res["final_runs"] == []
+
+
+def test_a_preregistration_ignores_keys_that_cannot_change_a_result(judged, capsys):
+    jcall(capsys, judged, "modules", "enable", "preregistration")
+    jcall(capsys, judged, "prereg", "freeze", "p1", "--seeds", "100")
+    edit_yaml(judged, PANEL, lambda o: o["run"]["configs"]["adopted"].update(workers=8))
+    jcall(capsys, judged, "run", "p1", "--seed", "100")
+    (res,) = jcall(capsys, judged, "prereg", "check", "p1")[1]["panels"]
+    assert not any(p["level"] == "error" for p in res["problems"]) and len(res["final_runs"]) == 1

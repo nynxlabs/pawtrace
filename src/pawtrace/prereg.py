@@ -27,7 +27,7 @@ checked, or on a reference that doesn't say where its numbers came from
   a reserved seed used before the freeze; a final run checked with other gates or run with
   another config; the file edited by hand
 * warnings — runs after the freeze on seeds outside the reserved set (not final runs);
-  a reserved seed run more than once (pick one and say which); imported records on reserved
+  a reserved seed run more than once, on one record or several (pick one and say which); imported records on reserved
   seeds (an import can't show when it ran); final runs from a dirty tree or never checked
 """
 from __future__ import annotations
@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -45,7 +46,7 @@ from .gates import gates_hash, validate
 from .panel import Panel
 from .project import Project
 from .provenance import freeze_blockers
-from .runs import RunStore, config_hash, git_state, is_wiring, now
+from .runs import NEUTRAL_KEYS, RunStore, config_changed, config_hash, git_state, is_wiring, now, result_hash
 from .spec import Paper
 
 HEADER = (
@@ -244,19 +245,32 @@ def _latest_check(rec: dict[str, Any]) -> dict[str, Any] | None:
     return checks[-1] if checks else None
 
 
-def final_records(pr: dict[str, Any], records: list[dict[str, Any]], wiring: Any = ()) -> list[dict[str, Any]]:
+def _first_ran(rec: dict[str, Any]) -> datetime | None:
+    """When a record's seed was first used: a rerun keeps its record, with a new ``created_at``."""
+    return _ts(rec.get("first_created_at") or rec.get("created_at"))
+
+
+def _other_config(pr: dict[str, Any], rec: dict[str, Any], neutral: Iterable[str]) -> bool:
+    """The record didn't run with the frozen config (keys that can't change a result aside)."""
+    if pr.get("config_hash") is None or rec.get("config_hash") == pr["config_hash"]:
+        return False
+    return not isinstance(pr.get("config"), dict) or config_changed(rec, pr["config"], neutral) is not None
+
+
+def final_records(pr: dict[str, Any], records: list[dict[str, Any]], wiring: Any = (),
+                  neutral: Iterable[str] = NEUTRAL_KEYS) -> list[dict[str, Any]]:
     """Records that count as final runs: run (not imported) on a reserved seed after the freeze,
     with the frozen config."""
     reserved = set(parse_seeds(pr["seeds"]["reserved"]))
     t0 = _ts(pr.get("frozen_at"))
     out = []
     for r in records:
-        t = _ts(r.get("created_at"))
+        t = _first_ran(r)
         if r.get("source") != "run" or is_wiring(r, wiring) or r.get("seed") is None or int(r["seed"]) not in reserved:
             continue
         if t0 is None or t is None or t < t0:
             continue
-        if pr.get("config_hash") is not None and r.get("config_hash") != pr["config_hash"]:
+        if _other_config(pr, r, neutral):
             continue
         out.append(r)
     return out
@@ -301,7 +315,9 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
     if pr.get("config_hash") is not None:
         if name not in cfgs:
             add("error", f"frozen config {name!r} is gone from the panel")
-        elif config_hash(cfgs[name]) != pr["config_hash"]:
+        elif config_hash(cfgs[name]) != pr["config_hash"] and not (
+                isinstance(pr.get("config"), dict)
+                and result_hash(cfgs[name], panel.neutral_keys()) == result_hash(pr["config"], panel.neutral_keys())):
             add("error", f"config {name!r} changed since the preregistration")
     paper = Paper(panel.paper, project.paper_dir(panel.paper))
     if _hash(_deviations(paper)) != pr.get("deviations_hash"):
@@ -313,7 +329,7 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
     outside = []
     for r in records:
         seed = r.get("seed")
-        t = _ts(r.get("created_at"))
+        t = _first_ran(r)
         after = t0 is not None and t is not None and t >= t0
         if seed is None or int(seed) not in rset:
             if after:
@@ -326,7 +342,7 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
         if not after:
             add("error", f"run {r['id']}: reserved seed {seed} was used before the preregistration — it isn't fresh")
             continue
-        if pr.get("config_hash") is not None and r.get("config_hash") != pr["config_hash"]:
+        if _other_config(pr, r, panel.neutral_keys()):
             add("error", f"run {r['id']}: reserved seed {seed} run with config {r.get('config_name')!r} ({r.get('config_hash')}), not the frozen {name!r} — that seed is spent")
             continue
         chk = _latest_check(r)
@@ -336,6 +352,9 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
             add("error", f"final run {r['id']}: last checked with gates {chk.get('gates_hash')}, preregistered {frozen}")
         if (r.get("git") or {}).get("dirty"):
             add("warn", f"final run {r['id']} ran from a dirty tree")
+        if r.get("reruns"):
+            add("warn", f"final run {r['id']}: reserved seed {seed} was run {int(r['reruns']) + 1} times and only the last result is kept"
+                + (" (an earlier one gave other data: its checks are under past_checks)" if r.get("past_checks") else "") + " — say so")
         final.setdefault(seed, []).append(r)
     for seed, rs in sorted(final.items()):
         if len(rs) > 1:
@@ -348,7 +367,8 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
         r = rs[-1]
         chk = _latest_check(r) or {}
         rep = chk.get("report") or {}
-        rows.append({"seed": seed, "run": r["id"], "pass": rep.get("pass") if rep else None, "gates_hash": chk.get("gates_hash")})
+        rows.append({"seed": seed, "run": r["id"], "pass": rep.get("pass") if rep else None, "gates_hash": chk.get("gates_hash"),
+                     "reruns": int(r.get("reruns") or 0)})
     return {
         "panel": panel_id,
         "preregistered": True,
