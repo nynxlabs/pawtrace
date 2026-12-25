@@ -122,10 +122,10 @@ def panel_stats(
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     unchecked: list[str] = []
     stale: list[str] = []
-    wiring: list[str] = []
+    plumbing: list[str] = []
     for rec in records:
         if is_wiring(rec, wiring):  # a wiring check: its verdict means nothing
-            wiring.append(rec["id"])
+            plumbing.append(rec["id"])
             continue
         if rec.get("role") == "sensitivity":  # a labelled reading: its own group, never the config's
             name = f"sensitivity: {rec.get('label')}"
@@ -148,8 +148,8 @@ def panel_stats(
     hints = []
     if stale:
         hints.append(f"{len(stale)} record(s) were last checked with other gates — `pawtrace check {panel_id} --all` re-checks them")
-    if wiring:
-        hints.append(f"{len(wiring)} wiring-check record(s) left out (run.wiring_only: verdict not meaningful)")
+    if plumbing:
+        hints.append(f"{len(plumbing)} wiring-check record(s) left out (run.wiring_only: verdict not meaningful)")
     if unchecked:
         hints.append(f"{len(unchecked)} record(s) were never checked — `pawtrace check {panel_id} --all`")
     return {

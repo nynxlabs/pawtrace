@@ -391,3 +391,12 @@ def test_a_blank_required_leaves_the_gate_required(staged, capsys):
     assert jcall(capsys, staged, "run", "p1", "--config", "paper_only")[0] == 1
     total, row = score(staged, config="paper_only")
     assert (total["gates_passed"], total["gates_required"]) == (0, 1) and row["failing"] == ["g"]
+
+
+def test_seed_stats_leave_out_a_config_listed_as_wiring_later(tmp_path, capsys):
+    root = make_project(tmp_path)
+    jcall(capsys, root, "modules", "enable", "seed-stats")
+    jcall(capsys, root, "run", "p1", "--config", "paper_only")
+    edit_yaml(root, PANEL, lambda o: o["run"].update(wiring_only=["paper_only"]))
+    (st,) = jcall(capsys, root, "seed-stats", "p1")[1]["panels"]
+    assert st["configs"] == [] and any("1 wiring-check record" in h for h in st["hints"])
