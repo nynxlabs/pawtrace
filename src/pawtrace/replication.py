@@ -19,7 +19,8 @@ Files, all under ``papers/<paper>/stages/`` and written by the tool (never by ha
       paper, stage, name, base, late?: true, blind?: true, frozen_at, actor?, commit, tag, note?,
       items: {id: hash}, entries: {id: hash}, questions: {id: hash},
       item_info: {id: {status, stage?}}, entry_info: {id: {item, type, source, status, stage?, revises?, contradicts_paper?, hint?}},
-      open_items: [...], panels: {panel: {gates_hash, configs: {name: hash}, run?, seed?, n_passed, n_required, pass?,
+      open_items: [...], panels: {panel: {gates_hash, configs: {name: hash},
+                                          inputs: {references: {name: hash}, seeds, headline, default_config, neutral_keys}, run?, seed?, n_passed, n_required, pass?,
                                           headline?: mean, seeds?, seed_set?, seeds_passing?, spread?, missing_seeds?,
                                           sensitivity?: [{label, n_passed, n_required, pass, skipped, ...}]}},
       score: {gates_passed, gates_required, panels_passed, panels_run, panels, side_panels?}, hash
@@ -31,7 +32,8 @@ question and panel gate config, the commit it was taken at, and a git tag on the
 it. Once a later stage opens on top of it (``current.yaml: base``), lint refuses any change to what
 it froze: later stages add new items and entries (``stage: code``) that point back with
 ``revises: [<entry id>]``, and record where the code disagrees with the paper with
-``contradicts_paper: "<what each says>"``. Gates can't change across stages, so the scores line
+``contradicts_paper: "<what each says>"``. Gates can't change across stages, nor the
+references they read, the seeds or how those combine, so the scores line
 up: ``paper-only 12/20 → similar-work 14/20 → code 16/20 → authors 19/20``. Snapshots of the stage still open may
 follow each other (a first pass, then a best effort); only earlier stages are locked.
 
@@ -526,7 +528,7 @@ def _carry(row: dict[str, Any], under: dict[str, Any], pid: str, config: str | N
             and (was.get("configs") or {}).get(str(config)) == row["configs"].get(str(config))
             and was.get("headline", "first-seed") == mode and (seed is None or was.get("seed") == seed))
     if same:
-        row.update({k: v for k, v in was.items() if k not in ("gates_hash", "configs", "sensitivity", "scored", "skipped_runs")})
+        row.update({k: v for k, v in was.items() if k not in ("gates_hash", "configs", "sensitivity", "scored", "skipped_runs", "inputs")})
         row.pop("missing_seeds", None)
         row["carried"] = was.get("carried") or snap_id(under)
     return same
@@ -1130,6 +1132,11 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
                          + "\n  ".join(f"{pid}: seeds {', '.join(map(str, ms))}" + "".join(f"\n    {x}" for x in score_notes(sc["panels"][pid]))
                                        for pid, ms in partial.items())
                          + "\n(record them, list fewer seeds in run.seeds, or freeze one seed with --seed)")
+    for pid, row in sc["panels"].items():
+        try:
+            row["inputs"] = Panel.load(project, pid).score_inputs()
+        except Exception as exc:  # noqa: BLE001 - a missing or broken reference file, bad seeds
+            raise StageError(f"{pid}: can't record what its score rests on: {exc}") from exc
     rec: dict[str, Any] = {
         "paper": paper, "stage": st, "name": name, "base": cur.get("base"), **({"late": True} if cur.get("late") else {}), **({"blind": True} if later else {}),
         "frozen_at": when or now(), "actor": actor(), "commit": content_commit, "tag": tag,
@@ -1259,10 +1266,15 @@ def frozen_problems(project: Project, paper: str, view: Project | None = None) -
             continue
         if fp.get("gates_hash") and panel.check_hash() != fp["gates_hash"]:
             add("error", f"panel {pid}: gates changed since {sid}; every stage is judged by the same gates (fix the gate in a new panel, or ask)")
+        for what, msg in panel.input_changes(fp.get("inputs") or {}):
+            add("warn" if what in _MAY_CHANGE else "error", f"panel {pid}: {msg} since {sid}"
+                + ("" if what in _MAY_CHANGE else "; every stage is judged by the same references and seeds (put them back, or ask)"))
         now_cfg = panel_configs(panel)
         for cname, h in (fp.get("configs") or {}).items():
             if now_cfg.get(cname) != h:
                 add("error", f"panel {pid}: config {cname} is frozen in {sid}; add a new config for {stage} instead")
+
+    _open_stage_changes(cp, snaps, stage, chain, add)
 
     entry_ids = {str(e.get("id")) for e in p.entries}
     for kind, rows in (("item", p.items), ("ledger entry", p.entries)):
@@ -1296,6 +1308,33 @@ def frozen_problems(project: Project, paper: str, view: Project | None = None) -
         _lint_similar_work(cp, paper, cur, p, frozen_entries, add)
     _add_lock(project, paper, add)
     return out
+
+
+# A later stage may score another config than the one frozen; references only drawn, and keys called
+# neutral, move no frozen score. The rest is what every stage is judged by.
+_MAY_CHANGE = ("overlay", "default_config", "neutral_keys")
+
+
+def _open_stage_changes(cp: Project, snaps: list[dict[str, Any]], stage: str, chain: list[dict[str, Any]], add: Any) -> None:
+    """The open stage isn't locked, but its newest snapshot's score is out of date once its references,
+    seeds or headline change: say so."""
+    earlier = {snap_id(s) for s in chain}
+    mine = [s for s in snaps if s.get("stage") == stage and snap_id(s) not in earlier]
+    for pid, row in ((mine[-1].get("panels") or {}) if mine else {}).items():
+        try:
+            panel = Panel.load(cp, pid)
+        except Exception:  # noqa: BLE001 - shows in panel lint
+            continue
+        for what, msg in panel.input_changes(row.get("inputs") or {}):
+            if what not in _MAY_CHANGE:
+                add("warn", f"panel {pid}: {msg} since {snap_id(mine[-1])}, so that score no longer stands for the panel as it is "
+                            "(freeze again under a new name)")
+
+
+def _recorded(snap: dict[str, Any]) -> str:
+    """Whether a snapshot says what its scores rest on (references, seeds, headline, default config).
+    One from before pawtrace kept that is as good as it was; it just can't be checked."""
+    return "recorded" if all("inputs" in r for r in (snap.get("panels") or {}).values()) else "not recorded"
 
 
 def _add_lock(project: Project, paper: str, add: Any) -> None:
@@ -1603,7 +1642,7 @@ def report(project: Project, paper: str) -> dict[str, Any]:
     if cur and _in_blind_pass(project, paper, cur):
         raise LockError(f"{paper}: this branch is doing a blind pass, and the report shows what the later stages found. "
                         "Freeze, then read it from another checkout.")
-    snaps = [{k: v for k, v in s.items() if not k.startswith("_")} for s in all_snapshots(project, paper)]
+    snaps = [{**{k: v for k, v in s.items() if not k.startswith("_")}, "inputs": _recorded(s)} for s in all_snapshots(project, paper)]
     cols = list(snaps)
     if cur is not None:
         p = Paper(paper, project.paper_dir(paper))
@@ -1622,7 +1661,7 @@ def report(project: Project, paper: str) -> dict[str, Any]:
         changes.append(_diff(prev, c))
     panels = sorted({pid for c in cols for pid in (c.get("panels") or {})})
     return {"paper": paper, "current": cur, "columns": [{k: c.get(k) for k in
-            ("stage", "name", "base", "late", "blind", "frozen_at", "commit", "tag", "note", "score", "live") if c.get(k) is not None}
+            ("stage", "name", "base", "late", "blind", "frozen_at", "commit", "tag", "note", "score", "live", "inputs") if c.get(k) is not None}
             for c in cols], "panels": {pid: [_panel_cell(c, pid) for c in cols] for pid in panels},
             "changes": changes}
 
@@ -1719,6 +1758,10 @@ def render_report(rep: dict[str, Any]) -> str:
                 row.append(txt)
         lines.append(f"| {pid} | " + " | ".join(row) + " |")
     lines += ["| **total** | " + " | ".join(_fmt_score(c.get("score")) for c in cols) + " |", ""]
+    old = [x for x, c in zip(labels, cols) if c.get("inputs") == "not recorded"]
+    if old:
+        lines += [f"References, seeds and headline at the freeze: not recorded for {', '.join(old)} (frozen before pawtrace "
+                  "kept them), so nothing can say whether they changed since.", ""]
     sens = [(h, pid, x) for pid, cells in rep["panels"].items() for h, cell in zip(heads, cells)
             for x in ((cell or {}).get("sensitivity") or [])]
     if sens:
@@ -1784,7 +1827,7 @@ def status(project: Project, paper: str) -> dict[str, Any]:
         "paper": paper, "staged": cur is not None, "current": cur,
         "snapshots": [{"id": snap_id(s), **{k: True for k in ("late", "blind") if s.get(k)}, "label": snap_label(s),
                        "frozen_at": s.get("frozen_at"), "commit": s.get("commit"), "tag": s.get("tag"),
-                       "score": s.get("score"), "here": "_file" in s} for s in snaps],
+                       "score": s.get("score"), "inputs": _recorded(s), "here": "_file" in s} for s in snaps],
         "exposures": exposures(project, paper),
         "exposed_here": exposure_reasons(project, paper),
         "similar_work": exposures(project, paper, SIMILAR),

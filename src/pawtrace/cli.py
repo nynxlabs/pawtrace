@@ -1069,7 +1069,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
                 for s in r["snapshots"]:
                     sc = s.get("score") or {}
                     lines.append(f"  {s['label']:<28} {sc.get('gates_passed', '?')}/{sc.get('gates_required', '?')} gates  "
-                                 f"{str(s.get('commit') or '')[:12]}  {s.get('tag') or ''}{'' if s['here'] else '  (other branch)'}")
+                                 f"{str(s.get('commit') or '')[:12]}  {s.get('tag') or ''}{'' if s['here'] else '  (other branch)'}"
+                                 + ("" if s["inputs"] == "recorded" else "  (references and seeds: not recorded)"))
                 if r["blind"]:
                     lines.append("  (later stages are left out: this branch is doing a blind pass)")
                 for e in r["exposed_here"]:

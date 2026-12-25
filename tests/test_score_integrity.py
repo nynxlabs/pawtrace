@@ -9,6 +9,7 @@ import json
 from unittest import mock
 
 import pytest
+import yaml
 
 from pawtrace import replication as rp
 from pawtrace.panel import Panel, PanelError
@@ -142,3 +143,107 @@ def test_freeze_refuses_what_run_refuses(staged, capsys):
     edit_yaml(staged, PANEL, lambda o: o["gates"]["g"]["source"].update(by="human"))
     commit(staged)
     assert freeze(capsys, staged, "a")[0] == 0
+
+
+# -- what a freeze was judged against --------------------------------------------------------------
+
+
+REF = "papers/demo/ref.json"
+
+
+@pytest.fixture
+def judged(staged, capsys):
+    """p1 judged against a reference (our mean, 9, is above the paper's), run and committed."""
+    (staged / REF).write_text(json.dumps({"series": {"p": {"xy": {"x": [0, 1, 2], "y": [5.0, 6.0, 7.0]}}}}))
+
+    def cfg(o):
+        o["references"] = {"paper": {"path": REF, "source": "text"}, "drawn": {"path": REF, "source": "text"}}
+        o["metrics"]["p"] = {"op": "window_mean", "of": "ref.paper"}
+        o["gates"]["r"] = {"check": "greater_than", "a": "m", "b": "p", "why": "above the paper"}
+    edit_yaml(staged, PANEL, cfg)
+    assert jcall(capsys, staged, "run", "p1")[0] == 0
+    commit(staged)
+    return staged
+
+
+def drop_inputs(root):
+    """Make the frozen snapshot look like one from before pawtrace recorded the inputs."""
+    path = root / "papers/demo/stages/paper-only--a.yaml"
+    old = yaml.safe_load(path.read_text())
+    for row in old["panels"].values():
+        row.pop("inputs", None)
+    old["hash"] = rp.record_hash(old)
+    path.write_text(yaml.safe_dump(old, sort_keys=False))
+    commit(root, "an old snapshot")
+    _git(root, "tag", "-f", "-a", old["tag"], "-m", "old")
+
+
+CHANGES = {
+    "reference": (lambda r: (r / REF).write_text(json.dumps({"series": {"p": {"xy": {"x": [0, 1, 2], "y": [1.0, 1.0, 1.0]}}}})), "reference paper changed"),
+    "seeds": (lambda r: edit_yaml(r, PANEL, lambda o: o["run"].update(seeds=[3])), "run.seeds changed ([0] → [3])"),
+    "headline": (lambda r: edit_yaml(r, PANEL, lambda o: o["run"].update(headline="mean")), "run.headline changed"),
+}
+
+
+@pytest.mark.parametrize("what", CHANGES)
+def test_a_later_stage_cannot_move_what_a_freeze_was_judged_by(judged, capsys, what):
+    change, msg = CHANGES[what]
+    assert freeze(capsys, judged, "a")[0] == 0
+    assert jcall(capsys, judged, "stage", "open", "demo", "--stage", "code", "--reason", "nothing to look up")[0] == 0
+    commit(judged)
+    assert lint_errors(capsys, judged)[1] == []
+    change(judged)
+    assert any(msg in m and "paper-only/a" in m for m in lint_errors(capsys, judged)[1])
+    # a snapshot that never recorded them is only that: not recorded
+    drop_inputs(judged)
+    assert not any(msg in m for m in lint_errors(capsys, judged)[1])
+    assert jcall(capsys, judged, "stage", "status", "demo")[1]["papers"][0]["snapshots"][0]["inputs"] == "not recorded"
+    assert "not recorded for paper-only/a" in call(capsys, "stage", "report", "demo", "--project", str(judged))[1]
+
+
+def test_the_open_stage_only_warns(judged, capsys):
+    assert freeze(capsys, judged, "a")[0] == 0
+    CHANGES["reference"][0](judged)
+    code, data = jcall(capsys, judged, "lint")
+    got = [p for p in data["problems"] if "reference paper changed" in p["message"]]
+    assert [p["level"] for p in got] == ["warn"] and not any("drawn" in p["message"] for p in data["problems"])
+
+
+def test_a_later_stage_may_score_another_default_config(judged, capsys):
+    assert freeze(capsys, judged, "a")[0] == 0
+    jcall(capsys, judged, "stage", "open", "demo", "--stage", "code", "--reason", "nothing to look up")
+    edit_yaml(judged, PANEL, lambda o: o["run"].update(default_config="paper_only"))
+    code, data = jcall(capsys, judged, "lint")
+    assert [p["level"] for p in data["problems"] if "the default config changed" in p["message"]] == ["warn"]
+
+
+def test_a_freeze_needs_readable_references(judged, capsys):
+    (judged / REF).unlink()
+    edit_yaml(judged, PANEL, lambda o: o["run"].update(seeds=[5]))   # no run there: nothing else reads the file
+    commit(judged)
+    code, data = freeze(capsys, judged, "a")
+    assert code == 2 and "can't record what its score rests on" in data["error"]
+
+
+@pytest.mark.parametrize("what", CHANGES)
+def test_a_preregistration_notices_moved_inputs(judged, capsys, what):
+    change, msg = CHANGES[what]
+    jcall(capsys, judged, "modules", "enable", "preregistration")
+    assert jcall(capsys, judged, "prereg", "freeze", "p1", "--seeds", "100-101")[0] == 0
+    assert jcall(capsys, judged, "prereg", "check", "p1")[1]["panels"][0]["problems"] == []
+    change(judged)
+    (res,) = jcall(capsys, judged, "prereg", "check", "p1")[1]["panels"]
+    assert [p["level"] for p in res["problems"] if msg in p["message"]] == ["warn" if what == "seeds" else "error"]
+    path = judged / "papers/demo/prereg/p1.yaml"
+    old = yaml.safe_load(path.read_text())
+    del old["inputs"], old["inputs_hash"]
+    path.write_text(yaml.safe_dump(old, sort_keys=False))
+    (res,) = jcall(capsys, judged, "prereg", "check", "p1")[1]["panels"]
+    assert res["problems"] == [] and res["inputs"] == "not recorded"
+
+
+def test_a_preregistered_panel_may_list_its_reserved_seeds(judged, capsys):
+    jcall(capsys, judged, "modules", "enable", "preregistration")
+    jcall(capsys, judged, "prereg", "freeze", "p1", "--seeds", "100-101")
+    edit_yaml(judged, PANEL, lambda o: o["run"].update(seeds="100-101"))
+    assert jcall(capsys, judged, "prereg", "check", "p1")[1]["panels"][0]["problems"] == []

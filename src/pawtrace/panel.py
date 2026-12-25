@@ -33,6 +33,7 @@ Panel YAML keys (see ``docs/panel-format.md``)::
 """
 from __future__ import annotations
 
+import hashlib
 import importlib
 import importlib.util
 import json
@@ -48,7 +49,7 @@ from . import formats, yamlio
 from .data import PanelData, Series, coerce_panel_data, sort_and_bin
 from .gates import GateReport, evaluate, gates_hash, validate
 from .project import Project
-from .provenance import lint_panel
+from .provenance import gate_inputs, lint_panel
 
 
 class PanelError(RuntimeError):
@@ -173,6 +174,33 @@ class Panel:
                     kind=s.kind,
                 )
             out[name] = Reference(name, s, path, str(spec.get("status", "ok")))
+        return out
+
+    def score_inputs(self) -> dict[str, Any]:
+        """What this panel's score rests on besides its gates and configs, for a freeze to record: each
+        reference as the gates read it (after binning and transforms), hashed; the seeds, how they
+        combine, the config scored by default, and the config keys taken as neutral."""
+        return {"references": {k: _series_hash(r.series) for k, r in self.references().items()},
+                "seeds": self.seeds(), "headline": self.headline(), "default_config": self.default_config_name(),
+                "neutral_keys": list(self.neutral_keys())}
+
+    def input_changes(self, was: dict[str, Any]) -> list[tuple[str, str]]:
+        """(what, message) for everything in a frozen :meth:`score_inputs` that is different now. ``what``
+        is its key, or ``overlay`` for a reference no gate reads."""
+        try:
+            now = self.score_inputs()
+        except Exception as exc:  # noqa: BLE001 - whatever keeps a reference from being read
+            return [("references", f"its references or seeds can't be read any more: {exc}")]
+        read = {n for d in gate_inputs(self.gate_cfg()).values() for n in d}
+        out = []
+        for name, h in (was.get("references") or {}).items():
+            if now["references"].get(name) != h:
+                out.append(("references" if f"ref.{name}" in read else "overlay",
+                            f"reference {name} " + ("changed" if name in now["references"] else "was removed")))
+        for key, label in (("seeds", "run.seeds"), ("headline", "run.headline"), ("default_config", "the default config"),
+                           ("neutral_keys", "run.neutral_keys")):
+            if key in was and was[key] != now[key]:
+                out.append((key, f"{label} changed ({was[key]} → {now[key]})"))
         return out
 
     # -- the panel contract ---------------------------------------------------
@@ -371,6 +399,13 @@ class Panel:
             add("error", "neither run.entry (panel contract) nor import mapping")
         out += lint_panel(self)
         return out
+
+
+def _series_hash(s: Series) -> str:
+    """Hash of a resolved series, to 12 digits (the last bits of a mean can differ between machines)."""
+    doc = s.to_json()
+    num = {k: [v if isinstance(v, str) else f"{v:.12g}" for v in doc[k]] for k in ("x", "y", "yerr") if k in doc}
+    return hashlib.sha256(json.dumps(num, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def _field(obj: Any, dotted: str) -> Any:

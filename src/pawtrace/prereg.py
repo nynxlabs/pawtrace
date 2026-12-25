@@ -7,6 +7,8 @@
     gates_hash, gate_config: {metrics, gates}      # what the final runs are judged by
     config_name, config_hash, config               # the run config the final runs use
     seeds: {reserved: "100-119"}                   # fresh seeds kept for the final runs
+    inputs: {references: {name: hash}, seeds, headline, default_config, neutral_keys}, inputs_hash
+                                                   # what the gates read, and how a stage score combines seeds
     deviations_hash, deviations: [{id, item, value, source}]   # adopted deviations at freeze time
     reason?, history: [{frozen_at, gates_hash, config_hash, seeds, deviations_hash, reason}]
 
@@ -20,7 +22,8 @@ the file). ``freeze`` also refuses while any gate rests on a figure value no per
 checked, or on a reference that doesn't say where its numbers came from
 (:mod:`pawtrace.provenance`; ``--force`` doesn't override it). ``check`` (also part of ``pawtrace lint`` when the module is on) flags:
 
-* errors — gates, the frozen config, or the adopted-deviation list changed since the freeze;
+* errors — gates, a reference they read, the headline, the frozen config, or the adopted-deviation
+  list changed since the freeze (a file from before ``inputs`` was kept says "not recorded" instead);
   a reserved seed used before the freeze; a final run checked with other gates or run with
   another config; the file edited by hand
 * warnings — runs after the freeze on seeds outside the reserved set (not final runs);
@@ -187,6 +190,10 @@ def freeze(
             f"{len(clash)} reserved seed(s) are already used ({shown}) — pick fresh seeds, or --force (recorded in the file)"
         )
 
+    try:
+        inputs = panel.score_inputs()
+    except Exception as exc:  # noqa: BLE001 - a missing or broken reference file, bad seeds
+        raise PreregError(f"{panel.id}: can't record what the final runs are judged against: {exc}") from exc
     paper = Paper(panel.paper, project.paper_dir(panel.paper))
     devs = _deviations(paper)
     gcfg = panel.gate_cfg()
@@ -202,6 +209,8 @@ def freeze(
         "seeds": {"reserved": format_seeds(reserved)},
         "deviations_hash": _hash(devs),
         "deviations": devs,
+        "inputs": inputs,
+        "inputs_hash": _hash(inputs),
     }
     if clash:
         rec["forced_seeds"] = format_seeds(sorted(clash))
@@ -209,7 +218,7 @@ def freeze(
         rec["reason"] = reason
     history = list((old or {}).get("history") or [])
     if old is not None:
-        history.append({k: old.get(k) for k in ("frozen_at", "gates_hash", "config_hash", "seeds", "deviations_hash", "reason") if k in old})
+        history.append({k: old.get(k) for k in ("frozen_at", "gates_hash", "config_hash", "seeds", "deviations_hash", "inputs_hash", "reason") if k in old})
     rec["history"] = history
 
     out = path_for(project, panel.id)
@@ -280,6 +289,13 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
     now_hash = panel.check_hash()
     if now_hash != frozen:
         add("error", f"gates changed since the preregistration ({frozen} → {now_hash}) — revert, or `pawtrace prereg freeze {panel_id} --reason …` to supersede it on the record")
+    was = pr.get("inputs")
+    if was is not None and _hash(was) != pr.get("inputs_hash"):
+        add("error", "preregistration file was edited: its inputs don't match their inputs_hash — restore it from git")
+    for what, msg in panel.input_changes(was or {}):
+        if what == "seeds" and panel.seeds() == reserved:
+            continue  # the panel now lists the final seeds, as planned
+        add("error" if what in ("references", "headline") else "warn", f"{msg} since the preregistration")
     name = pr.get("config_name")
     cfgs = panel.configs()
     if pr.get("config_hash") is not None:
@@ -339,6 +355,7 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
         "frozen_at": pr.get("frozen_at"),
         "gates_hash": frozen,
         "config_name": name,
+        "inputs": "recorded" if was is not None else "not recorded",
         "reserved": format_seeds(reserved) if reserved else None,
         "final_runs": rows,
         "remaining_seeds": format_seeds([s for s in reserved if s not in final]) if len(final) < len(reserved) else "",
@@ -355,5 +372,7 @@ def format_check(res: dict[str, Any]) -> str:
         f"{res['panel']}: preregistered {res['frozen_at']} · gates {res['gates_hash']} · config {res['config_name']} · reserved seeds {res['reserved']}",
         f"  final runs: {len(res['final_runs'])} ({n_pass} pass); seeds left: {res['remaining_seeds'] or 'none'}",
     ]
+    if res["inputs"] == "not recorded":
+        lines.append("  references and headline at the freeze: not recorded (from before pawtrace kept them)")
     lines += [f"  {p['level']:5} {p['message']}" for p in res["problems"]]
     return "\n".join(lines)
