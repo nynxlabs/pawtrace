@@ -304,7 +304,7 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
     if now_hash != frozen:
         add("error", f"gates changed since the preregistration ({frozen} → {now_hash}) — revert, or `pawtrace prereg freeze {panel_id} --reason …` to supersede it on the record")
     was = pr.get("inputs")
-    if was is not None and _hash(was) != pr.get("inputs_hash"):
+    if (was is not None or pr.get("inputs_hash")) and _hash(was) != pr.get("inputs_hash"):
         add("error", "preregistration file was edited: its inputs don't match their inputs_hash — restore it from git")
     for what, msg in panel.input_changes(was or {}):
         if what == "seeds" and panel.seeds() == reserved:

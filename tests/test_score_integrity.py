@@ -412,3 +412,46 @@ def test_a_one_seed_snapshot_notices_its_record_changing(staged, capsys):
     assert any("the record behind demo/p1's headline" in m for m in lint_errors(capsys, staged)[1])
     f.unlink()
     assert lint_errors(capsys, staged)[1] == []   # not here: a warning, as for a mean
+
+
+def test_a_carried_result_keeps_what_it_was_judged_by(judged, capsys):
+    assert freeze(capsys, judged, "a")[0] == 0
+    drop_inputs(judged)   # frozen before inputs were recorded, so lint can't object to the new reference
+    assert jcall(capsys, judged, "stage", "open", "demo", "--stage", "similar-work")[0] == 0
+    jcall(capsys, judged, "similar-work", "declare", "demo", "--source", "https://example.org/other-paper")
+    CHANGES["reference"][0](judged)
+    commit(judged)
+    code, data = freeze(capsys, judged, "sweep")
+    assert code == 0, data
+    row = data["snapshot"]["panels"]["demo/p1"]
+    assert row["carried"] == "paper-only/a" and "inputs" not in row
+
+
+def test_a_recorded_reference_that_moved_stops_the_carry(judged, capsys):
+    assert freeze(capsys, judged, "a")[0] == 0
+    jcall(capsys, judged, "stage", "open", "demo", "--stage", "similar-work")
+    CHANGES["reference"][0](judged)
+    sc = rp.score(Project.find(judged), "demo", "similar-work", legacy=False)
+    assert "carried" not in sc["panels"]["demo/p1"] and sc["score"]["gates_passed"] == 0
+
+
+def test_the_guard_reads_the_staged_reference(judged, capsys):
+    assert freeze(capsys, judged, "a")[0] == 0
+    jcall(capsys, judged, "stage", "open", "demo", "--stage", "code", "--reason", "nothing to look up")
+    commit(judged)
+    good = (judged / REF).read_text()
+    CHANGES["reference"][0](judged)
+    (judged / "papers/demo/notes.md").write_text("x")
+    _git(judged, "add", "papers/demo/notes.md")
+    assert rp.guard_staged(Project.find(judged)) == []          # the edit isn't part of this commit
+    _git(judged, "add", REF)
+    (judged / REF).write_text(good)
+    assert any("reference paper changed" in p for p in rp.guard_staged(Project.find(judged)))
+
+
+def test_a_preregistration_without_its_inputs_was_edited(judged, capsys):
+    jcall(capsys, judged, "modules", "enable", "preregistration")
+    jcall(capsys, judged, "prereg", "freeze", "p1", "--seeds", "100")
+    edit_yaml(judged, "papers/demo/prereg/p1.yaml", lambda o: o.pop("inputs"))
+    (res,) = jcall(capsys, judged, "prereg", "check", "p1")[1]["panels"]
+    assert any("was edited" in p["message"] for p in res["problems"])

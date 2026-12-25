@@ -520,15 +520,16 @@ def _scored_as(under: dict[str, Any] | None, config: str | None, seed: int | Non
     return config or was.get("config"), seed if seed is not None else was.get("seed")
 
 
-def _carry(row: dict[str, Any], under: dict[str, Any], pid: str, config: str | None, mode: str, seed: int | None) -> bool:
+def _carry(panel: Panel, row: dict[str, Any], under: dict[str, Any], pid: str, config: str | None, mode: str, seed: int | None) -> bool:
     """Fill ``row`` with ``under``'s result for the panel when it still stands: a scored result, under
-    the same gates, of the same config (by name and hash), combined the same way."""
+    the same gates and references, of the same config (by name and hash), combined the same way."""
     was = (under.get("panels") or {}).get(pid) or {}
     same = ("pass" in was and was.get("gates_hash") == row["gates_hash"] and was.get("config") == config
             and (was.get("configs") or {}).get(str(config)) == row["configs"].get(str(config))
-            and was.get("headline", "first-seed") == mode and (seed is None or was.get("seed") == seed))
+            and was.get("headline", "first-seed") == mode and (seed is None or was.get("seed") == seed)
+            and not any(what == "references" for what, _ in panel.input_changes({"references": (was.get("inputs") or {}).get("references")})))
     if same:
-        row.update({k: v for k, v in was.items() if k not in ("gates_hash", "configs", "sensitivity", "scored", "skipped_runs", "inputs")})
+        row.update({k: v for k, v in was.items() if k not in ("gates_hash", "configs", "sensitivity", "scored", "skipped_runs")})
         row.pop("missing_seeds", None)
         row["carried"] = was.get("carried") or snap_id(under)
     return same
@@ -651,7 +652,7 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
                 n_pass += counts and bool(rep["pass"])
         if warned := _import_warnings(panel, default, used):
             row["import_warnings"] = warned
-        if under and not cands and _carry(row, under, pid, default, mode, seed):
+        if under and not cands and _carry(panel, row, under, pid, default, mode, seed):
             n_carried += 1
             n_run += counts
             n_pass += counts and bool(row["pass"])
@@ -1149,6 +1150,8 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
                                        for pid, ms in partial.items())
                          + "\n(record them, list fewer seeds in run.seeds, or freeze one seed with --seed)")
     for pid, row in sc["panels"].items():
+        if row.get("carried"):  # judged back then: it keeps what that snapshot recorded, or nothing
+            continue
         try:
             row["inputs"] = Panel.load(project, pid).score_inputs()
         except Exception as exc:  # noqa: BLE001 - a missing or broken reference file, bad seeds
@@ -1473,6 +1476,13 @@ def _index_view(project: Project, paper: str):
                            input="\0".join(files), capture_output=True, text=True, timeout=60, check=True)
         view = copy.copy(project)
         view.papers_dir = Path(tmp) / rel_papers
+        staged = {(top / f).resolve(): Path(tmp) / f for f in files}
+
+        def path(p: str | Path) -> Path:  # a reference, say: its staged version when git has one
+            real = project.path(p)
+            return staged.get(real.resolve(), real)
+
+        view.path = path  # type: ignore[method-assign]
         yield view
 
 
