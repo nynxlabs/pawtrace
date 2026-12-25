@@ -185,7 +185,7 @@ gates:
   gates have no compare decision for that trace yet. `--by NAME` and `--open-cmd CMD` are copied into the commands, `--all` lists the
   settled values too, `--write` writes `REVIEW.md` (`paths.review`), and `--json` is the
   same list for scripts. The web UI's Figures page shows the same queue (`/api/review`).
-- **runs wait too:** `pawtrace run` refuses (exit 2, naming each value and pointing at
+- **runs, imports and stage freezes wait too:** `pawtrace run`, `import` and `stage freeze` refuse (exit 2, naming each value and pointing at
   `pawtrace review`) while the panel's gates, references, or config values rest on a pending
   or unknown value. Config values read off a figure go in `run.sources: {key: source}` and
   count only for configs that have the key. A wiring check still runs: configs listed in
@@ -369,10 +369,10 @@ uv run pawtrace questions --write                                 # QUESTIONS.md
   set of fresh seeds reserved for the final runs. It refuses seeds already used in run
   records or in a ledger entry's `tested_on`. Freezing again needs `--reason`, and the old
   freeze stays in `history`. `prereg freeze` refuses while a gate rests on a figure value no
-  person has checked (see Figure values need a person's eyes). `prereg check` errors when the gates, config or deviations
-  changed after the freeze, a reserved seed was used before it, or a final run was checked
-  with other gates; it warns on runs outside the reserved seeds and on reserved seeds run
-  twice.
+  person has checked (see Figure values need a person's eyes). `prereg check` errors when the gates, a
+  reference they read, `run.headline`, the config or the deviations changed after the freeze, a reserved
+  seed was used before it, or a final run was checked with other gates; it warns on runs outside the
+  reserved seeds and on reserved seeds run twice, on one record or two.
 - **panel-claims:** one lock file per panel, `{panel, by, task, claimed_at, expires_at}`.
   A second live claim is refused (exit 1); your own claim renews; claims expire (default
   4h) and the next claimer takes over. Files live in the git common dir
@@ -435,7 +435,9 @@ one record: importing it again under another config, role or label is refused.
   commit and its score; its tag is on the commit that adds it. Once a later stage builds on it,
   `pawtrace lint` errors on any change to what it froze. Later stages add items and entries
   (`stage: code`) that point back with `revises:` and record disagreements with
-  `contradicts_paper:`; new run configs get new names; gates never change between stages.
+  `contradicts_paper:`; new run configs get new names; the gates, the references they read, the seeds
+  and `run.headline` never change between stages (snapshots from before pawtrace recorded references
+  and seeds show as "not recorded").
   Snapshots of the stage that's still open can follow each other (a first pass, a best effort).
 - **Similar work** is one short search, and every entry it adds says where the hint came from
   (`hint:` with the link, its license, and whether the source says it about the `same-model`, a
@@ -451,7 +453,11 @@ one record: importing it again under another config, role or label is refused.
   / `--seed` pick others; `--unstamped-runs` counts runs from before stages existed, for a
   backfill). `stage report` reads every branch's snapshots through their tags. An import counts
   for the config it names (`import --config`); imports that name none (from before `--config`)
-  count as they always did until the panel has a named import, then stop counting.
+  count as they always did until the panel has a named import, then stop counting. A run counts only
+  with the settings its config holds now: one made with `--set`, or before the config was edited, is
+  left out and listed with why. Keys that can't change a result don't matter: `workers`, and what the
+  panel lists in `run.neutral_keys: [threads, cache_dir]`. Imports whose settings differ or aren't in the
+  file still count, with a warning. A panel that can't be read stays in the total and blocks a freeze.
 - **A mean over seeds.** When the paper's numbers rest on several runs, list them all and say how
   they combine: `run.seeds: "0-15"` with `run.headline: mean` scores the mean over every listed
   seed (one record per seed; `freeze` refuses while any is missing), each series averaged and the

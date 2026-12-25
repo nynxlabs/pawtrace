@@ -154,7 +154,8 @@ shut, and `stage status` and the app leave the later scores out. It can't check 
   snapshot keeps the seed set, the spread and how many seeds pass alone. Don't freeze a one-seed
   headline when you ran sixteen; and a mean needs every listed seed recorded (freeze refuses).
 - **Which config.** Import the headline's records with `--config <name>`, so no other import on
-  the same seed (a variant, a rerun) can take its place.
+  the same seed (a variant, a rerun) can take its place. A run counts only with the settings its
+  config holds now: after editing a config, run it again (the score lists what it left out and why).
 - **Sensitivity checks.** A reading that varies something to see if the result holds (another
   drive level, another error form) is not the headline: import it with `--role sensitivity
   --label "<what it varies>"`. It may hold part of the panel (one scenario); it's checked only on
