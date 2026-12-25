@@ -520,6 +520,39 @@ def _scored_as(under: dict[str, Any] | None, config: str | None, seed: int | Non
     return config or was.get("config"), seed if seed is not None else was.get("seed")
 
 
+@dataclass
+class HeadlineRuns:
+    """The runs a panel's headline is read from, among one stage's records (:func:`headline_runs`)."""
+
+    config: str | None               # the config it's scored on
+    mode: str                        # first-seed | mean
+    seeds: list[int]                 # the seed scored (first-seed), or every seed combined (mean)
+    used: list[dict[str, Any]]       # the records it stands on: [] when one is missing
+    candidates: list[dict[str, Any]]  # every run of that config, with its settings as they are now
+    skipped: list[dict[str, Any]]    # runs under its name that ran with other settings, and why
+    missing: list[int]               # seeds without a run
+
+
+def headline_runs(panel: Panel, heads: list[dict[str, Any]], *, config: str | None = None, seed: int | None = None) -> HeadlineRuns:
+    """Which of ``heads`` (a stage's records, oldest first, without wiring checks and sensitivity readings) the
+    panel's score stands on. The one place that decides it: :func:`score` explains the rules, and
+    :mod:`pawtrace.shown` reads it for every other view."""
+    name = config if config and config in panel.configs() else panel.default_config_name()
+    mode = "first-seed" if seed is not None else panel.headline()
+    seeds = panel.seeds() if mode == "mean" else [seed if seed is not None else panel.seeds()[0]]
+    # unnamed imports (from before `import --config`) count as before, until the panel has a
+    # named import in this stage; from then on only named records do, panel-wide
+    legacy_imports = not any(_named_import(r) for r in heads)
+    cands, skipped = _current_only(panel, name, [
+        r for r in heads
+        if name is None or r.get("config_name") == name
+        or (legacy_imports and r.get("source") == "import" and r.get("config_name") is None)
+    ])
+    per = {s: _pick([r for r in cands if _on_seed(r, s) or (mode != "mean" and r.get("seed") is None)]) for s in seeds}
+    missing = [s for s in seeds if per[s] is None]
+    return HeadlineRuns(name, mode, seeds, [] if missing else [per[s] for s in seeds], cands, skipped, missing)
+
+
 def _carry(panel: Panel, row: dict[str, Any], under: dict[str, Any], pid: str, config: str | None, mode: str, seed: int | None) -> bool:
     """Fill ``row`` with ``under``'s result for the panel when it still stands: a scored result, under
     the same gates and references, of the same config (by name and hash), combined the same way."""
@@ -593,35 +626,22 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
         if not counts:
             row["scored"] = False
             n_side += 1
-        default = config if config and config in panel.configs() else panel.default_config_name()
-        mode = "first-seed" if seed is not None else panel.headline()
-        want_seed = seed if seed is not None else panel.seeds()[0]
-        row["config"] = default
         all_recs = [r for r in meaningful(store.lazy(pid), wiring_names(project, pid))
                     if _stage_of_record(r) == stage or (legacy and not _stage_of_record(r))]
         heads = [r for r in all_recs if not is_sensitivity(r)]
-        # unnamed imports (from before `import --config`) count as before, until the panel has a
-        # named import in this stage; from then on only named records do, panel-wide
-        legacy_imports = not any(_named_import(r) for r in heads)
-        cands = [
-            r for r in heads
-            if default is None or r.get("config_name") == default
-            or (legacy_imports and r.get("source") == "import" and r.get("config_name") is None)
-        ]
-        cands, skipped = _current_only(panel, default, cands)
-        if skipped:
-            row["skipped_runs"] = skipped
-        used: list[dict[str, Any]] = []
+        head = headline_runs(panel, heads, config=config, seed=seed)
+        default, mode, cands, used = head.config, head.mode, head.candidates, head.used
+        want_seed = seed if seed is not None else panel.seeds()[0]
+        row["config"] = default
+        if head.skipped:
+            row["skipped_runs"] = head.skipped
         n_required = len(panel.required_gates())
         if mode == "mean":
-            seeds = panel.seeds()
-            row.update({"headline": "mean", "seeds": seeds, "n_required": n_required, "n_passed": 0})
-            per = {s: _pick([r for r in cands if _on_seed(r, s)]) for s in seeds}
-            missing = [s for s in seeds if per[s] is None]
-            if missing and len(missing) < len(seeds):
-                row["missing_seeds"] = missing
-            elif not missing:
-                used = chosen = [per[s] for s in seeds]
+            row.update({"headline": "mean", "seeds": head.seeds, "n_required": n_required, "n_passed": 0})
+            if head.missing and len(head.missing) < len(head.seeds):
+                row["missing_seeds"] = head.missing
+            elif not head.missing:
+                chosen = used
                 combined, spread, left_out = hl.combine([PanelData.from_json(r["data"]) for r in chosen])
                 rep = panel.check(combined).to_json()
                 per_seed = [panel.check(PanelData.from_json(r["data"])).to_json() for r in chosen]
@@ -638,12 +658,10 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
                 n_pass += counts and bool(rep["pass"])
         else:
             row["seed"] = want_seed
-            recs = [r for r in cands if r.get("seed") is None or int(r["seed"]) == want_seed]
             row["n_required"] = n_required
             row["n_passed"] = 0
-            rec = _pick(recs)
-            if rec is not None:
-                used = [rec]
+            if used:
+                (rec,) = used
                 rep = panel.check(PanelData.from_json(rec["data"])).to_json()
                 row.update({"run": rec["id"], "data_hash": hl.data_hash(rec), "seed": rec.get("seed"), "config": rec.get("config_name"), **_verdict(rep)})
                 if not counts:
