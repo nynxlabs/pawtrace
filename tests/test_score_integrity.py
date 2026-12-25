@@ -247,3 +247,21 @@ def test_a_preregistered_panel_may_list_its_reserved_seeds(judged, capsys):
     jcall(capsys, judged, "prereg", "freeze", "p1", "--seeds", "100-101")
     edit_yaml(judged, PANEL, lambda o: o["run"].update(seeds="100-101"))
     assert jcall(capsys, judged, "prereg", "check", "p1")[1]["panels"][0]["problems"] == []
+
+
+# -- a panel nobody can read -----------------------------------------------------------------------
+
+
+def test_an_unreadable_panel_never_shrinks_the_total(staged, capsys):
+    (staged / "papers/demo/panels/p2.yaml").write_text((staged / PANEL).read_text().replace("panel: p1", "panel: p2"))
+    jcall(capsys, staged, "run", "p1")
+    commit(staged)
+    assert freeze(capsys, staged, "a")[1]["snapshot"]["score"]["gates_required"] == 2
+    (staged / "papers/demo/panels/p2.yaml").write_text("panel: p2\ngates: {g: [\n")
+    commit(staged)
+    sc = rp.score(Project.find(staged), "demo", "paper-only", legacy=True)
+    assert (sc["score"]["gates_passed"], sc["score"]["gates_required"]) == (1, 2)
+    assert sc["score"]["unreadable"] == ["demo/p2"]
+    assert "1/2 (incomplete: can't read demo/p2)" in call(capsys, "stage", "report", "demo", "--project", str(staged))[1]
+    code, data = freeze(capsys, staged, "b")
+    assert code == 2 and "can't be read" in data["error"] and "demo/p2" in data["error"]

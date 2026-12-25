@@ -453,7 +453,7 @@ def _score(project: Project, paper: str, stage: str) -> dict[str, Any] | None:
     except (rp.StageError, ValueError, OSError, KeyError):  # shows in lint
         return None
     return {"passed": sc["gates_passed"], "required": sc["gates_required"], "run": sc["panels_run"], "panels": sc["panels"]} \
-        if sc["gates_required"] and sc["panels_run"] else None
+        if sc["gates_required"] and sc["panels_run"] and not sc.get("unreadable") else None
 
 
 @dataclass

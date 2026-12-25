@@ -561,7 +561,8 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
     denominator. Sensitivity records of the stage are listed per label under ``sensitivity``
     (never in the totals). A panel marked ``scored: false`` (a side analysis, no required gates) is
     judged and listed like the others, with ``scored: False`` in its row, but not in the totals;
-    ``side_panels`` says how many there are.
+    ``side_panels`` says how many there are. A panel whose file can't be read keeps its place in the
+    totals and is named under ``unreadable``: such a score is incomplete, and can't be frozen.
 
     In the similar-work stage, usually a search that touches a panel or two, a panel with no run of
     its own keeps the result of the snapshot the stage builds on, as long as its gates and the scored
@@ -570,6 +571,7 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
     store = RunStore(project.runs_dir)
     panels: dict[str, Any] = {}
     tot_pass = tot_req = n_pass = n_run = n_side = n_carried = 0
+    unreadable: list[str] = []
     under = _frozen_under(project, paper) if stage == SIMILAR else None
     config, seed = _scored_as(under, config, seed)
     for pid in project.panel_ids(paper):
@@ -577,7 +579,12 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
         try:
             panel = Panel.load(project, pid)
         except Exception as exc:  # noqa: BLE001 - a broken panel shows in lint
-            panels[pid] = {"error": str(exc), "n_passed": 0, "n_required": 0}
+            # its gates can't be counted now, so they count as the last freeze had them, and the total says it's incomplete
+            n_required = next((s["panels"][pid].get("n_required") or 0 for s in reversed(snapshots(project, paper))
+                               if pid in (s.get("panels") or {})), 0)
+            panels[pid] = {"error": str(exc), "n_passed": 0, "n_required": n_required}
+            unreadable.append(pid)
+            tot_req += n_required
             continue
         row["gates_hash"] = panel.check_hash()
         row["configs"] = panel_configs(panel)
@@ -660,6 +667,8 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
         totals["side_panels"] = n_side
     if n_carried:
         totals["panels_carried"] = n_carried
+    if unreadable:
+        totals["unreadable"] = unreadable
     return {"panels": panels, "score": totals}
 
 
@@ -1125,6 +1134,9 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
         raise StageError(f"{paper}: a frozen score can't rest on figure values no person has checked, or values with no source "
                          f"(`pawtrace review {paper}`):\n  " + "\n  ".join(blocked))
     sc = score(project, paper, st, legacy=legacy, config=config, seed=seed)
+    if sc["score"].get("unreadable"):
+        raise StageError(f"{paper}: panels that can't be read would drop out of the score:\n  "
+                         + "\n  ".join(f"{pid}: {sc['panels'][pid]['error']}" for pid in sc["score"]["unreadable"]))
     partial = {pid: row["missing_seeds"] for pid, row in sc["panels"].items()
                if row.get("missing_seeds") and row.get("scored") is not False}
     if partial:
@@ -1615,7 +1627,8 @@ def _seeds(seeds: list[Any]) -> str:
 def _fmt_score(sc: dict[str, Any] | None) -> str:
     if not sc:
         return "—"
-    return f"{sc['gates_passed']}/{sc['gates_required']}"
+    bad = sc.get("unreadable") or []
+    return f"{sc['gates_passed']}/{sc['gates_required']}" + (f" (incomplete: can't read {', '.join(bad)})" if bad else "")
 
 
 def _in_blind_pass(project: Project, paper: str, cur: dict[str, Any]) -> bool:
@@ -1672,7 +1685,7 @@ def _panel_cell(c: dict[str, Any], pid: str) -> dict[str, Any] | None:
         return None
     cell = {k: row.get(k) for k in ("run", "n_passed", "n_required", "pass", "failing", "headline", "seeds",
                                      "seeds_passing", "missing_seeds", "sensitivity", "scored", "reported", "carried",
-                                     "skipped_runs", "import_warnings") if k in row}
+                                     "skipped_runs", "import_warnings", "error") if k in row}
     if row.get("seed_set"):
         cell["runs"] = row["seed_set"].get("runs")
     return cell
@@ -1742,6 +1755,8 @@ def render_report(rep: dict[str, Any]) -> str:
         for cell in cells:
             if not cell:
                 row.append("—")
+            elif cell.get("error"):
+                row.append("can't be read")
             elif cell.get("missing_seeds"):
                 row.append(f"missing seeds {_seeds(cell['missing_seeds'])} (0/{cell.get('n_required')})")
             elif cell.get("run") is None and not cell.get("runs"):
