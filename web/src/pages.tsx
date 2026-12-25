@@ -324,6 +324,9 @@ type PanelView = {
   latest: { id?: string; source?: string } | null;
   note?: string;
   gates_changed?: boolean;
+  references_changed?: string[];
+  references_unreadable?: string[];
+  gate_rules_changed?: string;
   other_run?: { run: string; config?: string; seed?: number; why: string; pass: boolean | null; n_passed: number; n_required: number } | null;
   out_of_date?: { now: [number, number]; why: string } | null;
   report: { pass: boolean; n_passed: number; n_required: number; gates: Gate[] } | null;
@@ -589,6 +592,21 @@ function PanelCard({ p, x, onOpen, co, reload }: { p: PaperView; x: PanelView; o
         {x.gates_changed && !x.out_of_date && (
           <span className="pt-chip" data-tip={`pawtrace check ${x.id} judges the run by the gates as they are now`}>
             gates changed since
+          </span>
+        )}
+        {x.references_changed && !x.out_of_date && (
+          <span className="pt-chip" data-tip={`${x.references_changed.join(", ")}; pawtrace check ${x.id} judges the run against it as it is now`}>
+            reference changed since
+          </span>
+        )}
+        {x.gate_rules_changed && !x.out_of_date && (
+          <span className="pt-chip" data-tip={`${x.gate_rules_changed}; pawtrace check ${x.id} judges the run again`}>
+            old gate rules
+          </span>
+        )}
+        {x.references_unreadable && (
+          <span className="pt-chip" data-tip={`${x.references_unreadable.join(", ")}: the file isn't here, so nothing says whether it changed`}>
+            reference not readable here
           </span>
         )}
         {x.out_of_date && (
