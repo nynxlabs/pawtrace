@@ -35,7 +35,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -252,15 +251,29 @@ def _first_ran(rec: dict[str, Any]) -> datetime | None:
     return _ts(rec.get("first_created_at") or rec.get("created_at"))
 
 
-def _other_config(pr: dict[str, Any], rec: dict[str, Any], neutral: Iterable[str]) -> bool:
-    """The record didn't run with the frozen config (keys that can't change a result aside)."""
+def config_edited(pr: dict[str, Any]) -> bool:
+    """The file's ``config`` block isn't the one its ``config_hash`` was taken of."""
+    return pr.get("config") is not None and config_hash(pr["config"]) != pr.get("config_hash")
+
+
+def frozen_neutral(pr: dict[str, Any]) -> tuple[str, ...]:
+    """The keys that couldn't change a result as the freeze had them: a key called neutral afterwards excuses
+    nothing. A file that doesn't say (from before ``inputs``, or edited since) gets only the built-in ones."""
+    was = pr.get("inputs")
+    keys = was.get("neutral_keys") if isinstance(was, dict) and _hash(was) == pr.get("inputs_hash") else None
+    return tuple(map(str, keys)) if isinstance(keys, list) else NEUTRAL_KEYS
+
+
+def _other_config(pr: dict[str, Any], rec: dict[str, Any]) -> bool:
+    """The record didn't run with the frozen config (keys neutral at the freeze aside)."""
     if pr.get("config_hash") is None or rec.get("config_hash") == pr["config_hash"]:
         return False
-    return not isinstance(pr.get("config"), dict) or config_changed(rec, pr["config"], neutral) is not None
+    if not isinstance(pr.get("config"), dict) or config_edited(pr):  # nothing to compare settings with
+        return True
+    return config_changed(rec, pr["config"], frozen_neutral(pr)) is not None
 
 
-def final_records(pr: dict[str, Any], records: list[dict[str, Any]], wiring: Any = (),
-                  neutral: Iterable[str] = NEUTRAL_KEYS) -> list[dict[str, Any]]:
+def final_records(pr: dict[str, Any], records: list[dict[str, Any]], wiring: Any = ()) -> list[dict[str, Any]]:
     """Records that count as final runs: run (not imported) on a reserved seed after the freeze,
     with the frozen config."""
     reserved = set(parse_seeds(pr["seeds"]["reserved"]))
@@ -272,7 +285,7 @@ def final_records(pr: dict[str, Any], records: list[dict[str, Any]], wiring: Any
             continue
         if t0 is None or t is None or t < t0:
             continue
-        if _other_config(pr, r, neutral):
+        if _other_config(pr, r):
             continue
         out.append(r)
     return out
@@ -318,12 +331,14 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
             + f"; pawtrace now judges by {GATE_RULES}, which can change a verdict on the same gates and data (docs/design.md § Gate rules)")
     name = pr.get("config_name")
     cfgs = panel.configs()
+    if config_edited(pr):
+        add("error", "preregistration file was edited: its config doesn't match its config_hash — restore it from git")
     if pr.get("config_hash") is not None:
         if name not in cfgs:
             add("error", f"frozen config {name!r} is gone from the panel")
         elif config_hash(cfgs[name]) != pr["config_hash"] and not (
-                isinstance(pr.get("config"), dict)
-                and result_hash(cfgs[name], panel.neutral_keys()) == result_hash(pr["config"], panel.neutral_keys())):
+                isinstance(pr.get("config"), dict) and not config_edited(pr)
+                and result_hash(cfgs[name], frozen_neutral(pr)) == result_hash(pr["config"], frozen_neutral(pr))):
             add("error", f"config {name!r} changed since the preregistration")
     paper = Paper(panel.paper, project.paper_dir(panel.paper))
     if _hash(_deviations(paper)) != pr.get("deviations_hash"):
@@ -348,7 +363,7 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
         if not after:
             add("error", f"run {r['id']}: reserved seed {seed} was used before the preregistration — it isn't fresh")
             continue
-        if _other_config(pr, r, panel.neutral_keys()):
+        if _other_config(pr, r):
             add("error", f"run {r['id']}: reserved seed {seed} run with config {r.get('config_name')!r} ({r.get('config_hash')}), not the frozen {name!r} — that seed is spent")
             continue
         chk = _latest_check(r)

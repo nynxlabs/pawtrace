@@ -731,3 +731,41 @@ def test_deleting_a_committed_reference_is_a_change(judged, capsys):
     _git(judged, "rm", "-q", REF)
     code, data = jcall(capsys, judged, "guard", "--staged")
     assert code != 0 and any("reference paper was deleted" in m for m in data["problems"])
+
+
+def rewrite_prereg(root, fn):
+    path = root / "papers/demo/prereg/p1.yaml"
+    pr = yaml.safe_load(path.read_text())
+    fn(pr)
+    path.write_text(yaml.safe_dump(pr, sort_keys=False))
+
+
+def prereg_errors(root):
+    return [p["message"] for p in prereg.check(Project.find(root), "demo/p1")["problems"] if p["level"] == "error"]
+
+
+def final_runs(root):
+    return prereg.final_records(prereg.load(Project.find(root), "demo/p1"), RunStore(root / "runs").list("demo/p1"))
+
+
+def test_an_edited_config_block_never_stands_for_the_frozen_config(judged, capsys):
+    prereg.freeze(Project.find(judged), "p1", "100")
+    rewrite_prereg(judged, lambda pr: pr["config"].update(a=9.0))
+    edit_yaml(judged, PANEL, lambda o: o["run"]["configs"]["adopted"].update(a=9.0))
+    jcall(capsys, judged, "run", "p1", "--seed", "100")
+    errs = prereg_errors(judged)
+    assert any("its config doesn't match its config_hash" in m for m in errs)
+    assert any("config 'adopted' changed" in m for m in errs) and any("that seed is spent" in m for m in errs)
+    assert final_runs(judged) == []
+
+
+@pytest.mark.parametrize("old_file", [False, True])
+def test_a_key_called_neutral_after_the_freeze_excuses_nothing(judged, capsys, old_file):
+    prereg.freeze(Project.find(judged), "p1", "100")
+    if old_file:
+        rewrite_prereg(judged, lambda pr: (pr.pop("inputs"), pr.pop("inputs_hash")))
+    edit_yaml(judged, PANEL, lambda o: (o["run"].update(neutral_keys=["a"]), o["run"]["configs"]["adopted"].update(a=9.0)))
+    jcall(capsys, judged, "run", "p1", "--seed", "100")
+    errs = prereg_errors(judged)
+    assert any("config 'adopted' changed" in m for m in errs) and any("that seed is spent" in m for m in errs)
+    assert final_runs(judged) == []

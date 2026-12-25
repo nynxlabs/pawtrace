@@ -872,7 +872,7 @@ def cmd_seed_stats(args: argparse.Namespace) -> int:
             pr = prereg.load(proj, pid)
             if pr is None:
                 raise CliError(f"--final needs a preregistration for {pid} — `pawtrace prereg freeze {pid} --seeds A-B`")
-            recs = prereg.final_records(pr, recs, wiring=pv.wiring_configs(panel), neutral=panel.neutral_keys())
+            recs = prereg.final_records(pr, recs, wiring=pv.wiring_configs(panel))
             note = f"final runs only: reserved seeds {prereg.format_seeds(pr['seeds']['reserved'])}, after {pr['frozen_at']}"
         st = ss.panel_stats(pid, recs, gates_hash=None if args.any_gates else panel.check_hash(),
                             config=args.config, include_stale=args.any_gates, confidence=args.confidence,
