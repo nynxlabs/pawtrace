@@ -782,3 +782,15 @@ def test_seed_stats_leave_out_runs_with_changed_settings(tmp_path, capsys):
     (left,) = st["changed"]
     assert left["seed"] == 2 and left["why"] == "it ran with a: 0.1 (now 2.0)"
     assert any("a: 0.1 (now 2.0)" in h for h in st["hints"])
+
+
+def test_a_run_with_keys_its_config_lacks_says_how_to_count_it(tmp_path, capsys):
+    """What a panel function's own defaults left in old records, and what `--set` of an unlisted key leaves too."""
+    root = make_project(tmp_path)
+    run = jcall(capsys, root, "run", "p1", "--set", "gain=9")[1]["runs"][0]["run"]
+    st = views(capsys, root)
+    assert st["latest_run"] is None
+    assert st["other_run"]["why"] == ("it ran with gain: 9 (now not set); if the panel's own code filled it in, "
+                                      "add it to the config and the run counts")
+    edit_yaml(root, PANEL, lambda o: o["run"]["configs"]["adopted"].update(gain=9))
+    assert views(capsys, root)["latest_run"] == run

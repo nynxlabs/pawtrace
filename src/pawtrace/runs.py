@@ -109,7 +109,12 @@ def result_hash(config: Any, neutral: Iterable[str] = NEUTRAL_KEYS) -> str:
 
 
 def config_changed(rec: dict[str, Any], config: Any, neutral: Iterable[str] = NEUTRAL_KEYS) -> str | None:
-    """Why a record doesn't stand for ``config`` as it is now (None: it does)."""
+    """Why a record doesn't stand for ``config`` as it is now (None: it does).
+
+    A record that only holds *more* keys than ``config`` doesn't stand for it either. Up to dec 2026 a panel
+    function that filled defaults into its config changed the record too, so such keys can be harmless; but
+    ``run --set gain=9``, or a setting deleted from the panel since, leaves the same trace, and nothing in a
+    record tells them apart. The reason says how to settle it: write the keys into the panel's config."""
     if rec.get("config_hash") and rec["config_hash"] == config_hash(config):
         return None
     ran = rec.get("config")
@@ -120,7 +125,10 @@ def config_changed(rec: dict[str, Any], config: Any, neutral: Iterable[str] = NE
     want = _plain(config)
     diff = [f"{k}: {_short(ran, k)} (now {_short(want, k)})" for k in sorted({*ran, *want} - set(neutral))
             if k not in ran or k not in want or config_hash(ran[k]) != config_hash(want[k])]
-    return "it ran with " + ", ".join(diff)
+    extra = [k for k in sorted(set(ran) - set(want) - set(neutral))]
+    way = "" if len(extra) != len(diff) else \
+        f"; if the panel's own code filled {'it' if len(extra) == 1 else 'them'} in, add {'it' if len(extra) == 1 else 'them'} to the config and the run counts"
+    return "it ran with " + ", ".join(diff) + way
 
 
 def _short(config: dict[str, Any], key: str) -> str:
