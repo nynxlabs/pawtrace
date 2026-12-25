@@ -429,6 +429,13 @@ def _code_state(panel: Panel) -> dict[str, Any]:
     return {"repos": repos}
 
 
+def _save_check(store: RunStore, rec: dict[str, Any], rep: Any) -> None:
+    try:
+        store.add_check(rec, rep)
+    except ValueError as exc:  # rerun meanwhile
+        raise CliError(str(exc)) from None
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     proj = _project(args)
     panel = Panel.load(proj, args.panel)
@@ -482,7 +489,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             except ckpt.CheckpointError as exc:
                 raise CliError(f"{panel.id} seed {seed}: {exc}") from None
             rep = panel.check(data)
-            store.add_check(rec, rep)
+            _save_check(store, rec, rep)
             row = {"run": rec["id"], "seed": seed, "report": rep.to_json()}
             if wiring:
                 row["wiring_only"] = True
@@ -610,7 +617,7 @@ def cmd_import(args: argparse.Namespace) -> int:
                             "the record doesn't hold what the panel says it reports")
         if not args.no_check:
             rep = panel.check_record(rec)
-            store.add_check(rec, rep)
+            _save_check(store, rec, rep)
             row["report"] = rep.to_json()
             worst = max(worst, 0 if rep.passed else 1)
         out.append(row)
@@ -657,7 +664,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     for rid, data, rec in targets:
         rep = panel.check_record(rec) if rec is not None else panel.check(data)
         if rec is not None and not args.no_save:
-            store.add_check(rec, rep)
+            _save_check(store, rec, rep)
         out.append({"run": rid, "report": rep.to_json()})
         worst = max(worst, 0 if rep.passed else 1)
     if args.all:

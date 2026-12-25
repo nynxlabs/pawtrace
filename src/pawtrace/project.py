@@ -14,9 +14,12 @@ from the environment (``PAWTRACE_VAR_<NAME>`` or ``<NAME>``); ``~`` expands too.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import os
 import re
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +34,19 @@ _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 class ProjectError(RuntimeError):
     pass
+
+
+@contextlib.contextmanager
+def folder_lock(folder: Path) -> Iterator[None]:
+    """Hold ``folder`` (created if missing) against other pawtrace processes, for reading a file in it, changing
+    it and writing it back. The lock is on the folder itself, so it leaves no file behind; not reentrant."""
+    folder.mkdir(parents=True, exist_ok=True)
+    fd = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)  # releases it
 
 
 def git_top(root: str | Path) -> Path | None:

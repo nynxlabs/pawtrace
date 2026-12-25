@@ -6,6 +6,7 @@ Uses the project from ``test_runs_cli`` (paper ``demo``, panel ``p1``, ``y_i = a
 from __future__ import annotations
 
 import json
+import multiprocessing
 from unittest import mock
 
 import pytest
@@ -325,3 +326,46 @@ def test_a_preregistration_ignores_keys_that_cannot_change_a_result(judged, caps
     jcall(capsys, judged, "run", "p1", "--seed", "100")
     (res,) = jcall(capsys, judged, "prereg", "check", "p1")[1]["panels"]
     assert not any(p["level"] == "error" for p in res["problems"]) and len(res["final_runs"]) == 1
+
+
+# -- several agents writing at once --------------------------------------------------------------------
+
+
+def _many(root, go, n):
+    proj = Project.find(root)
+    store = RunStore(proj.runs_dir)
+    panel = Panel.load(proj, "p1")
+    go.wait()
+    for i in range(10):
+        rec = store.list("demo/p1")[0]
+        store.add_check(rec, panel.check_record(rec))
+        rp.record_exposure(proj, "demo", source=f"https://example.org/{n}/{i}", commit=None, how="test")
+
+
+def test_writers_at_once_lose_nothing(staged, capsys):
+    jcall(capsys, staged, "run", "p1")
+    ctx = multiprocessing.get_context("fork")
+    go = ctx.Event()
+    ps = [ctx.Process(target=_many, args=(staged, go, n)) for n in range(4)]
+    for p in ps:
+        p.start()
+    go.set()
+    for p in ps:
+        p.join(60)
+    assert [p.exitcode for p in ps] == [0] * 4
+    assert len(json.loads(run_files(staged)[0].read_text())["checks"]) == 41
+    assert len(rp.exposures(Project.find(staged), "demo")) == 40
+
+
+def test_a_check_of_replaced_data_is_refused(staged, capsys):
+    jcall(capsys, staged, "run", "p1")
+    store = RunStore(staged / "runs")
+    (old,) = store.list("demo/p1")
+    new = json.loads(json.dumps(old))
+    new["data"]["series"]["y"]["y"] = [0.0] * 10
+    new["checks"] = []
+    store.save(new)
+    rep = Panel.load(Project.find(staged), "p1").check_record(old)
+    with pytest.raises(ValueError, match="was rerun while it was being checked"):
+        store.add_check(old, rep)
+    assert store.list("demo/p1")[0] == new

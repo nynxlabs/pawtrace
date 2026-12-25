@@ -50,7 +50,7 @@ from .data import PanelData
 from . import yamlio
 from .gates import GateReport
 from .headline import data_hash
-from .project import git_top
+from .project import folder_lock, git_top
 
 
 WIRING_VERDICT = "not meaningful: a wiring check (run.wiring_only)"
@@ -337,7 +337,7 @@ class RunStore:
             "git": git,
             "created_at": now(),
             "elapsed_s": elapsed_s,
-            "data": data.to_json(),
+            "data": json.loads(json.dumps(data.to_json())),  # as it reads back, so its hash is the saved one's
             "checks": [],
         }
         if extraction:   # the paper extraction (source/manifest.json) in place when this ran
@@ -350,7 +350,12 @@ class RunStore:
             rec["verdict"] = WIRING_VERDICT
         if stage:  # the replication stage the paper was in on this branch (replication.py)
             rec.update(stage)
-        prev = self.path(panel_id, rec["id"])
+        with folder_lock(self.dir_for(panel_id)):
+            self._save_rerun(rec)
+        return rec
+
+    def _save_rerun(self, rec: dict[str, Any]) -> None:
+        prev = self.path(rec["panel"], rec["id"])
         if prev.exists():  # same commit + config + seed: count the rerun; old checks stay with the data they judged
             old = json.loads(prev.read_text())
             past = list(old.get("past_checks") or [])
@@ -363,7 +368,6 @@ class RunStore:
             rec["reruns"] = int(old.get("reruns", 0)) + 1
             rec["first_created_at"] = old.get("first_created_at") or old.get("created_at")
         self.save(rec)
-        return rec
 
     def record_import(self, panel_id: str, data: PanelData, *, source: Path, info: dict[str, Any],
                       stage: dict[str, Any] | None = None, config_name: str | None = None,
@@ -417,8 +421,17 @@ class RunStore:
         return rec
 
     def add_check(self, rec: dict[str, Any], report: GateReport) -> dict[str, Any]:
-        rec.setdefault("checks", []).append({"at": now(), "gates_hash": report.gates_hash, "report": report.to_json()})
-        self.save(rec)
+        """Add a check of ``rec``'s data to its record, beside any that others added since it was read. Refused
+        when the record holds other data by now (rerun meanwhile): the check wasn't of that."""
+        entry = {"at": now(), "gates_hash": report.gates_hash, "report": report.to_json()}
+        path = self.path(rec["panel"], rec["id"])
+        with folder_lock(path.parent):
+            saved = json.loads(path.read_text()) if path.exists() else rec
+            if saved is not rec and data_hash(saved) != data_hash(rec):
+                raise ValueError(f"{rec['panel']}: run {rec['id']} was rerun while it was being checked; check it again")
+            saved["checks"] = [*(saved.get("checks") or []), entry]
+            self.save(saved)
+        rec["checks"] = saved["checks"]
         return rec
 
 

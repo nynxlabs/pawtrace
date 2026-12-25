@@ -91,7 +91,7 @@ import yaml
 
 from .data import PanelData
 from .panel import Panel
-from .project import Project, git_top
+from .project import Project, folder_lock, git_top
 from . import headline as hl
 from . import yamlio
 from .provenance import run_blockers
@@ -727,10 +727,11 @@ def record_exposure(project: Project, paper: str, *, source: str, commit: str | 
     if note:
         entry["note"] = note
     path = stages_dir(project, paper) / READINGS[kind].tracked
-    obj = _load(path) or {}
-    obj.setdefault("paper", paper)
-    obj["exposures"] = list(obj.get("exposures") or []) + [entry]
-    _write_exposures(path, paper, kind, obj)
+    with folder_lock(path.parent):
+        obj = _load(path) or {}
+        obj.setdefault("paper", paper)
+        obj["exposures"] = list(obj.get("exposures") or []) + [entry]
+        _write_exposures(path, paper, kind, obj)
     marker = {"key": _marker_key(project, paper), "paper": paper, **entry}
     gd = _git_dir(project)
     if gd is not None:
@@ -1567,12 +1568,14 @@ def code_open(project: Project, paper: str, *, url: str | None = None, ref: str 
         _git(target, "checkout", "-q", ref)
     commit = _git(target, "rev-parse", "HEAD").stdout.strip()
     path = stages_dir(project, paper) / EXPOSURES
-    obj = _load(path) or {}
-    rows = list(obj.get("exposures") or [])
-    if rows and rows[-1].get("at") == entry["at"]:
-        rows[-1]["commit"] = commit
-        obj["exposures"] = rows
-        _write_exposures(path, paper, CODE, obj)
+    with folder_lock(path.parent):
+        obj = _load(path) or {}
+        rows = list(obj.get("exposures") or [])
+        mine = next((r for r in reversed(rows) if r == entry), None)  # others may have added theirs meanwhile
+        if mine is not None:
+            mine["commit"] = commit
+            obj["exposures"] = rows
+            _write_exposures(path, paper, CODE, obj)
     return {"paper": paper, "url": url, "commit": commit, "path": str(target), "exposure": {**entry, "commit": commit}}
 
 
