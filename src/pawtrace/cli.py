@@ -1100,7 +1100,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
                   + (f"; scored on config {rec['scoring']['config']}, as {rec['base']} was (--config picks another)"
                      if rec["stage"] == rp.SIMILAR and not args.config and (rec.get("scoring") or {}).get("config") else "")
                   + (f" ({sc['panels_carried']} carried from {rec['base']}, not rerun)" if sc.get("panels_carried") else "")
-                  + ("" if args.no_commit else f"; committed and tagged {rec['tag']}"))
+                  + ("" if args.no_commit else f"; committed and tagged {rec['tag']}")
+                  + "".join(f"\n  {pid}: {x}" for pid, row in rec["panels"].items() for x in rp.score_notes(row)))
         elif args.action == "report":
             rep = rp.report(proj, args.paper)
             text = rp.render_report(rep)

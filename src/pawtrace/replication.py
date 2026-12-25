@@ -92,7 +92,7 @@ from .panel import Panel
 from .project import Project, git_top
 from . import headline as hl
 from . import yamlio
-from .runs import RunStore, config_hash, is_sensitivity, meaningful, now, wiring_names
+from .runs import RunStore, config_changed, config_hash, is_sensitivity, meaningful, now, wiring_names
 from .spec import Paper, hints, is_authors_code
 
 PAPER_ONLY = "paper-only"
@@ -425,6 +425,36 @@ def _pick(recs: list[dict[str, Any]]) -> dict[str, Any] | None:
     return recs[-1] if recs else None
 
 
+def _current_only(panel: Panel, config: str | None,
+                  recs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``recs`` (already matched on the config's name) split into those that count and the runs left
+    out because they ran with other settings than the config holds now. Imports always stay: their
+    settings come from a file, or nowhere (:func:`_import_warnings`)."""
+    want = panel.configs().get(config) if config is not None else None
+    keep, skipped = [], []
+    for r in recs:
+        why = None if r.get("source") == "import" else config_changed(r, want or {}, panel.neutral_keys())
+        if why is None:
+            keep.append(r)
+        else:
+            skipped.append({"run": r["id"], "seed": r.get("seed"), "config": r.get("config_name"), "why": why})
+    return keep, skipped
+
+
+def _import_warnings(panel: Panel, config: str | None, used: list[dict[str, Any]]) -> list[str]:
+    """What can't be confirmed about the imports a score rests on."""
+    want = panel.configs().get(config) if config is not None else None
+    out = []
+    for r in used:
+        if r.get("source") != "import":
+            continue
+        if not isinstance(r.get("config"), dict):
+            out.append(f"import {r['id']}: its file doesn't hold the settings it ran with, so nothing checks them against config {config}")
+        elif why := config_changed(r, want or {}, panel.neutral_keys()):
+            out.append(f"import {r['id']}: not config {config} as it is now: {why}")
+    return out
+
+
 def _named_import(r: dict[str, Any]) -> bool:
     return r.get("source") == "import" and r.get("config_name") is not None
 
@@ -495,7 +525,7 @@ def _carry(row: dict[str, Any], under: dict[str, Any], pid: str, config: str | N
             and (was.get("configs") or {}).get(str(config)) == row["configs"].get(str(config))
             and was.get("headline", "first-seed") == mode and (seed is None or was.get("seed") == seed))
     if same:
-        row.update({k: v for k, v in was.items() if k not in ("gates_hash", "configs", "sensitivity", "scored")})
+        row.update({k: v for k, v in was.items() if k not in ("gates_hash", "configs", "sensitivity", "scored", "skipped_runs")})
         row.pop("missing_seeds", None)
         row["carried"] = was.get("carried") or snap_id(under)
     return same
@@ -509,8 +539,11 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
     Which records: meaningful ones (no wiring checks, no ``role: sensitivity``) recorded in that
     stage, of one config: ``config``, else the panel's default (``run.default_config`` else
     ``adopted``, so a deviation under test doesn't count); a panel without that config falls back to
-    its default. A run counts when its config name matches; an import when it names that config
-    (``pawtrace import --config``). Imports that name none (from before ``--config``) count too, as
+    its default. A run counts when its config name matches and it ran with the settings that config
+    holds now, keys that can't change a result aside (``workers``, and ``run.neutral_keys``); those
+    left out are listed with why under ``skipped_runs``. An import counts when it names that config
+    (``pawtrace import --config``), with a line under ``import_warnings`` when its settings differ
+    or aren't recorded. Imports that name none (from before ``--config``) count too, as
     they always did, until the panel has a named import in the stage; then they stop counting.
 
     Which seeds (:mod:`pawtrace.headline`): ``run.headline: first-seed`` (the default) scores the
@@ -564,6 +597,10 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
             if default is None or r.get("config_name") == default
             or (legacy_imports and r.get("source") == "import" and r.get("config_name") is None)
         ]
+        cands, skipped = _current_only(panel, default, cands)
+        if skipped:
+            row["skipped_runs"] = skipped
+        used: list[dict[str, Any]] = []
         n_required = sum(1 for g in (panel.gate_cfg().get("gates") or {}).values() if (g or {}).get("required", True))
         if mode == "mean":
             seeds = panel.seeds()
@@ -573,7 +610,7 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
             if missing and len(missing) < len(seeds):
                 row["missing_seeds"] = missing
             elif not missing:
-                chosen = [per[s] for s in seeds]
+                used = chosen = [per[s] for s in seeds]
                 combined, spread, left_out = hl.combine([PanelData.from_json(r["data"]) for r in chosen])
                 rep = panel.check(combined).to_json()
                 per_seed = [panel.check(PanelData.from_json(r["data"])).to_json() for r in chosen]
@@ -595,12 +632,15 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
             row["n_passed"] = 0
             rec = _pick(recs)
             if rec is not None:
+                used = [rec]
                 rep = panel.check(PanelData.from_json(rec["data"])).to_json()
                 row.update({"run": rec["id"], "seed": rec.get("seed"), "config": rec.get("config_name"), **_verdict(rep)})
                 if not counts:
                     row["reported"] = _reported(rep)
                 n_run += counts
                 n_pass += counts and bool(rep["pass"])
+        if warned := _import_warnings(panel, default, used):
+            row["import_warnings"] = warned
         if under and not cands and _carry(row, under, pid, default, mode, seed):
             n_carried += 1
             n_run += counts
@@ -1068,7 +1108,8 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
                if row.get("missing_seeds") and row.get("scored") is not False}
     if partial:
         raise StageError(f"{paper}: a mean headline needs a record on every listed seed; missing:\n  "
-                         + "\n  ".join(f"{pid}: seeds {', '.join(map(str, ms))}" for pid, ms in partial.items())
+                         + "\n  ".join(f"{pid}: seeds {', '.join(map(str, ms))}" + "".join(f"\n    {x}" for x in score_notes(sc["panels"][pid]))
+                                       for pid, ms in partial.items())
                          + "\n(record them, list fewer seeds in run.seeds, or freeze one seed with --seed)")
     rec: dict[str, Any] = {
         "paper": paper, "stage": st, "name": name, "base": cur.get("base"), **({"late": True} if cur.get("late") else {}), **({"blind": True} if later else {}),
@@ -1498,6 +1539,12 @@ def _reported(rep: dict[str, Any]) -> dict[str, bool]:
     return {name: bool(g.get("pass")) for name, g in (rep.get("gates") or {}).items()}
 
 
+def score_notes(row: dict[str, Any]) -> list[str]:
+    """A panel row's runs left out of the score, and its import warnings, one line each."""
+    return [f"left out run {s['run']} (seed {s['seed']}): {s['why']}" for s in row.get("skipped_runs") or []] \
+        + list(row.get("import_warnings") or [])
+
+
 def _seeds(seeds: list[Any]) -> str:
     from .prereg import format_seeds
 
@@ -1566,7 +1613,8 @@ def _panel_cell(c: dict[str, Any], pid: str) -> dict[str, Any] | None:
     if not row:
         return None
     cell = {k: row.get(k) for k in ("run", "n_passed", "n_required", "pass", "failing", "headline", "seeds",
-                                     "seeds_passing", "missing_seeds", "sensitivity", "scored", "reported", "carried") if k in row}
+                                     "seeds_passing", "missing_seeds", "sensitivity", "scored", "reported", "carried",
+                                     "skipped_runs", "import_warnings") if k in row}
     if row.get("seed_set"):
         cell["runs"] = row["seed_set"].get("runs")
     return cell
@@ -1664,6 +1712,10 @@ def render_report(rep: dict[str, Any]) -> str:
             lines.append(f"| {h} | {pid} | {x.get('label')} | {how} | {x.get('n_passed')}/{x.get('n_required')}"
                          + (" PASS" if x.get("pass") else "") + " |")
         lines.append("")
+    notes = [f"- {h}, {pid}: {x}" for pid, cells in rep["panels"].items() for h, cell in zip(heads, cells) if cell
+             for x in score_notes(cell)]
+    if notes:
+        lines += ["## Runs left out, and imports nothing could check", "", *notes, ""]
     lines += ["## What each stage changed", ""]
     for label, ch in zip(labels, rep["changes"]):
         lines.append(f"### {label}" + (f" (against {ch['against']})" if ch["against"] else " (first snapshot)"))

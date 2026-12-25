@@ -39,6 +39,7 @@ import os
 import subprocess
 import tempfile
 import threading
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -92,6 +93,43 @@ def latest_verdict(store: "RunStore", project: Any, panel_id: str) -> dict[str, 
 def config_hash(config: Any) -> str:
     blob = json.dumps(config, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:8]
+
+
+# Config keys that say how a run is carried out, not what it computes: two configs that differ only
+# here give the same result. A panel names more of its own under ``run.neutral_keys``.
+NEUTRAL_KEYS = ("workers",)
+
+
+def _plain(config: Any) -> dict[str, Any]:
+    """A config as it reads back from a run record."""
+    return json.loads(json.dumps(config or {}, default=str))
+
+
+def result_hash(config: Any, neutral: Iterable[str] = NEUTRAL_KEYS) -> str:
+    """:func:`config_hash` of the settings that can change a result (top-level ``neutral`` keys left out),
+    the same for a config read from YAML and for its copy in a run record."""
+    skip = set(neutral)
+    return config_hash({k: v for k, v in _plain(config).items() if k not in skip})
+
+
+def config_changed(rec: dict[str, Any], config: Any, neutral: Iterable[str] = NEUTRAL_KEYS) -> str | None:
+    """Why a record doesn't stand for ``config`` as it is now (None: it does)."""
+    if rec.get("config_hash") and rec["config_hash"] == config_hash(config):
+        return None
+    ran = rec.get("config")
+    if not isinstance(ran, dict):
+        return f"its config hash is {rec.get('config_hash') or 'not recorded'}, the config's is now {config_hash(config)}"
+    if result_hash(ran, neutral) == result_hash(config, neutral):
+        return None
+    want = _plain(config)
+    diff = [f"{k}: {_short(ran, k)} (now {_short(want, k)})" for k in sorted({*ran, *want} - set(neutral))
+            if k not in ran or k not in want or config_hash(ran[k]) != config_hash(want[k])]
+    return "it ran with " + ", ".join(diff)
+
+
+def _short(config: dict[str, Any], key: str) -> str:
+    text = json.dumps(config[key], default=str) if key in config else "not set"
+    return text if len(text) <= 40 else text[:39] + "…"
 
 
 def git_state(cwd: Path) -> dict[str, Any]:

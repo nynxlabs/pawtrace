@@ -18,6 +18,8 @@ Panel YAML keys (see ``docs/panel-format.md``)::
                   seeds_from: <ledger entry id>,           # the entry that says how many repeats (lint)
                   wiring_only: [config names whose verdicts mean nothing],
                   sources: {config key: source},      # config values read off a figure
+                  neutral_keys: [threads, cache_dir], # config keys that can't change a result (workers is
+                                                      # always one): a run counts when the rest matches
                   resources: {mem_bound, gpu, cpu_threads, ram_gb}}  # what one run needs from the machine
     import:      {format: json-fields | panel-json, series: {name: {y: field, x?: field}}, seed, config, commit}
                  # no import: mapping (or a *.panel.json file): the file is PanelData JSON, and
@@ -184,6 +186,13 @@ class Panel:
         cfgs = self.configs()
         return "adopted" if "adopted" in cfgs else (next(iter(cfgs)) if cfgs else None)
 
+    def neutral_keys(self) -> tuple[str, ...]:
+        """Config keys that can't change a result: :data:`pawtrace.runs.NEUTRAL_KEYS` and ``run.neutral_keys``."""
+        from .runs import NEUTRAL_KEYS
+
+        raw = (self.cfg.get("run") or {}).get("neutral_keys")
+        return tuple(dict.fromkeys([*NEUTRAL_KEYS, *(map(str, raw) if isinstance(raw, list) else ())]))
+
     def seeds(self) -> list[int]:
         raw = (self.cfg.get("run") or {}).get("seeds")
         if raw is None or raw == []:
@@ -343,6 +352,9 @@ class Panel:
         for name in (wo if isinstance(wo, list) else [wo]):
             if str(name) not in cfgs:
                 add("error", f"run.wiring_only names {name!r}, which isn't under run.configs")
+        nk = run.get("neutral_keys")
+        if nk is not None and not (isinstance(nk, list) and all(isinstance(k, str) for k in nk)):
+            add("error", f"run.neutral_keys {nk!r}: a list of config key names")
         if str(run.get("headline") or "first-seed") not in HEADLINES:
             add("error", f"run.headline {run.get('headline')!r}: one of {', '.join(HEADLINES)}")
         if "resources" in run:

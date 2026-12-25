@@ -160,7 +160,8 @@ def test_unnamed_imports_still_score_as_before(staged, tmp_path, capsys):
         assert jcall(capsys, staged, "import", "p1", str(panel_json(tmp_path / f"s{s}.panel.json", a=1.0, seed=s)))[0] in (0, 1)
     p1 = rp.score(proj, "demo", "paper-only", legacy=True)["panels"]["demo/p1"]
     assert p1["config"] is None and p1["seed"] == 0 and p1["pass"] is False   # seed 0, as before
-    assert set(p1) == {"gates_hash", "configs", "config", "seed", "n_required", "n_passed", "run", "pass", "failing"}
+    assert set(p1) == {"gates_hash", "configs", "config", "seed", "n_required", "n_passed", "run", "pass", "failing",
+                       "import_warnings"}
 
 
 def test_import_without_a_mapping_reads_the_seed_from_meta_or_the_flag(staged, tmp_path, capsys):
