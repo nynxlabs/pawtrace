@@ -120,6 +120,7 @@ Four modules that need no compute: they read run records, the panel YAML and the
 | question | default | why |
 | --- | --- | --- |
 | seed-stats: which check counts | each record's latest stored check, only when its `gates_hash` is the panel's current one; nothing is re-run or re-checked | stale verdicts from older gates must not mix into a rate; `check --all` refreshes them, `--any-gates` opts in |
+| seed-stats: which runs count | those whose settings are their config's now, as in a stage score (the frozen config's with `--final`); the rest are listed under `changed` with why | a `--set` run or one from before an edit is another config under the same name |
 | seed-stats: one seed, several records | the newest record per seed counts, older ones are listed as superseded | a rerun must not count twice |
 | seed-stats: grouping | per `config_name` (imports without one: `(imported)`; sensitivity records: `sensitivity: <label>`); warnings when a group mixes commits, config hashes or gate versions | `paper_only` and `adopted` rates are different claims |
 | seed-stats: interval | Wilson score, 95% by default, pure Python (`statistics.NormalDist`) | behaves at k = 0 and k = n, unlike the normal approximation; no scipy |

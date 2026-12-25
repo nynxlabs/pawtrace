@@ -27,7 +27,7 @@ from statistics import NormalDist
 from typing import Any, Iterable
 
 from .gates import GATE_RULES
-from .runs import is_wiring
+from .runs import NEUTRAL_KEYS, config_changed, is_wiring
 
 IMPORTED = "(imported)"
 
@@ -115,16 +115,22 @@ def panel_stats(
     target_halfwidth: float | None = None,
     wiring: Any = (),
     references: dict[str, str] | None = None,
+    configs: dict[str, Any] | None = None,
+    neutral: Iterable[str] = NEUTRAL_KEYS,
 ) -> dict[str, Any]:
     """Seed statistics for one panel from its run records (wiring checks left out: ``wiring`` is
     the panel's ``run.wiring_only``).
 
     ``gates_hash`` is the panel's current one; ``None`` accepts any check (no staleness test).
     ``references``: hashes of the panel's references now; a check against another one is stale too.
+    ``configs``: the panel's configs now (or the frozen one, for final runs). A run under one of their names that
+    ran with other settings (``neutral`` keys aside) isn't a seed of that config: it's listed under ``changed`` with
+    why, not counted. Imports stay in, as in a stage score: their settings come from a file, or nowhere.
     """
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     unchecked: list[str] = []
     stale: list[str] = []
+    changed: list[dict[str, Any]] = []
     plumbing: list[str] = []
     for rec in records:
         if is_wiring(rec, wiring):  # a wiring check: its verdict means nothing
@@ -136,6 +142,12 @@ def panel_stats(
             name = rec.get("config_name") or (IMPORTED if rec.get("source") == "import" else "(none)")
         if config is not None and name != config:
             continue
+        if configs is not None and rec.get("source") == "run" and rec.get("role") != "sensitivity" \
+                and (rec.get("config_name") is None or rec["config_name"] in configs):
+            why = config_changed(rec, configs.get(rec.get("config_name")) or {}, neutral)
+            if why:
+                changed.append({"run": rec["id"], "seed": rec.get("seed"), "config": rec.get("config_name"), "why": why})
+                continue
         chk = _latest_check(rec)
         if chk is None:
             unchecked.append(rec["id"])
@@ -152,6 +164,9 @@ def panel_stats(
     hints = []
     if stale:
         hints.append(f"{len(stale)} record(s) were last checked with other gates or references — `pawtrace check {panel_id} --all` re-checks them")
+    if changed:
+        hints.append(f"{len(changed)} run(s) left out: not their config as it is now ("
+                     + "; ".join(f"{c['run']}: {c['why']}" for c in changed[:3]) + ("; …" if len(changed) > 3 else "") + ")")
     if plumbing:
         hints.append(f"{len(plumbing)} wiring-check record(s) left out (run.wiring_only: verdict not meaningful)")
     if unchecked:
@@ -162,6 +177,7 @@ def panel_stats(
         "confidence": confidence,
         "configs": out_groups,
         "stale": stale,
+        "changed": changed,
         "unchecked": unchecked,
         "hints": hints,
     }

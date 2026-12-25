@@ -769,3 +769,16 @@ def test_a_key_called_neutral_after_the_freeze_excuses_nothing(judged, capsys, o
     errs = prereg_errors(judged)
     assert any("config 'adopted' changed" in m for m in errs) and any("that seed is spent" in m for m in errs)
     assert final_runs(judged) == []
+
+
+def test_seed_stats_leave_out_runs_with_changed_settings(tmp_path, capsys):
+    root = make_project(tmp_path)
+    jcall(capsys, root, "modules", "enable", "seed-stats")
+    jcall(capsys, root, "run", "p1", "--seed", "0", "--seed", "1")
+    jcall(capsys, root, "run", "p1", "--seed", "2", "--set", "a=0.1")
+    jcall(capsys, root, "run", "p1", "--seed", "3", "--set", "workers=8")
+    (st,) = jcall(capsys, root, "seed-stats", "p1")[1]["panels"]
+    assert [(g["config"], g["pass"]["k"], g["pass"]["n"]) for g in st["configs"]] == [("adopted", 3, 3)]
+    (left,) = st["changed"]
+    assert left["seed"] == 2 and left["why"] == "it ran with a: 0.1 (now 2.0)"
+    assert any("a: 0.1 (now 2.0)" in h for h in st["hints"])

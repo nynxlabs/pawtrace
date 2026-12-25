@@ -866,6 +866,7 @@ def cmd_seed_stats(args: argparse.Namespace) -> int:
         except Exception:  # noqa: BLE001 - shows in lint
             references = None
         note = None
+        configs, neutral = panel.configs(), panel.neutral_keys()
         if args.final:
             from . import prereg
 
@@ -873,10 +874,11 @@ def cmd_seed_stats(args: argparse.Namespace) -> int:
             if pr is None:
                 raise CliError(f"--final needs a preregistration for {pid} — `pawtrace prereg freeze {pid} --seeds A-B`")
             recs = prereg.final_records(pr, recs, wiring=pv.wiring_configs(panel))
+            configs, neutral = None, ()   # already matched against the frozen config
             note = f"final runs only: reserved seeds {prereg.format_seeds(pr['seeds']['reserved'])}, after {pr['frozen_at']}"
         st = ss.panel_stats(pid, recs, gates_hash=None if args.any_gates else panel.check_hash(),
                             config=args.config, include_stale=args.any_gates, confidence=args.confidence,
-                            wiring=pv.wiring_configs(panel), references=references,
+                            wiring=pv.wiring_configs(panel), references=references, configs=configs, neutral=neutral,
                             target_halfwidth=args.target_halfwidth)
         if note:
             st["hints"].insert(0, note)
