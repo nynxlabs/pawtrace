@@ -265,3 +265,25 @@ def test_an_unreadable_panel_never_shrinks_the_total(staged, capsys):
     assert "1/2 (incomplete: can't read demo/p2)" in call(capsys, "stage", "report", "demo", "--project", str(staged))[1]
     code, data = freeze(capsys, staged, "b")
     assert code == 2 and "can't be read" in data["error"] and "demo/p2" in data["error"]
+
+
+# -- the stage lock --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_deleting_current_yaml_never_resets_the_stage(staged, capsys, committed):
+    (staged / "papers/demo/stages/current.yaml").unlink()
+    if committed:
+        commit(staged, "gone")
+    code, data = jcall(capsys, staged, "stage", "start", "demo")
+    assert code == 2 and "was deleted: restore it" in data["error"]
+
+
+def test_the_guard_sees_a_snapshot_moved_away(staged, capsys):
+    assert freeze(capsys, staged, "a")[0] == 0
+    _git(staged, "mv", "papers/demo/stages/paper-only--a.yaml", "papers/demo/stages/paper-only--b.yaml")
+    assert any("paper-only--a.yaml: a frozen snapshot can't change" in p for p in rp.guard_staged(Project.find(staged)))
+    _git(staged, "reset", "-q", "--hard")
+    (staged / "elsewhere").mkdir()
+    _git(staged, "mv", "papers/demo/stages/paper-only--a.yaml", "elsewhere/a.yaml")
+    assert any("paper-only--a.yaml: a frozen snapshot can't change" in p for p in rp.guard_staged(Project.find(staged)))

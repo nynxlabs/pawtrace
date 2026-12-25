@@ -869,6 +869,9 @@ def start(project: Project, paper: str, stage: str = "paper-only", *, reason: st
         # a paper-only start with nothing frozen yet may still be deferred (the model is the code)
         if not (idx and old.get("stage") == "paper-only" and not old.get("base") and not snapshots(project, paper)):
             raise StageError(f"{paper} is already staged ({old.get('stage')}); `pawtrace stage open` moves it on")
+    elif snapshots(project, paper) or _ever_committed(project, path):
+        raise StageError(f"{paper} was staged before and its {STAGES_DIR}/{CURRENT} was deleted: restore it "
+                         f"(git log -- {_rel(project, path) or path}); starting again would reset the stage and its lock")
     if not project.paper_dir(paper).is_dir():
         raise StageError(f"no paper {paper!r}")
     if idx and not reason:
@@ -1418,7 +1421,7 @@ def guard_staged(project: Project) -> list[str]:
     top = git_top(project.root)
     if top is None:
         return []
-    staged = [ln for ln in _git(top, "diff", "--cached", "--name-only", "-z", check=False).stdout.split("\0") if ln]
+    staged = [ln for ln in _git(top, "diff", "--cached", "--name-only", "--no-renames", "-z", check=False).stdout.split("\0") if ln]
     if not staged:
         return []
     out: list[str] = []
