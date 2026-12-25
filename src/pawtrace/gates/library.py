@@ -106,6 +106,22 @@ def _mask(x: np.ndarray, lo: float | None, hi: float | None, closed: str) -> np.
     return m
 
 
+def _paired(a: Any, b: Any, opname: str) -> tuple[np.ndarray, np.ndarray]:
+    """Two vectors compared entry by entry; an error when entry i of one isn't entry i of the other
+    (different lengths, another x, or labels in another order)."""
+    va, vb = _vector(a, opname), _vector(b, opname)
+    if va.size != vb.size:
+        raise ValueError(f"{opname}: lengths differ ({va.size} vs {vb.size})")
+    if isinstance(a, Series) and isinstance(b, Series):
+        if a.categorical and b.categorical:
+            if a.x != b.x:
+                raise ValueError(f"{opname}: labels differ or are in another order ({', '.join(a.x)} vs {', '.join(b.x)})")
+        elif not a.categorical and not b.categorical and va.size:
+            if not np.allclose(a.xf, b.xf, rtol=1e-9, atol=1e-6 * float(np.ptp(b.xf)), equal_nan=True):
+                raise ValueError(f"{opname}: series have different x (resample them onto one grid first)")
+    return va, vb
+
+
 def _mean(y: np.ndarray) -> float:
     return float(np.mean(y)) if y.size else NAN
 
@@ -163,7 +179,7 @@ def window_fraction(
     at_least: float | None = None,
     at_most: float | None = None,
 ) -> float:
-    """Fraction of samples in an x window with y >= at_least (or y <= at_most); NaN if empty.
+    """Fraction of samples in an x window with y >= at_least (or y <= at_most); NaN if empty or any is missing.
 
     E.g. the share of late episodes that ran into the step limit.
     """
@@ -171,7 +187,7 @@ def window_fraction(
     if (at_least is None) == (at_most is None):
         raise TypeError("window_fraction needs exactly one of at_least / at_most")
     y = s.y[_mask(s.xf, lo, hi, closed)]
-    if not y.size:
+    if not y.size or np.isnan(y).any():  # a missing sample is neither above nor below
         return NAN
     hit = y >= float(at_least) if at_least is not None else y <= float(at_most)  # type: ignore[arg-type]
     return float(np.mean(hit))
@@ -237,9 +253,17 @@ def value_at(of: Series, label: str | None = None, x: float | None = None) -> fl
 
 @op("resample", refs=("of", "at"))
 def resample(of: Series, at: Series) -> Series:
-    """`of` linearly interpolated at `at`'s x (compare two curves at the same x)."""
+    """`of` linearly interpolated at `at`'s x (compare two curves at the same x); NaN where `of` has no data.
+
+    Past the ends of ``of`` there is nothing to compare, so those points are missing, not its end
+    value held (:func:`on_grid` does that): ``select`` the shared part first.
+    """
     a, b = _series(of, "resample"), _series(at, "resample")
-    return Series(x=b.xf.copy(), y=np.interp(b.xf, a.xf, a.y))
+    if not len(a):
+        return Series(x=b.xf.copy(), y=np.full(len(b), NAN))
+    slack = _REL_ZERO * max(float(np.ptp(a.xf)), float(np.max(np.abs(a.xf))))  # the same end point, up to roundoff
+    out = (b.xf < a.xf.min() - slack) | (b.xf > a.xf.max() + slack)
+    return Series(x=b.xf.copy(), y=np.where(out, NAN, np.interp(b.xf, a.xf, a.y)))
 
 
 @op("fold_abs")
@@ -299,11 +323,12 @@ def on_grid(of: Series, lo: float, hi: float, n: int) -> Series:
     """`of` linearly interpolated at n evenly spaced x from lo to hi (both included).
 
     Outside the series' x range the end values are held (numpy ``interp``), so a
-    digitized curve that stops short of ``hi`` stays flat there.
+    digitized curve that stops short of ``hi`` stays flat there. A grid that misses the series
+    altogether is all NaN.
     """
     s = _series(of, "on_grid")
     grid = np.linspace(float(lo), float(hi), int(n))
-    if len(s) == 0:
+    if len(s) == 0 or grid.max() < s.xf.min() or grid.min() > s.xf.max():
         return Series(x=grid, y=np.full(grid.size, NAN))
     return Series(x=grid, y=np.interp(grid, s.xf, s.y))
 
@@ -399,10 +424,11 @@ def slice_mean(of: Any, start: int | None = None, stop: int | None = None) -> fl
 
 
 @op("pearson", refs=("a", "b"))
-def pearson(a: Any, b: Any, min_n: int = 4, trailing: str = "drop") -> float:
-    """Pearson r of two vectors/series y.
+def pearson(a: Any, b: Any, min_n: int = 4, trailing: str = "drop", min_overlap: float = 0.5) -> float:
+    """Pearson r of two vectors/series y, entry by entry (an error when their lengths, x or labels differ).
 
-    Trailing missing entries are dropped (an incomplete run hasn't reached them);
+    Trailing missing entries are dropped (an incomplete run hasn't reached them), as long as at
+    least ``min_overlap`` of the entries are left: r over a sliver says nothing about the rest;
     a missing entry anywhere else makes r undefined (broken data, not a shorter run).
     ``trailing: nan`` makes any missing entry undefined — for curves whose missing tail
     means broken data (e.g. a smoothed trace a NaN has spread to), when the run's length
@@ -410,9 +436,7 @@ def pearson(a: Any, b: Any, min_n: int = 4, trailing: str = "drop") -> float:
     """
     if trailing not in ("drop", "nan"):
         raise ValueError("pearson: trailing must be drop or nan")
-    va, vb = _vector(a, "pearson"), _vector(b, "pearson")
-    n = min(va.size, vb.size)
-    va, vb = va[:n], vb[:n]
+    va, vb = _paired(a, b, "pearson")
     ok = np.isfinite(va) & np.isfinite(vb)
     if trailing == "nan" and not ok.all():
         return NAN
@@ -420,20 +444,30 @@ def pearson(a: Any, b: Any, min_n: int = 4, trailing: str = "drop") -> float:
     if not ok[:last].all():
         return NAN
     va, vb = va[:last], vb[:last]
-    if va.size < min_n or _flat(va) or _flat(vb):
+    if va.size < min_n or last < float(min_overlap) * ok.size or _flat(va) or _flat(vb):
         return NAN
     return float(np.corrcoef(va, vb)[0, 1])
 
 
 @op("pearson_curves", refs=("a", "b"))
-def pearson_curves(a: Series, b: Series, lo: float | None = None, hi: float | None = None, n: int = 200) -> float:
-    """Pearson r of two curves on a uniform grid over their x overlap (density-independent)."""
+def pearson_curves(a: Series, b: Series, lo: float | None = None, hi: float | None = None, n: int = 200,
+                   min_overlap: float = 0.5) -> float:
+    """Pearson r of two curves on a uniform grid over their x overlap (density-independent).
+
+    NaN when they share too little to compare: the overlap covers less than ``min_overlap``
+    of the shorter curve (of lo..hi when both are given), or holds fewer than 4 samples of either.
+    """
     sa, sb = _series(a, "pearson_curves"), _series(b, "pearson_curves")
     if len(sa) < 4 or len(sb) < 4:
         return NAN
     lo_ = max(float(sa.xf.min()), float(sb.xf.min()), -np.inf if lo is None else lo)
     hi_ = min(float(sa.xf.max()), float(sb.xf.max()), np.inf if hi is None else hi)
     if not hi_ > lo_:
+        return NAN
+    want = min(float(np.ptp(sa.xf)), float(np.ptp(sb.xf)))  # the shorter curve, or the window asked for
+    if lo is not None and hi is not None:
+        want = float(hi) - float(lo)
+    if hi_ - lo_ < float(min_overlap) * want or min(int(_mask(s.xf, lo_, hi_, "both").sum()) for s in (sa, sb)) < 4:
         return NAN
     grid = np.linspace(lo_, hi_, int(n))
     ya, yb = np.interp(grid, sa.xf, sa.y), np.interp(grid, sb.xf, sb.y)
@@ -460,11 +494,10 @@ def half_crossing(of: Any, head: int = 4, tail: int = 4, min_n: int = 8) -> floa
 
 @op("rel_err", refs=("a", "b"))
 def rel_err(a: Any, b: Any) -> np.ndarray:
-    """Elementwise (a - b) / |b|."""
-    va, vb = _vector(a, "rel_err"), _vector(b, "rel_err")
-    n = min(va.size, vb.size)
+    """Elementwise (a - b) / |b| (an error when their lengths, x or labels differ)."""
+    va, vb = _paired(a, b, "rel_err")
     with np.errstate(divide="ignore", invalid="ignore"):
-        return (va[:n] - vb[:n]) / np.abs(vb[:n])
+        return (va - vb) / np.abs(vb)
 
 
 @op("max_abs")
@@ -665,8 +698,9 @@ def ratio_in_band(value: float, ref: float, band: list[float], ref_positive: boo
 
 @check("at_least_fraction", refs=("value", "ref"))
 def at_least_fraction(value: float, ref: float, frac: float) -> bool:
-    """value >= frac * ref (e.g. our drop is at least 70% of the paper's)."""
-    return _finite(value, ref) and float(value) >= float(frac) * float(ref)
+    """value >= frac * ref, for ref > 0 (e.g. our drop is at least 70% of the paper's); a fraction of a ref
+    that is zero or points the other way means nothing, so that fails."""
+    return _finite(value, ref) and float(ref) > 0 and float(value) >= float(frac) * float(ref)
 
 
 @check("abs_diff_at_most", refs=("a", "b"))

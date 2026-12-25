@@ -268,3 +268,76 @@ def test_tiny_unit_spectrum_gates_end_to_end():
     }
     rep = evaluate(cfg, {"run.pd": Series(x=f, y=pd), "run.dbs": Series(x=f, y=dbs)})
     assert rep.passed, rep.to_json()
+
+
+# -- an undefined comparison never passes ---------------------------------------------------------
+
+
+def judged(metric, check, **series):
+    cfg = {"metrics": {"m": metric}, "gates": {"g": check}}
+    return evaluate(cfg, {k.replace("_", ".", 1): v for k, v in series.items()}).results["g"]
+
+
+def test_a_fraction_of_missing_samples_fails():
+    low = {"check": "at_most", "value": "m", "max": 0.1}
+    op = {"op": "window_fraction", "of": "run.y", "at_least": 5}
+    assert judged(op, low, run_y=curve([1.0, 2.0])).passed
+    assert not judged(op, low, run_y=curve([np.nan] * 4)).passed
+    assert not judged(op, low, run_y=curve([1.0, np.nan])).passed
+
+
+@pytest.mark.parametrize("other", [curve([1.0, 2, 3, 4]), curve([1.0, 2, 3, 4, 5, 6])])
+def test_vectors_of_other_lengths_are_an_error(other):
+    five = curve([1.0, 2, 3, 4, 5])
+    r = judged({"op": "pearson", "a": "run.y", "b": "ref.y"}, {"check": "at_least", "value": "m", "min": 0.9}, run_y=other, ref_y=five)
+    assert not r.passed and "lengths differ" in r.error
+    cfg = {"metrics": {"e": {"op": "rel_err", "a": "run.y", "b": "ref.y"}, "m": {"op": "max_abs", "of": "e"}},
+           "gates": {"g": {"check": "at_most", "value": "m", "max": 0.1}}}
+    r = evaluate(cfg, {"run.y": other, "ref.y": five}).results["g"]
+    assert not r.passed and "lengths differ" in r.error
+
+
+def test_labels_in_another_order_are_an_error():
+    ours = Series(x=["d", "c", "b", "a"], y=[1.0, 2, 3, 4], kind="bars")
+    paper = Series(x=["a", "b", "c", "d"], y=[1.0, 2, 3, 4], kind="bars")
+    for op in (L.pearson, L.rel_err):
+        with pytest.raises(ValueError, match="another order"):
+            op(ours, paper)
+        op(paper, paper)
+
+
+def test_nothing_to_resample_is_missing_not_held():
+    ours, paper = curve([1.0, 1.0], x=[0.0, 1.0]), curve([1.0, 1.0, 1.0], x=[0.5, 1.0, 9.0])
+    got = L.resample(ours, paper).y
+    assert got[:2].tolist() == [1.0, 1.0] and math.isnan(got[2])
+    assert np.isnan(L.on_grid(ours, lo=5, hi=6, n=3).y).all()
+    assert L.on_grid(ours, lo=0.5, hi=2, n=2).y.tolist() == [1.0, 1.0]  # held past one end, as documented
+
+
+def test_curves_that_barely_overlap_have_no_correlation():
+    x = np.arange(101.0)
+    ours, paper = curve(x, x=x), curve(x, x=x + 95)
+    assert math.isnan(L.pearson_curves(ours, paper))
+    assert L.pearson_curves(ours, paper, min_overlap=0.01) == pytest.approx(1.0)
+    assert L.pearson_curves(ours, curve(x, x=x + 20)) == pytest.approx(1.0)
+    assert math.isnan(L.pearson_curves(ours, curve(x, x=x + 20), lo=0, hi=30))  # 10 of the 30 asked for
+
+
+@pytest.mark.parametrize("ref", [0.0, -2.0])
+def test_a_fraction_of_nothing_fails(ref):
+    assert L.at_least_fraction(3.0, 2.0, frac=0.7)
+    assert not L.at_least_fraction(0.0, ref, frac=0.7)
+    assert not L.at_least_fraction(3.0, ref, frac=0.7)
+
+
+def test_series_at_other_x_are_an_error():
+    a, b = curve([1.0, 2, 3, 4], x=[0, 1, 2, 3]), curve([1.0, 2, 3, 4], x=[100, 101, 102, 103])
+    for op in (L.pearson, L.rel_err):
+        with pytest.raises(ValueError, match="different x"):
+            op(a, b)
+
+
+def test_a_run_that_covers_a_sliver_has_no_correlation():
+    paper = curve(np.arange(100.0))
+    assert math.isnan(L.pearson(L.resample(curve(np.arange(5.0)), paper), paper))
+    assert L.pearson(L.resample(curve(np.arange(60.0)), paper), paper) == pytest.approx(1.0)
