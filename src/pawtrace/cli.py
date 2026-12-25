@@ -414,7 +414,8 @@ def cmd_resources(args: argparse.Namespace) -> int:
 
 def _code_state(panel: Panel) -> dict[str, Any]:
     """The git state of the repos a panel's code is imported from (its run.pythonpath, and the
-    entry file's folder): what saved checkpoints must match to be resumed."""
+    entry file's folder) and a hash of each source file there: what saved checkpoints must match
+    to be resumed."""
     run = panel.cfg.get("run") or {}
     dirs = [panel.project.path(p) for p in run.get("pythonpath") or ["."]]
     entry = str(run.get("entry") or "").partition(":")[0]
@@ -426,7 +427,8 @@ def _code_state(panel: Panel) -> dict[str, Any]:
         key = str(top) if top else str(Path(d).resolve())
         if key not in repos:
             repos[key] = git_state(top) if top else {"commit": None, "dirty": None}
-    return {"repos": repos}
+    proj = panel.project
+    return {"repos": repos, "sources": ckpt.source_files(dirs, proj.root, skip=[proj.runs_dir])}
 
 
 def _save_check(store: RunStore, rec: dict[str, Any], rep: Any) -> None:
@@ -1267,7 +1269,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--seed", type=int, action="append", help="repeatable (default: run.seeds)")
     s.add_argument("--set", action="append", default=[], metavar="FIELD=VALUE", help="config override (repeatable)")
     s.add_argument("--fresh", action="store_true", help="start over: delete this run's saved checkpoints instead of resuming from them")
-    s.add_argument("--resume-stale", action="store_true", help="resume from checkpoints saved at another commit of the project (the record notes it)")
+    s.add_argument("--resume-stale", action="store_true", help="resume from checkpoints saved with other code, or with no record of their code (the record notes it)")
     s.add_argument("--keep-checkpoints", action="store_true", help="keep the checkpoints after the run is recorded (default: deleted)")
     s.set_defaults(fn=cmd_run)
 

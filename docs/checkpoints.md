@@ -86,13 +86,18 @@ child processes the panel starts see it too):
   checkpoints from earlier sessions only, so one opened twice in the same run keeps its own).
 - **One run at a time** per panel, config and seed: a second `pawtrace run` of the same one
   exits 2 while the first holds `run.lock`.
-- **Same code only.** Saved checkpoints remember the git state (commit and uncommitted diff) of
-  the repos the panel's code is imported from: its `run.pythonpath` folders and the entry
-  file's folder, not the project's data files. With other code, `pawtrace run` refuses to resume
-  them (exit 2) unless `--resume-stale`, and the record then says `stale_resume`. `run.json`
-  keeps the code the checkpoints were first made with until they're deleted, so a run resumed
-  with `--resume-stale` stays stale on later resumes too. A lane's key can add what else must
-  match (the model's settings, its own code's hash).
+- **Same code only.** Saved checkpoints remember the code that saved them: the git state (commit
+  and uncommitted diff) of the repos the panel's code is imported from (its `run.pythonpath`
+  folders and the entry file's folder), and a hash of every source file in those folders, so
+  code outside git and files git doesn't track or ignores count too. With other code,
+  `pawtrace run` refuses to resume them (exit 2, naming the files) unless `--resume-stale`, and
+  the record then says `stale_resume`. Checkpoints that don't say which source files saved them
+  (from before this was recorded) are refused the same way: whether the code changed is unknown.
+  `run.json` keeps the code the checkpoints were first made with until they're deleted, so a run
+  resumed with `--resume-stale` stays stale on later resumes too.
+  Only source code is hashed (`.py`, `.c`, `.mod`, `.jl`, …), not data, configs, compiled
+  libraries, hidden folders, environments or build output, and not packages installed elsewhere.
+  A lane's key can add what else must match (the model's settings, a data file's hash).
 - **The record says what happened.** A run that saved or resumed gets
   `"checkpoints": {"resumed": [{lane, id, step, made_at, made_by}], "saved": {lane: {count,
   bytes_last, save_s_max, commit_s_max, last}}, "finished": [...], "session", "dir"}` and

@@ -17,8 +17,8 @@
 - **Long runs checkpoint.** A panel that runs for hours saves its state through
   `pawtrace.checkpoint` (a store per run, a lane per independent job, atomic commits, the
   newest 3 kept). Run the same `pawtrace run` again after a stop and it resumes from the newest
-  checkpoint; `--fresh` starts over; checkpoints saved at another commit are refused unless
-  `--resume-stale`. The record lists what was saved and where the run resumed (`checkpoints`,
+  checkpoint; `--fresh` starts over; checkpoints saved with other code (or that don't say
+  which code) are refused unless `--resume-stale`. The record lists what was saved and where the run resumed (`checkpoints`,
   `resumed: true`). `pawtrace resume-check <panel> --kill-after-saves N --kill-delay-s S`
   runs the panel straight, then killed and resumed, and compares the results (identical by
   default). Details: `docs/checkpoints.md` in the pawtrace repo.

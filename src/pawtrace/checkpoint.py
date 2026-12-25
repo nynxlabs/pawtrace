@@ -56,7 +56,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Protocol, runtime_checkable
+from typing import Any, Iterable, Iterator, Protocol, runtime_checkable
 
 FORMAT = "pawtrace-checkpoint/1"
 ENV_DIR = "PAWTRACE_CHECKPOINTS"            # the store of the run in progress
@@ -514,7 +514,7 @@ def provenance(store: Checkpoints, session: str) -> dict[str, Any]:
 
 
 class StaleCheckpoints(CheckpointError):
-    """Saved checkpoints were made by another commit of the project than the one running now."""
+    """Saved checkpoints were made by other code than the one running now, or by code nobody recorded."""
 
 
 @dataclass
@@ -540,12 +540,56 @@ class RunScope:
         return out
 
 
+# What counts as source: files a panel's result can come from. Data, configs and compiled files don't
+# (a lane's key can name those), so a big data folder is only listed, never read.
+SOURCE_SUFFIXES = frozenset((
+    ".py .pyx .pxd .pxi .c .cc .cpp .cxx .h .hh .hpp .hxx .cu .cl .f .for .f90 .f95 .f03 .inc .m .jl .r .rs "
+    ".lua .sh .mod .hoc .ode .nml .g .stan").split())
+_ENV_DIRS = frozenset({"__pycache__", "node_modules", "site-packages"})
+_BUILT_DIRS = frozenset({"build", "dist", "x86_64", "arm64", "aarch64"})  # left out unless it's a Python package
+
+
+def source_files(dirs: Iterable[str | Path], base: str | Path, skip: Iterable[str | Path] = ()) -> dict[str, str]:
+    """``{file: sha256}`` of the source files under ``dirs``, whatever git knows about them: files it doesn't
+    track or ignores change a result too. Named relative to ``base`` where they're under it. Hidden folders,
+    environments, build output and ``skip`` are left out; linked folders are followed, each once."""
+    base = Path(base).resolve()
+    skipped = {Path(p).resolve() for p in skip}
+    seen: set[Path] = set()
+    out: dict[str, str] = {}
+    for top in dirs:
+        for d, subs, files in os.walk(Path(top).resolve(), followlinks=True):
+            real = Path(d).resolve()
+            if real in seen or real in skipped or "pyvenv.cfg" in files:
+                subs[:] = []
+                continue
+            seen.add(real)
+            subs[:] = sorted(x for x in subs if not x.startswith(".") and x not in _ENV_DIRS
+                             and (x not in _BUILT_DIRS or (real / x / "__init__.py").is_file()))
+            for f in files:
+                p = real / f
+                if f.startswith(".") or p.suffix.lower() not in SOURCE_SUFFIXES:
+                    continue
+                name = p.relative_to(base).as_posix() if p.is_relative_to(base) else str(p)
+                try:
+                    out[name] = _sha256(p)
+                except OSError:  # a dangling link, or gone while we looked
+                    continue
+    return dict(sorted(out.items()))
+
+
 def _code_key(code: dict[str, Any]) -> dict[str, Any]:
     return {top: (g.get("commit"), g.get("diff_sha256")) for top, g in (code.get("repos") or {}).items()}
 
 
 def _same_code(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    return _code_key(a) == _code_key(b)
+    return _code_key(a) == _code_key(b) and a.get("sources") == b.get("sources")
+
+
+def _changed_sources(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
+    x, y = a.get("sources") or {}, b.get("sources") or {}
+    return [f"{f} " + ("added" if f not in x else "removed" if f not in y else "changed")
+            for f in sorted({*x, *y}) if x.get(f) != y.get(f)]
 
 
 def _code_diff(a: dict[str, Any], b: dict[str, Any]) -> str:
@@ -560,7 +604,16 @@ def _code_diff(a: dict[str, Any], b: dict[str, Any]) -> str:
                 return "absent"
             return f"{(v[0] or 'no commit')[:12]}{' + uncommitted ' + v[1][:8] if v[1] else ''}"
         out.append(f"{top}: {fmt(x)} then, {fmt(y)} now")
+    files = _changed_sources(a, b)
+    out += files[:5] + ([f"{len(files) - 5} more files"] if len(files) > 5 else [])
     return "; ".join(out) or "unknown"
+
+
+def _code_summary(code: dict[str, Any]) -> dict[str, Any]:
+    """``code`` for a run record: one hash over the source files instead of the list."""
+    if code.get("sources") is None:
+        return code
+    return {**code, "sources": {"files": len(code["sources"]), "sha256": key_hash(code["sources"])}}
 
 
 @contextlib.contextmanager
@@ -570,7 +623,8 @@ def run_scope(root: str | Path, *, code: dict[str, Any], fresh: bool = False, al
     panel runs, holding ``root/run.lock`` so one run at a time uses it.
 
     ``code`` is the state of the repos the panel's code comes from (``{"repos": {top: git
-    state}}``). Saved checkpoints made with other code raise ``StaleCheckpoints`` unless
+    state}, "sources": {file: sha256}}``, the second from :func:`source_files`). Saved checkpoints
+    made with other code, or with no record of their source files, raise ``StaleCheckpoints`` unless
     ``fresh`` (deleted) or ``allow_stale`` (resumed, and the record says so). ``run.json`` keeps
     the code the checkpoints were first made with until the store is emptied, so a stale
     resume stays stale on later runs."""
@@ -597,15 +651,27 @@ def _run_scope(root: Path, code: dict[str, Any], fresh: bool, allow_stale: bool,
     origin = code
     if fresh:
         store.clear()
-    elif store.has_checkpoints() and run_file.exists():
-        old = json.loads(run_file.read_text())
-        origin = old.get("code") or {}
-        if not _same_code(origin, code):
-            stale = {"checkpoints_from": origin, "now": code}
-            if not allow_stale:
-                raise StaleCheckpoints(
-                    f"checkpoints in {root} were saved with other code ({_code_diff(origin, code)}). "
-                    "Pass --fresh to start over, or --resume-stale to resume anyway (the run record notes it).")
+    elif store.has_checkpoints():
+        try:
+            origin = json.loads(run_file.read_text()).get("code") or {}
+        except (OSError, ValueError, AttributeError):   # no word on what code saved them
+            origin = {}
+        ways = "Pass --fresh to start over, or --resume-stale to resume anyway (the run record notes it)."
+        if origin.get("sources") is None:
+            stale = {"checkpoints_from": origin, "now": _code_summary(code), "unknown": "source files"}
+            why = (f"checkpoints in {root} don't say which source files saved them (made before pawtrace recorded "
+                   "that, or their run.json is gone), so whether the code changed since is unknown")
+            if known := _code_key(origin):
+                why += "; git " + (f"says it did ({_code_diff({**origin, 'sources': None}, {**code, 'sources': None})})"
+                                   if known != _code_key(code) else "shows no other commit or tracked change")
+            why += f". {ways}"
+        elif not _same_code(origin, code):
+            stale = {"checkpoints_from": _code_summary(origin), "now": _code_summary(code)}
+            if files := _changed_sources(origin, code):
+                stale["changed_files"] = files[:50]
+            why = f"checkpoints in {root} were saved with other code ({_code_diff(origin, code)}). {ways}"
+        if stale and not allow_stale:
+            raise StaleCheckpoints(why)
     write_json(run_file, {**(info or {}), "code": origin, "code_now": code, "session": session, "started_at": _now()})
     names = (ENV_DIR, ENV_FRESH, ENV_SESSION, ENV_KEEP)
     saved_env = {k: os.environ.get(k) for k in names}

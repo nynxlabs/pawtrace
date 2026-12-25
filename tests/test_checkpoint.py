@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import subprocess
 import types
 from pathlib import Path
@@ -539,6 +540,88 @@ def test_stale_resume_stays_stale_on_the_next_resume(tmp_path, monkeypatch, caps
     code, _, err = call(capsys, "run", "p1", "--project", str(root), "--resume-stale")
     assert code == 0, err
     assert "stale_resume" in run_record(root)["checkpoints"]
+
+
+def _stopped(tmp_path, monkeypatch, name, *, git=True):
+    """A toy project whose first run stopped at step 5, ready to be resumed."""
+    root = make_toy_project(tmp_path, name)
+    if not git:
+        shutil.rmtree(root / ".git")
+    monkeypatch.setenv("TOY_FAIL_AT", "5")
+    with pytest.raises(RuntimeError):
+        cli.main(["run", "p1", "--project", str(root)])
+    monkeypatch.delenv("TOY_FAIL_AT")
+    return root
+
+
+@pytest.mark.parametrize("git", [False, True])
+@pytest.mark.parametrize("how", ["edited", "added", "ignored"])
+def test_code_git_does_not_see_still_stops_a_resume(tmp_path, monkeypatch, capsys, git, how):
+    root = make_toy_project(tmp_path, "seen")
+    if how == "ignored":
+        (root / ".git/info/exclude").write_text("helper.py\n")
+    if not git:
+        shutil.rmtree(root / ".git")
+    if how != "added":
+        (root / "helper.py").write_text("GAIN = 1\n")
+    monkeypatch.setenv("TOY_FAIL_AT", "5")
+    with pytest.raises(RuntimeError):
+        cli.main(["run", "p1", "--project", str(root)])
+    monkeypatch.delenv("TOY_FAIL_AT")
+    (root / "helper.py").write_text("GAIN = 2\n")
+
+    code, _, err = call(capsys, "run", "p1", "--project", str(root))
+    assert code == 2 and "helper.py " + ("added" if how == "added" else "changed") in err
+    assert "--fresh" in err and "--resume-stale" in err
+    assert list((root / "runs" / "demo" / "p1").glob("*.json")) == []
+    code, _, err = call(capsys, "run", "p1", "--project", str(root), "--resume-stale")
+    assert code == 0, err
+    stale = run_record(root)["checkpoints"]["stale_resume"]
+    assert stale["changed_files"] == ["helper.py " + ("added" if how == "added" else "changed")]
+    assert stale["now"]["sources"]["files"] >= 2   # a count and one hash in the record, not the list
+
+
+def test_data_and_outputs_beside_the_code_do_not_stop_a_resume(tmp_path, monkeypatch, capsys):
+    root = _stopped(tmp_path, monkeypatch, "data", git=False)
+    for name in ("data/big.npz", "data/notes.md", ".venv/lib/mod.py", "env/pyvenv.cfg", "env/lib/mod.py",
+                 "x86_64/mech.c", "__pycache__/toy.pyc", "runs/copy.py"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("new")
+    code, _, err = call(capsys, "run", "p1", "--project", str(root))
+    assert code == 0, err
+    rec = run_record(root)
+    assert rec["resumed"] is True and "stale_resume" not in rec["checkpoints"]
+
+
+def test_source_files_follow_links_once_and_reach_packages_named_build(tmp_path):
+    (tmp_path / "p/build").mkdir(parents=True)
+    (tmp_path / "p/build/__init__.py").write_text("")
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other/model.py").write_text("a = 1\n")
+    (tmp_path / "p/linked").symlink_to(tmp_path / "other")
+    (tmp_path / "p/loop").symlink_to(tmp_path / "p")
+    got = ckpt.source_files([tmp_path / "p", tmp_path / "p/build"], tmp_path / "p")
+    assert sorted(got) == [str((tmp_path / "other/model.py").resolve()), "build/__init__.py"]
+
+
+@pytest.mark.parametrize("lost", ["sources", "run.json"])
+def test_checkpoints_that_do_not_say_what_code_made_them_need_the_flag(tmp_path, monkeypatch, capsys, lost):
+    root = _stopped(tmp_path, monkeypatch, "old")
+    (ck_dir,) = ck_dirs(root)
+    run_file = ck_dir / "run.json"
+    if lost == "run.json":
+        run_file.unlink()
+    else:   # as an older pawtrace wrote it
+        old = json.loads(run_file.read_text())
+        del old["code"]["sources"]
+        run_file.write_text(json.dumps(old))
+    for _ in range(2):   # refusing once doesn't make them known
+        code, _, err = call(capsys, "run", "p1", "--project", str(root))
+        assert code == 2 and "don't say which source files" in err and "unknown" in err and "--resume-stale" in err
+    code, _, err = call(capsys, "run", "p1", "--project", str(root), "--resume-stale")
+    assert code == 0, err
+    rec = run_record(root)
+    assert rec["resumed"] is True and rec["checkpoints"]["stale_resume"]["unknown"] == "source files"
 
 
 def test_run_scope_holds_one_run_at_a_time(tmp_path):

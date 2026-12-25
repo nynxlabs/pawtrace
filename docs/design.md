@@ -148,7 +148,7 @@ of pawtrace. Full contract: `checkpoints.md`.
 | how many | the newest 3 (`keep`) | a bad newest one still leaves a good one; disk stays bounded |
 | how often | every 10 min of wall time (`every_s`), or every N steps | the work lost to a stop is bounded in time, whatever a step costs |
 | validity | a lane `key` (settings, seed, code); a mismatch raises `KeyMismatch` | resuming under other code or settings would mix two runs in one result |
-| resume across project commits | refused unless `--resume-stale`, then noted in the record | provenance stays honest: the record says the run spans two commits |
+| resume across code changes | refused unless `--resume-stale`, then noted in the record; source files are hashed, so code git doesn't track counts | provenance stays honest: the record says the run spans two versions of the code |
 | after the run | deleted (`--keep-checkpoints` keeps them); the record keeps ids, steps, sizes, times | checkpoints are a means; the record is the evidence |
 | proof | `pawtrace resume-check`: straight vs SIGKILLed-and-resumed, identical by default | a resume that drifts is worse than none; the check is cheap on a short run |
 | concurrency | one process per lane (file lock); journal lines with `O_APPEND` | parallel jobs share a store; a resume can't race a run that's still going |
