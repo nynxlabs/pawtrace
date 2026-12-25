@@ -369,3 +369,18 @@ def test_a_check_of_replaced_data_is_refused(staged, capsys):
     with pytest.raises(ValueError, match="was rerun while it was being checked"):
         store.add_check(old, rep)
     assert store.list("demo/p1")[0] == new
+
+
+# -- smaller leaks -------------------------------------------------------------------------------------
+
+
+def test_what_a_panel_does_to_its_config_stays_in_that_run(tmp_path, capsys):
+    root = make_project(tmp_path)
+    (root / "panels_mod.py").write_text("def make(config, seed):\n    config['p']['a'] += 1\n    config['extra'] = 1\n"
+                                        "    return {'y': [config['p']['a']] * 3}\n")
+    edit_yaml(root, PANEL, lambda o: o["run"].update(configs={"adopted": {"p": {"a": 1}}}))
+    commit(root)
+    jcall(capsys, root, "run", "p1", "--seed", "0", "--seed", "1")
+    recs = RunStore(root / "runs").list("demo/p1")
+    assert [r["data"]["series"]["y"]["y"][0] for r in recs] == [2, 2]
+    assert [r["config"] for r in recs] == [{"p": {"a": 1}}] * 2

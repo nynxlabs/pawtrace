@@ -33,6 +33,7 @@ Panel YAML keys (see ``docs/panel-format.md``)::
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import importlib
 import importlib.util
@@ -289,9 +290,10 @@ class Panel:
         cfgs = self.configs()
         if name is not None and name not in cfgs:
             raise PanelError(f"{self.id}: no config {name!r} (have: {', '.join(cfgs) or 'none'})")
-        config = dict(cfgs.get(name, {}) if name else {})
-        config.update(overrides or {})
-        data = coerce_panel_data(self.entry()(config, seed))
+        config = copy.deepcopy(dict(cfgs.get(name) or {} if name else {}))
+        config.update(copy.deepcopy(overrides or {}))
+        # the function gets its own copy: what it changes reaches neither the record nor the next seed
+        data = coerce_panel_data(self.entry()(copy.deepcopy(config), seed))
         return data, config
 
     # -- importing saved artifacts --------------------------------------------
