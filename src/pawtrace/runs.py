@@ -29,7 +29,9 @@ it never shares a record with a real run of the same config; ``+d<diff8>`` when 
 dirty), so the same code + config + seed maps to the same record. Imported
 artifacts are keyed by the artifact's content hash instead (``imp-<sha12>``).
 Records are evidence, not backups: re-checking appends to ``checks`` rather than
-copying the file.
+copying the file. ``checks`` only ever holds checks of the ``data`` beside them: when a rerun gives other
+data, the old ones move to ``past_checks`` (``[{"created_at", "data_hash", "checks"}]``), which nothing
+reads as a verdict.
 """
 from __future__ import annotations
 
@@ -47,6 +49,7 @@ from typing import Any
 from .data import PanelData
 from . import yamlio
 from .gates import GateReport
+from .headline import data_hash
 from .project import git_top
 
 
@@ -348,9 +351,15 @@ class RunStore:
         if stage:  # the replication stage the paper was in on this branch (replication.py)
             rec.update(stage)
         prev = self.path(panel_id, rec["id"])
-        if prev.exists():  # same commit + config + seed: keep the check history, count the rerun
+        if prev.exists():  # same commit + config + seed: count the rerun; old checks stay with the data they judged
             old = json.loads(prev.read_text())
-            rec["checks"] = old.get("checks") or []
+            past = list(old.get("past_checks") or [])
+            if data_hash(old) == data_hash(rec):
+                rec["checks"] = old.get("checks") or []
+            elif old.get("checks"):
+                past.append({"created_at": old.get("created_at"), "data_hash": data_hash(old), "checks": old["checks"]})
+            if past:
+                rec["past_checks"] = past
             rec["reruns"] = int(old.get("reruns", 0)) + 1
             rec["first_created_at"] = old.get("first_created_at") or old.get("created_at")
         self.save(rec)

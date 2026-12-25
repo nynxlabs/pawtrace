@@ -6,13 +6,16 @@ Uses the project from ``test_runs_cli`` (paper ``demo``, panel ``p1``, ``y_i = a
 from __future__ import annotations
 
 import json
+from unittest import mock
 
 import pytest
 
 from pawtrace import replication as rp
+from pawtrace.panel import Panel, PanelError
 from pawtrace.project import Project
+from pawtrace.runs import RunStore, last_report, latest_verdict
 from test_replication import PANEL, _isolated_state, commit, edit_yaml, freeze, lint_errors  # noqa: F401 - the fixture isolates state
-from test_runs_cli import call, jcall, make_project, run_files
+from test_runs_cli import _git, call, jcall, make_project, run_files
 
 
 @pytest.fixture
@@ -88,3 +91,26 @@ def test_an_import_with_other_settings_only_gets_a_warning(staged, tmp_path, cap
 def test_neutral_keys_must_be_a_list(staged, capsys):
     edit_yaml(staged, PANEL, lambda o: o["run"].update(neutral_keys="cache"))
     assert any("run.neutral_keys" in m for m in lint_errors(capsys, staged)[1])
+
+
+# -- a check only counts for the data it judged ---------------------------------------------------
+
+
+def test_a_rerun_whose_check_cannot_run_keeps_no_old_verdict(tmp_path, capsys):
+    root = make_project(tmp_path)
+    _git(root, "rm", "-q", "--cached", "panels_mod.py")  # model code git doesn't see: a rerun is the same record
+    _git(root, "commit", "-q", "-m", "model lives elsewhere")
+    assert jcall(capsys, root, "run", "p1")[0] == 0
+    assert jcall(capsys, root, "run", "p1")[0] == 0   # same data again: the first check still holds
+    (f,) = run_files(root)
+    assert len(json.loads(f.read_text())["checks"]) == 2
+    mod = root / "panels_mod.py"
+    mod.write_text(mod.read_text().replace("(i + seed)", "0"))
+    with mock.patch.object(Panel, "check", side_effect=PanelError("reference r: gone.json not found")):
+        assert jcall(capsys, root, "run", "p1")[0] == 2
+    assert run_files(root) == [f]
+    rec = json.loads(f.read_text())
+    assert rec["data"]["series"]["y"]["y"] == [0.0] * 10 and rec["checks"] == [] and rec["reruns"] == 2
+    assert last_report(latest_verdict(RunStore(root / "runs"), Project.find(root), "demo/p1")) is None
+    (past,) = rec["past_checks"]
+    assert past["checks"][0]["report"]["pass"] is True and past["data_hash"]
