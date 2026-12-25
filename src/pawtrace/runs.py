@@ -385,41 +385,42 @@ class RunStore:
             raise ValueError("--label goes with --role sensitivity")
         sha = hashlib.sha256(Path(source).read_bytes()).hexdigest()
         rid = f"imp-{sha[:12]}"
-        existing = self.path(panel_id, rid)
-        if existing.exists():
-            old = json.loads(existing.read_text())
-            want = {"config_name": config_name, "role": role, "label": label}
-            if info.get("seed") is not None:
-                want["seed"] = info["seed"]
-            have = {k: old.get(k) for k in want}
-            if want != have:
-                raise ValueError(f"{source} is already imported as {rid} with "
-                                 + ", ".join(f"{k}={v!r}" for k, v in have.items())
-                                 + "; one file is one record (remove the record first to re-import it differently)")
-            return old
-        config = info.get("config")
-        rec = {
-            "id": rid,
-            "panel": panel_id,
-            "source": "import",
-            "imported_from": str(source),
-            "imported_sha256": sha,
-            "seed": info.get("seed"),
-            "config_name": config_name,
-            "config": config,
-            "config_hash": config_hash(config) if config is not None else None,
-            "git": {"commit": info.get("commit"), "dirty": None},
-            "created_at": now(),
-            "data": data.to_json(),
-            "checks": [],
-        }
-        if role:
-            rec["role"] = role
-            rec["label"] = str(label).strip()
-        if stage:
-            rec.update(stage)
-        self.save(rec)
-        return rec
+        with folder_lock(self.dir_for(panel_id)):   # two imports of one file at once: the second sees the first
+            existing = self.path(panel_id, rid)
+            if existing.exists():
+                old = json.loads(existing.read_text())
+                want = {"config_name": config_name, "role": role, "label": label}
+                if info.get("seed") is not None:
+                    want["seed"] = info["seed"]
+                have = {k: old.get(k) for k in want}
+                if want != have:
+                    raise ValueError(f"{source} is already imported as {rid} with "
+                                     + ", ".join(f"{k}={v!r}" for k, v in have.items())
+                                     + "; one file is one record (remove the record first to re-import it differently)")
+                return old
+            config = info.get("config")
+            rec = {
+                "id": rid,
+                "panel": panel_id,
+                "source": "import",
+                "imported_from": str(source),
+                "imported_sha256": sha,
+                "seed": info.get("seed"),
+                "config_name": config_name,
+                "config": config,
+                "config_hash": config_hash(config) if config is not None else None,
+                "git": {"commit": info.get("commit"), "dirty": None},
+                "created_at": now(),
+                "data": data.to_json(),
+                "checks": [],
+            }
+            if role:
+                rec["role"] = role
+                rec["label"] = str(label).strip()
+            if stage:
+                rec.update(stage)
+            self.save(rec)
+            return rec
 
     def add_check(self, rec: dict[str, Any], report: GateReport) -> dict[str, Any]:
         """Add a check of ``rec``'s data to its record, beside any that others added since it was read. Refused

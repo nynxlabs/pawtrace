@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import time
 from unittest import mock
 
 import pytest
@@ -794,3 +795,39 @@ def test_a_run_with_keys_its_config_lacks_says_how_to_count_it(tmp_path, capsys)
                                       "add it to the config and the run counts")
     edit_yaml(root, PANEL, lambda o: o["run"]["configs"]["adopted"].update(gain=9))
     assert views(capsys, root)["latest_run"] == run
+
+
+def _import_as(root, src, go, label):
+    from pathlib import Path
+
+    from pawtrace.data import PanelData
+
+    path = Path.exists
+
+    def slow(self, *a, **k):   # widen the gap between "is it there?" and the write
+        there = path(self, *a, **k)
+        if self.name.startswith("imp-") and not there:
+            time.sleep(0.5)
+        return there
+    Path.exists = slow
+    go.wait()
+    try:
+        RunStore(root / "runs").record_import("demo/p1", PanelData.from_json({"series": {"y": {"y": [1.0]}}}), source=src, info={},
+                                              role="sensitivity", label=label)
+    except ValueError:
+        raise SystemExit(3) from None
+
+
+def test_one_file_imported_twice_at_once_is_one_record(tmp_path):
+    root = make_project(tmp_path)
+    src = tmp_path / "x.json"
+    src.write_text("{}")
+    ctx = multiprocessing.get_context("fork")
+    go = ctx.Event()
+    ps = [ctx.Process(target=_import_as, args=(root, src, go, x)) for x in ("half", "double")]
+    for p in ps:
+        p.start()
+    go.set()
+    for p in ps:
+        p.join(60)
+    assert sorted(p.exitcode for p in ps) == [0, 3]   # the later one is refused, never silently dropped or overwriting
