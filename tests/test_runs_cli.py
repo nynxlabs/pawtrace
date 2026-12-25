@@ -699,7 +699,7 @@ def test_run_headers_are_parsed_once_while_the_file_is_unchanged(tmp_path, monke
     assert store.headers("p/a") == heads and loads == []
     rec = store.load("p/a", "r1")
     loads.clear()
-    store.add_check(rec, type("R", (), {"gates_hash": "g", "to_json": lambda self: {"pass": True}})())
+    store.add_check(rec, type("R", (), {"gates_hash": "g", "references": {}, "to_json": lambda self: {"pass": True}})())
     loads.clear()   # adding a check reads its record again, under a lock
     assert store.headers("p/a")[1]["checks"][-1]["report"] == {"pass": True} and len(loads) == 1
     assert store.list("p/a")[0]["data"] == {"big": list(range(100))}  # list() still has everything
