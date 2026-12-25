@@ -143,6 +143,8 @@ def build_session(args: Any) -> Session:
         fmt = fmt or "curves-json"
         if args.out:
             out = Path(args.out)
+            if out.exists() and out.resolve() != src.resolve() and not args.force:
+                raise DigitizeError(f"{out} already exists, and this page wouldn't show what's in it; --force to replace it")
         elif fmt == "curves-json" and doc is not None:
             out = src  # in place; the old version goes into meta.history (and stays in git)
         else:

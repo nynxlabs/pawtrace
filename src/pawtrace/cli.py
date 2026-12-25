@@ -1384,7 +1384,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--browser", action="store_true", help="open the page in this machine's default browser")
     s.add_argument("--open-cmd", help="run this command to open the page; {url} and {port} are filled in (also in $PAWTRACE_URL)")
     s.add_argument("--url-file", help="write the page URL (it holds the session token) to this file, mode 0600; the URL is printed only to a terminal")
-    s.add_argument("--force", action="store_true", help="new digitization: replace an existing --out file")
+    s.add_argument("--force", action="store_true", help="replace an existing --out file")
     s.set_defaults(fn=cmd_digitize)
 
     s = sub.add_parser("review", parents=[common], help="figure values waiting for a person's review, with the digitize command for each")

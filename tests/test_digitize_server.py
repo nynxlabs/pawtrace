@@ -498,6 +498,16 @@ def test_a_save_never_replaces_another_sessions_work(tmp_path, serve, review):
     assert _y(a.out) == pytest.approx(12)
 
 
+def test_a_review_never_writes_over_a_file_it_did_not_show(tmp_path):
+    root, png, _ = make_project(tmp_path)
+    args = dict(review=["demo/fig2", "h"], image=str(png), out=str(tmp_path / "rev.json"), project=str(root))
+    first = build_session(_args(**args))
+    write_document(first.out, {"series": {}})   # another review of the same table, saved there
+    with pytest.raises(DigitizeError, match="--force"):
+        build_session(_args(**args))
+    assert build_session(_args(**args, force=True)).opened
+
+
 def test_a_save_after_the_file_went_away_writes_it(tmp_path, serve):
     sess = _review_session(make_project(tmp_path)[0])
     srv = serve(sess)
