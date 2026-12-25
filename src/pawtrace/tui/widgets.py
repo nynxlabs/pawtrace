@@ -16,11 +16,11 @@ def glyph(state: str) -> str:
 
 def verdict_text(verdict: bool | None, score: str = "", shown: Shown | None = None) -> Text:
     """PASS reads plain, FAIL reverse video: shape and weight, never hue. ``shown`` adds what the verdict
-    leaves out: gates edited since, or runs that aren't the score."""
+    leaves out: what it was judged by that changed since, or runs that aren't the score."""
     if verdict is None:
         return Text("— no scored run" if shown and shown.other else "—", style="dim")
-    if shown and shown.gates_changed:
-        score += ", old gates"
+    if shown and shown.stale:
+        score += f", {shown.stale}"
     if verdict:
         return Text(f"{brand.PASS} pass {score}".rstrip())
     return Text(f" FAIL {score} ", style="reverse")

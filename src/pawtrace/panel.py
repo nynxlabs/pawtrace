@@ -48,7 +48,7 @@ import numpy as np
 
 from . import formats, yamlio
 from .data import PanelData, Series, coerce_panel_data, sort_and_bin
-from .gates import GateReport, evaluate, gates_hash, validate
+from .gates import GATE_RULES, GateReport, evaluate, gates_hash, validate
 from .gates.engine import is_required
 from .project import Project
 from .provenance import gate_inputs, lint_panel
@@ -184,11 +184,12 @@ class Panel:
         combine, the config scored by default, and the config keys taken as neutral."""
         return {"references": {k: _series_hash(r.series) for k, r in self.references().items()},
                 "seeds": self.seeds(), "headline": self.headline(), "default_config": self.default_config_name(),
-                "neutral_keys": list(self.neutral_keys())}
+                "neutral_keys": list(self.neutral_keys()), "gate_rules": GATE_RULES}
 
     def input_changes(self, was: dict[str, Any]) -> list[tuple[str, str]]:
         """(what, message) for everything in a frozen :meth:`score_inputs` that is different now. ``what``
-        is its key, or ``overlay`` for a reference no gate reads."""
+        is its key, or ``overlay`` for a reference no gate reads. pawtrace's own gate rules aren't the
+        panel's doing: :func:`rules_note` says when they differ."""
         try:
             now = self.score_inputs()
         except Exception as exc:  # noqa: BLE001 - whatever keeps a reference from being read
@@ -402,6 +403,14 @@ class Panel:
             add("error", "neither run.entry (panel contract) nor import mapping")
         out += lint_panel(self)
         return out
+
+
+def rules_note(was: Any) -> str | None:
+    """How a result judged by gate rules ``was`` (None: from before they were recorded) stands to the ones
+    pawtrace judges by now; None when they're the same."""
+    if was == GATE_RULES:
+        return None
+    return f"judged by gate rules {was if was is not None else '(version not recorded)'}, pawtrace's are now {GATE_RULES}"
 
 
 def _series_hash(s: Series) -> str:

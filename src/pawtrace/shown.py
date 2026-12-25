@@ -3,7 +3,7 @@
 ``pawtrace status``, ``panels``, ``check`` and ``overlay``, the overview's tallies and every page ask here,
 and here asks the scorer (:func:`pawtrace.replication.headline_runs`), so they can't disagree about
 which config, seed and settings count. The verdict shown is the saved check of that run, marked when the
-panel's gates were edited after it (``gates_changed``); a mean over seeds has no saved check and is
+panel's gates were edited after it (``gates_changed``) or pawtrace's gate rules differ (``rules``); a mean over seeds has no saved check and is
 judged when it's shown.
 
 A panel whose runs all fall outside the score (another config, another seed, other settings, an
@@ -21,7 +21,7 @@ from typing import Any
 from . import headline as hl
 from . import replication as rp
 from .data import PanelData
-from .panel import Panel
+from .panel import Panel, rules_note
 from .prereg import format_seeds
 from .project import Project
 from .runs import RunStore, config_changed, headline_records, last_report, wiring_names
@@ -35,6 +35,7 @@ class Shown:
     config: str | None = None               # the config scored
     mean: bool = False                      # ``runs`` are combined, one per listed seed
     gates_changed: bool = False             # the saved check is of other gates than the panel has now
+    rules: str | None = None                # the verdict is by other gate rules than pawtrace's now, or by unrecorded ones
     carried: str | None = None              # the snapshot whose result stands (nothing ran in this stage)
     other: dict[str, Any] | None = None     # the newest run outside the score, when there's no score
     why: str | None = None                  # why ``other`` isn't the score
@@ -81,6 +82,8 @@ class Shown:
             out["scored_runs"] = [r["id"] for r in self.runs]
         if self.gates_changed:
             out["gates_changed"] = True
+        if self.rules:
+            out["gate_rules_changed"] = self.rules
         if self.carried:
             out["carried"] = self.carried
         if self.other is not None:
@@ -89,9 +92,17 @@ class Shown:
 
     def note(self) -> str:
         """:meth:`marks` in words ("" when there's nothing to add)."""
-        bits = [f"gates changed since: `pawtrace check {self.panel}`"] if self.gates_changed else []
+        bits = ["gates changed since"] if self.gates_changed else []
+        bits += [self.rules] if self.rules else []
+        if bits and not self.carried:
+            bits[-1] += f": `pawtrace check {self.panel}`"
         bits += [f"carried from {self.carried}"] if self.carried else []
         return "; ".join(bits) or self.other_text()
+
+    @property
+    def stale(self) -> str:
+        """What the verdict was judged by that isn't so now, in a word or two for beside it ("" when nothing)."""
+        return ", ".join([*(["old gates"] if self.gates_changed else []), *(["old gate rules"] if self.rules else [])])
 
     def other_text(self) -> str:
         """One line on ``other``: "not the score (config x, not y): FAIL 1/3"."""
@@ -126,8 +137,9 @@ def shown(project: Project, panel_id: str, store: RunStore | None = None, panel:
             out.report = _mean_report(panel, store, out)
         else:
             out.report = last_report(head.used[0])
-            saved = (head.used[0].get("checks") or [{}])[-1].get("gates_hash")
-            out.gates_changed = bool(out.report and saved and saved != gates)
+            saved = (head.used[0].get("checks") or [{}])[-1]
+            out.gates_changed = bool(out.report and saved.get("gates_hash") and saved["gates_hash"] != gates)
+            out.rules = rules_note(saved.get("gate_rules")) if out.report else None
         return out
     if under and not head.candidates and _carried(panel, out, under, head, seed, recs):
         return out
@@ -175,6 +187,7 @@ def _carried(panel: Panel, out: Shown, under: dict[str, Any], head: rp.HeadlineR
     runs = [r for r in recs if r["id"] in ids]
     out.runs = runs if len(runs) == len(ids) else []   # the snapshot holds the verdict either way
     out.mean, out.carried = head.mode == "mean", row["carried"]
+    out.rules = rules_note((row.get("inputs") or {}).get("gate_rules"))
     failing = set(row.get("failing") or [])
     out.report = {"pass": bool(row["pass"]), "n_passed": row["n_passed"], "n_required": row["n_required"],
                   "gates": {g: {"pass": g not in failing, "required": True} for g in panel.required_gates()},

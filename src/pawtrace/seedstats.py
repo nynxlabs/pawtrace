@@ -26,6 +26,7 @@ from collections import defaultdict
 from statistics import NormalDist
 from typing import Any, Iterable
 
+from .gates import GATE_RULES
 from .runs import is_wiring
 
 IMPORTED = "(imported)"
@@ -226,6 +227,10 @@ def _group(name: str, recs: list[dict[str, Any]], confidence: float, target: flo
         warnings.append(f"{len(hashes)} different config hashes under config {name!r} (overrides?)")
     if no_seed:
         warnings.append(f"{no_seed} record(s) have no seed; each counts once")
+    old = sum((_latest_check(r) or {}).get("gate_rules") != GATE_RULES for r in chosen)
+    if old:
+        warnings.append(f"{old} seed(s) were judged by other gate rules than pawtrace's now ({GATE_RULES}), or by unrecorded ones: "
+                        "`pawtrace check --all` judges them again")
     if len({s["gates_hash"] for s in seeds}) > 1:
         warnings.append("seeds were checked with different gates — rates mix gate versions")
 

@@ -20,7 +20,7 @@ Files, all under ``papers/<paper>/stages/`` and written by the tool (never by ha
       items: {id: hash}, entries: {id: hash}, questions: {id: hash},
       item_info: {id: {status, stage?}}, entry_info: {id: {item, type, source, status, stage?, revises?, contradicts_paper?, hint?}},
       open_items: [...], panels: {panel: {gates_hash, configs: {name: hash},
-                                          inputs: {references: {name: hash}, seeds, headline, default_config, neutral_keys}, run?, data_hash?, seed?, n_passed, n_required, pass?,
+                                          inputs: {references: {name: hash}, seeds, headline, default_config, neutral_keys, gate_rules}, run?, data_hash?, seed?, n_passed, n_required, pass?,
                                           headline?: mean, seeds?, seed_set?, seeds_passing?, spread?, missing_seeds?,
                                           sensitivity?: [{label, n_passed, n_required, pass, skipped, ...}]}},
       score: {gates_passed, gates_required, panels_passed, panels_run, panels, side_panels?}, hash
@@ -90,7 +90,7 @@ from typing import Any
 import yaml
 
 from .data import PanelData
-from .panel import Panel
+from .panel import Panel, rules_note
 from .project import Project, folder_lock, git_top
 from . import headline as hl
 from . import yamlio
@@ -1256,6 +1256,11 @@ def frozen_problems(project: Project, paper: str, view: Project | None = None) -
     for msg in _seed_set_problems(cp, snaps):
         add(*msg)
 
+    for s in snaps:
+        if note := _rules_differ(s):
+            add("warn", f"snapshot {snap_id(s)}: its scores were {note}, so another score on the same data can come "
+                        "from that alone (docs/design.md § Gate rules)")
+
     stage = cur["stage"]
     try:
         chain = base_chain(cp, paper, cur.get("base"))
@@ -1372,6 +1377,12 @@ def _recorded(snap: dict[str, Any]) -> str:
     """Whether a snapshot says what its scores rest on (references, seeds, headline, default config).
     One from before pawtrace kept that is as good as it was; it just can't be checked."""
     return "recorded" if all("inputs" in r for r in (snap.get("panels") or {}).values()) else "not recorded"
+
+
+def _rules_differ(snap: dict[str, Any]) -> str | None:
+    """:func:`pawtrace.panel.rules_note` for a snapshot: its oldest scored panel speaks for it."""
+    rules = [(r.get("inputs") or {}).get("gate_rules") for r in (snap.get("panels") or {}).values() if "pass" in r]
+    return next((n for n in map(rules_note, sorted(rules, key=lambda v: v or 0)) if n), None)
 
 
 def _add_lock(project: Project, paper: str, add: Any) -> None:
@@ -1691,7 +1702,7 @@ def report(project: Project, paper: str) -> dict[str, Any]:
     if cur and _in_blind_pass(project, paper, cur):
         raise LockError(f"{paper}: this branch is doing a blind pass, and the report shows what the later stages found. "
                         "Freeze, then read it from another checkout.")
-    snaps = [{**{k: v for k, v in s.items() if not k.startswith("_")}, "inputs": _recorded(s)} for s in all_snapshots(project, paper)]
+    snaps = [{**{k: v for k, v in s.items() if not k.startswith("_")}, "inputs": _recorded(s), "gate_rules": _rules_differ(s)} for s in all_snapshots(project, paper)]
     cols = list(snaps)
     if cur is not None:
         p = Paper(paper, project.paper_dir(paper))
@@ -1710,7 +1721,7 @@ def report(project: Project, paper: str) -> dict[str, Any]:
         changes.append(_diff(prev, c))
     panels = sorted({pid for c in cols for pid in (c.get("panels") or {})})
     return {"paper": paper, "current": cur, "columns": [{k: c.get(k) for k in
-            ("stage", "name", "base", "late", "blind", "frozen_at", "commit", "tag", "note", "score", "live", "inputs") if c.get(k) is not None}
+            ("stage", "name", "base", "late", "blind", "frozen_at", "commit", "tag", "note", "score", "live", "inputs", "gate_rules") if c.get(k) is not None}
             for c in cols], "panels": {pid: [_panel_cell(c, pid) for c in cols] for pid in panels},
             "changes": changes}
 
@@ -1813,6 +1824,10 @@ def render_report(rep: dict[str, Any]) -> str:
     if old:
         lines += [f"References, seeds and headline at the freeze: not recorded for {', '.join(old)} (frozen before pawtrace "
                   "kept them), so nothing can say whether they changed since.", ""]
+    other = [f"{x} ({c['gate_rules']})" for x, c in zip(labels, cols) if c.get("gate_rules")]
+    if other:
+        lines += [f"Scored by other gate rules: {'; '.join(other)}. A score that differs on the same data can come from that "
+                  "alone (docs/design.md § Gate rules).", ""]
     sens = [(h, pid, x) for pid, cells in rep["panels"].items() for h, cell in zip(heads, cells)
             for x in ((cell or {}).get("sensitivity") or [])]
     if sens:
@@ -1878,7 +1893,7 @@ def status(project: Project, paper: str) -> dict[str, Any]:
         "paper": paper, "staged": cur is not None, "current": cur,
         "snapshots": [{"id": snap_id(s), **{k: True for k in ("late", "blind") if s.get(k)}, "label": snap_label(s),
                        "frozen_at": s.get("frozen_at"), "commit": s.get("commit"), "tag": s.get("tag"),
-                       "score": s.get("score"), "inputs": _recorded(s), "here": "_file" in s} for s in snaps],
+                       "score": s.get("score"), "inputs": _recorded(s), "gate_rules": _rules_differ(s), "here": "_file" in s} for s in snaps],
         "exposures": exposures(project, paper),
         "exposed_here": exposure_reasons(project, paper),
         "similar_work": exposures(project, paper, SIMILAR),

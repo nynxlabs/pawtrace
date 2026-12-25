@@ -7,7 +7,7 @@ say what produced it::
      "config_hash", "git": {"commit", "dirty", "diff_sha256"}, "created_at",
      "imported_from"?, "extraction"?, "wiring_only"?, "role"?, "label"?, "verdict"?, "checkpoints"?, "resumed"?,
      "stage"?, "stage_base"?, "data": PanelData JSON,
-     "checks": [{"at", "gates_hash", "report"}]}
+     "checks": [{"at", "gates_hash", "gate_rules", "report"}]}
 
 ``role: sensitivity`` (with a ``label``, e.g. "input at half strength") marks a record that is a
 labelled sensitivity reading, not the panel's result: status, the app's verdicts and stage scores
@@ -48,7 +48,7 @@ from typing import Any
 
 from .data import PanelData
 from . import yamlio
-from .gates import GateReport
+from .gates import GATE_RULES, GateReport
 from .headline import data_hash
 from .project import folder_lock, git_top
 
@@ -416,7 +416,7 @@ class RunStore:
     def add_check(self, rec: dict[str, Any], report: GateReport) -> dict[str, Any]:
         """Add a check of ``rec``'s data to its record, beside any that others added since it was read. Refused
         when the record holds other data by now (rerun meanwhile): the check wasn't of that."""
-        entry = {"at": now(), "gates_hash": report.gates_hash, "report": report.to_json()}
+        entry = {"at": now(), "gates_hash": report.gates_hash, "gate_rules": GATE_RULES, "report": report.to_json()}
         path = self.path(rec["panel"], rec["id"])
         with folder_lock(path.parent):
             saved = json.loads(path.read_text()) if path.exists() else rec

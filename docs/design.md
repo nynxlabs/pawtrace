@@ -34,13 +34,40 @@ Semantics worth knowing:
 
 - Every check fails on NaN. A metric that raises fails the gates that depend on it, with
   the error in the report; the report itself never crashes.
-- `block_means(..., min_count=N)` marks incomplete blocks missing (NaN). `pearson` drops
-  trailing missing entries (a shorter run) but is undefined with interior gaps (broken
-  data). `slice_mean` and `max_abs` propagate missing entries.
+- `block_means(..., min_count=N)` marks incomplete blocks missing (NaN). `slice_mean`, `max_abs` and
+  `window_fraction` propagate missing entries.
+- Two series compared entry by entry (`pearson`, `rel_err`) must have the same length and the same x
+  or labels in the same order; otherwise the gate fails with an error (`resample` them first).
+- `pearson` drops trailing missing entries (a shorter run) while at least `min_overlap` (default half)
+  of the entries are left, and is undefined with less, or with interior gaps (broken data).
+  `pearson_curves` is undefined when the shared x range covers less than `min_overlap` of the shorter
+  curve (or of `lo`..`hi`), or holds fewer than 4 samples of either.
 - Paper-side metrics never depend on how long our run was.
 - `required: false` gates are reported but don't count toward the panel verdict.
 - `gates_hash` covers metric + gate definitions but not `why`/`history` notes — the
-  preregistration module freezes it.
+  preregistration module freezes it. It says nothing about what pawtrace makes of those
+  definitions: the gate rules' version does.
+
+### Gate rules
+
+`GATE_RULES` (`src/pawtrace/gates/library.py`) is the version of what the ops and checks mean. Every
+saved check, stage snapshot and preregistration records it. A result from another version, or from
+before it was recorded, still counts, but `status`, `panels`, the apps, `seed-stats`, `lint`,
+`prereg check` and `stage report` say so: the same gates on the same data can now give another verdict.
+`pawtrace check` judges a run again by the rules of now; a frozen score keeps its own.
+
+Version 2 (dec 2026) replaced version 1, which was never recorded, so "not recorded" means version 1:
+
+| op or check | version 1 | version 2 | why |
+| --- | --- | --- | --- |
+| `pearson`, `rel_err` | compared the first entries both had, whatever their x or labels | an error when lengths, x or labels differ | entry 5 of one curve isn't entry 5 of another on a different grid |
+| `pearson` | any 4 leading entries were enough | undefined when less than `min_overlap` (half) of the entries are there | a run that stopped early could match on a sliver |
+| `pearson_curves` | any overlap in x was enough | undefined below `min_overlap` of the shorter curve or of `lo`..`hi`, or with fewer than 4 samples of either in it | same |
+| `resample` | held the end value past the curve's ends | missing there | the held value was never measured; `on_grid` still holds it |
+| `on_grid` | a grid that misses the curve altogether was flat at its end value | all missing | nothing was compared |
+| `window_fraction` | a missing sample counted as outside the threshold | undefined with any missing sample | missing data could pass an "at most" gate |
+| `at_least_fraction` | took any reference value | fails unless `ref` > 0 | 70% of zero, or of a negative drop, is met by doing nothing |
+| `required:` left blank | the gate didn't count | the gate counts | only `required: false` says otherwise |
 
 ## Defaults for the open questions (oct 19 2026)
 

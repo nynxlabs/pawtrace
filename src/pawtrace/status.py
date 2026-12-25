@@ -46,6 +46,7 @@ def collect(project: Project) -> dict[str, Any]:
                 "n_required": report.get("n_required") if report else None,
                 "failing": failing,
                 "note": sel.note(),
+                "stale": sel.stale,
                 **sel.marks(),
             }
         )
@@ -139,7 +140,7 @@ def render(project: Project) -> str:
         ]
         for p in data["panels"]:
             verdict = "PASS" if p["pass"] is True else "FAIL" if p["pass"] is False else "—"
-            verdict += " (old gates)" if p.get("gates_changed") else ""
+            verdict += f" ({p['stale']})" if p["stale"] else ""
             gates = f"{p['n_passed']}/{p['n_required']}" if p["n_required"] is not None else "—"
             latest = f"{p['latest_run']} ({p['latest_source']})" if p["latest_run"] else "—"
             lines.append(

@@ -38,6 +38,13 @@ class Spec:
     doc: str
 
 
+# Which meaning of the ops and checks judged a result. ``gates_hash`` covers a panel's gate config, not what
+# pawtrace makes of it, so every check, snapshot and preregistration records this too. Raise it, and add a row
+# to docs/design.md § Gate rules, whenever the same config and data can give another value or verdict.
+#   1: up to dec 2026 (never recorded)
+#   2: entry-by-entry comparisons need the same x; missing data, slivers and refs <= 0 no longer pass
+GATE_RULES = 2
+
 OPS: dict[str, Spec] = {}
 CHECKS: dict[str, Spec] = {}
 

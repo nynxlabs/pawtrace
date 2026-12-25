@@ -7,7 +7,7 @@
     gates_hash, gate_config: {metrics, gates}      # what the final runs are judged by
     config_name, config_hash, config               # the run config the final runs use
     seeds: {reserved: "100-119"}                   # fresh seeds kept for the final runs
-    inputs: {references: {name: hash}, seeds, headline, default_config, neutral_keys}, inputs_hash
+    inputs: {references: {name: hash}, seeds, headline, default_config, neutral_keys, gate_rules}, inputs_hash
                                                    # what the gates read, and how a stage score combines seeds
     deviations_hash, deviations: [{id, item, value, source}]   # adopted deviations at freeze time
     reason?, history: [{frozen_at, gates_hash, config_hash, seeds, deviations_hash, reason}]
@@ -42,7 +42,7 @@ from typing import Any
 
 import yaml
 
-from .gates import gates_hash, validate
+from .gates import GATE_RULES, gates_hash, validate
 from .panel import Panel
 from .project import Project
 from .provenance import freeze_blockers
@@ -310,6 +310,10 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
         if what == "seeds" and panel.seeds() == reserved:
             continue  # the panel now lists the final seeds, as planned
         add("error" if what in ("references", "headline") else "warn", f"{msg} since the preregistration")
+    rules = (was or {}).get("gate_rules")
+    if was is not None and rules != GATE_RULES:   # a file without inputs says "not recorded" on its own line
+        add("warn", (f"preregistered under gate rules {rules}" if rules is not None else "the preregistration doesn't say which gate rules it was made under")
+            + f"; pawtrace now judges by {GATE_RULES}, which can change a verdict on the same gates and data (docs/design.md § Gate rules)")
     name = pr.get("config_name")
     cfgs = panel.configs()
     if pr.get("config_hash") is not None:
@@ -350,6 +354,8 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
             add("warn", f"final run {r['id']} was never checked")
         elif chk.get("gates_hash") != frozen:
             add("error", f"final run {r['id']}: last checked with gates {chk.get('gates_hash')}, preregistered {frozen}")
+        elif chk.get("gate_rules") != (rules if rules is not None else GATE_RULES):
+            add("warn", f"final run {r['id']}: last checked by gate rules {chk.get('gate_rules') or '(not recorded)'}, not {rules or GATE_RULES}")
         if (r.get("git") or {}).get("dirty"):
             add("warn", f"final run {r['id']} ran from a dirty tree")
         if r.get("reruns"):
@@ -393,6 +399,6 @@ def format_check(res: dict[str, Any]) -> str:
         f"  final runs: {len(res['final_runs'])} ({n_pass} pass); seeds left: {res['remaining_seeds'] or 'none'}",
     ]
     if res["inputs"] == "not recorded":
-        lines.append("  references and headline at the freeze: not recorded (from before pawtrace kept them)")
+        lines.append("  references, headline and gate rules at the freeze: not recorded (from before pawtrace kept them)")
     lines += [f"  {p['level']:5} {p['message']}" for p in res["problems"]]
     return "\n".join(lines)

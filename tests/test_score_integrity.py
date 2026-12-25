@@ -12,7 +12,9 @@ from unittest import mock
 import pytest
 import yaml
 
+from pawtrace import prereg
 from pawtrace import replication as rp
+from pawtrace.gates import GATE_RULES
 from pawtrace.panel import Panel, PanelError
 from pawtrace.project import Project
 from pawtrace.runs import RunStore
@@ -588,3 +590,67 @@ def test_the_web_overlay_draws_the_scored_run(tmp_path, capsys):
         f.unlink()
     with pytest.raises(BadRequest):
         UiState.overlay(me, "0", "demo/p1")
+
+
+# -- what a verdict was judged by, besides its gates ---------------------------------------------------
+
+
+def edit_check(root, fn):
+    """Change the last saved check of the only run record."""
+    (f,) = run_files(root)
+    rec = json.loads(f.read_text())
+    fn(rec["checks"][-1])
+    f.write_text(json.dumps(rec))
+
+
+def refreeze(root, name, fn):
+    """Rewrite a snapshot as another pawtrace would have written it."""
+    f = root / f"papers/demo/stages/{name}.yaml"
+    snap = yaml.safe_load(f.read_text())
+    fn(snap["panels"]["demo/p1"])
+    snap["hash"] = rp.record_hash(snap)
+    f.write_text(yaml.safe_dump(snap, sort_keys=False))
+
+
+@pytest.mark.parametrize("was", [None, 1])
+def test_a_verdict_by_other_gate_rules_is_marked_until_checked_again(tmp_path, capsys, was):
+    root = make_project(tmp_path)
+    jcall(capsys, root, "run", "p1")
+    assert "gate_rules_changed" not in views(capsys, root)
+    edit_check(root, lambda c: c.update(gate_rules=was) if was else c.pop("gate_rules"))
+    st = views(capsys, root)
+    assert st["pass"] is True and ("version not recorded" if was is None else "gate rules 1") in st["gate_rules_changed"]
+    assert "PASS (old gate rules)" in call(capsys, "status", "--project", str(root))[1]
+    assert "gate rules" in call(capsys, "panels", "--project", str(root))[1]
+    assert terminal(root) == "pass 1/1, old gate rules"
+    jcall(capsys, root, "check", "p1")
+    assert "gate_rules_changed" not in views(capsys, root)
+
+
+def terminal(root):
+    from pawtrace.tui.widgets import verdict_text
+
+    sel = shown(Project.find(root), "demo/p1")
+    return verdict_text(sel.report["pass"], f"{sel.report['n_passed']}/{sel.report['n_required']}", sel).plain.partition(" ")[2].strip()
+
+
+@pytest.mark.parametrize("was", [None, 1])
+def test_a_snapshot_by_other_gate_rules_says_so(judged, capsys, was):
+    freeze(capsys, judged, "a")
+    row = yaml.safe_load((judged / "papers/demo/stages/paper-only--a.yaml").read_text())["panels"]["demo/p1"]
+    assert row["inputs"]["gate_rules"] == GATE_RULES
+    assert "gate rules" not in rp.render_report(rp.report(Project.find(judged), "demo"))
+    refreeze(judged, "paper-only--a", lambda r: r["inputs"].update(gate_rules=was) if was else r["inputs"].pop("gate_rules"))
+    probs = rp.frozen_problems(Project.find(judged), "demo")
+    assert [p["level"] for p in probs if "gate rules" in p["message"]] == ["warn"]
+    assert "Scored by other gate rules: paper-only/a" in rp.render_report(rp.report(Project.find(judged), "demo"))
+
+
+def test_a_preregistration_records_the_gate_rules(judged, capsys):
+    path, rec = prereg.freeze(Project.find(judged), "p1", "100-101")
+    assert rec["inputs"]["gate_rules"] == GATE_RULES
+    assert not any("gate rules" in p["message"] for p in prereg.check(Project.find(judged), "demo/p1")["problems"])
+    rec["inputs"]["gate_rules"] = 1
+    rec["inputs_hash"] = prereg._hash(rec["inputs"])
+    path.write_text(yaml.safe_dump(rec))
+    assert any("under gate rules 1" in p["message"] for p in prereg.check(Project.find(judged), "demo/p1")["problems"])
