@@ -195,6 +195,8 @@ def freeze(
         inputs = panel.score_inputs()
     except Exception as exc:  # noqa: BLE001 - a missing or broken reference file, bad seeds
         raise PreregError(f"{panel.id}: can't record what the final runs are judged against: {exc}") from exc
+    if inputs.get("unreadable"):
+        raise PreregError(f"{panel.id}: can't record what the final runs are judged against: " + "; ".join(panel.reference_hashes()[1].values()))
     paper = Paper(panel.paper, project.paper_dir(panel.paper))
     devs = _deviations(paper)
     gcfg = panel.gate_cfg()
@@ -356,6 +358,9 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
             add("error", f"final run {r['id']}: last checked with gates {chk.get('gates_hash')}, preregistered {frozen}")
         elif chk.get("gate_rules") != (rules if rules is not None else GATE_RULES):
             add("warn", f"final run {r['id']}: last checked by gate rules {chk.get('gate_rules') or '(not recorded)'}, not {rules or GATE_RULES}")
+        judged = (was or {}).get("references") or {}
+        if other := sorted(n for n, h in ((chk or {}).get("references") or {}).items() if judged.get(n, h) != h):
+            add("error", f"final run {r['id']}: last checked against another reference ({', '.join(other)}) than the preregistration's")
         if (r.get("git") or {}).get("dirty"):
             add("warn", f"final run {r['id']} ran from a dirty tree")
         if r.get("reruns"):

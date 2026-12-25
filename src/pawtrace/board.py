@@ -402,7 +402,7 @@ def _disk_key(project: Project, paper: str) -> str:
 
 def judge_again(project: Project, paper: str) -> list[dict[str, Any]]:
     """The paper's saved verdicts that no longer hold: the verdict each panel is shown by against the same
-    run judged now (a mean always is). ``changed``: the result differs; without it only the gates were edited since."""
+    run judged now (a mean always is). ``changed``: the result differs; without it only the gates or a reference changed since."""
     store, out = RunStore(project.runs_dir), []
     for pid in project.panel_ids(paper):
         sel = shown(project, pid, store)
@@ -418,10 +418,11 @@ def judge_again(project: Project, paper: str) -> list[dict[str, Any]]:
         edited = (rec["checks"][-1].get("gates_hash") or now.get("gates_hash")) != now.get("gates_hash")
         verdicts = [{g: bool(v.get("pass")) for g, v in (r.get("gates") or {}).items()} for r in (saved, now)]
         changed = verdicts[0] != verdicts[1]
-        if changed or edited:
+        if changed or edited or sel.references_changed:
             out.append({"panel": pid, "run": rec["id"], "changed": changed,
                         "saved": [saved.get("n_passed"), saved.get("n_required")], "now": [now["n_passed"], now["n_required"]],
-                        "why": "its gates were edited since" if edited else "pawtrace, or a file its gates read, changed since"})
+                        "why": "its gates were edited since" if edited
+                        else f"reference {', '.join(sel.references_changed)} changed since" if sel.references_changed else "pawtrace, or a file its gates read, changed since"})
     return out
 
 

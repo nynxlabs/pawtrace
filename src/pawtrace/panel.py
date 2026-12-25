@@ -34,11 +34,13 @@ Panel YAML keys (see ``docs/panel-format.md``)::
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 import importlib
 import importlib.util
 import json
 import math
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,12 +52,21 @@ from . import formats, yamlio
 from .data import PanelData, Series, coerce_panel_data, sort_and_bin
 from .gates import GATE_RULES, GateReport, evaluate, gates_hash, validate
 from .gates.engine import is_required
-from .project import Project
+from .project import Project, ProjectError
 from .provenance import gate_inputs, lint_panel
 
 
 class PanelError(RuntimeError):
     pass
+
+
+class ReferenceMissing(PanelError):
+    """A reference whose file isn't here (not in this clone, or its path names a variable that isn't set):
+    nothing says it changed, but nothing can be judged against it either."""
+
+    def __init__(self, msg: str, path: Path | None = None):
+        super().__init__(msg)
+        self.path = path
 
 
 HEADLINES = ("first-seed", "mean")
@@ -150,56 +161,87 @@ class Panel:
         out: dict[str, Reference] = {}
         for name, spec in (self.cfg.get("references") or {}).items():
             spec = dict(spec or {})
-            path = self.project.path(spec["path"])
-            if not path.exists():
-                raise PanelError(f"reference {name}: {path} not found")
-            all_series = formats.read(path, spec.get("format"), **(spec.get("options") or {}))
-            key = spec.get("series")
-            if key is None:
-                if len(all_series) != 1:
-                    raise PanelError(f"reference {name}: file has {len(all_series)} series; set series:")
-                key = next(iter(all_series))
-            if key not in all_series:
-                raise PanelError(f"reference {name}: no series {key!r} in {path} (have: {', '.join(all_series)})")
-            s = all_series[key]
-            if spec.get("bin_near_duplicates") and not s.categorical:
-                x, y = sort_and_bin(s.xf, s.y, rel_width=float(spec.get("bin_width", 0.0025)))
-                s = Series(x=x, y=y, kind=s.kind)
-            elif not s.categorical:
-                order = np.argsort(s.xf, kind="mergesort")
-                s = Series(x=s.xf[order], y=s.y[order], yerr=None if s.yerr is None else s.yerr[order], kind=s.kind)
-            t = spec.get("transform") or {}
-            if t and not s.categorical:
-                s = Series(
-                    x=s.xf * float(t.get("x_scale", 1.0)) + float(t.get("x_offset", 0.0)),
-                    y=s.y * float(t.get("y_scale", 1.0)) + float(t.get("y_offset", 0.0)),
-                    kind=s.kind,
-                )
-            out[name] = Reference(name, s, path, str(spec.get("status", "ok")))
+            path = self._reference_path(name, spec)
+            out[name] = Reference(name, _read_reference(name, spec, path), path, str(spec.get("status", "ok")))
         return out
+
+    def _reference_path(self, name: str, spec: dict[str, Any]) -> Path:
+        try:
+            path = self.project.path(spec["path"])
+        except ProjectError as exc:   # ${var} that isn't set on this machine
+            raise ReferenceMissing(f"reference {name}: {exc}") from exc
+        if not os.access(path, os.R_OK):
+            raise ReferenceMissing(f"reference {name}: {path} " + ("can't be read" if os.path.lexists(path) else "not found"), path)
+        return path
+
+    def reference_hash(self, name: str) -> str:
+        """Hash of one reference as the gates read it (kept while its file and its lines in the panel stay the same)."""
+        spec = dict((self.cfg.get("references") or {}).get(name) or {})
+        path = self._reference_path(name, spec)
+        st = path.stat()
+        return _hash_reference(name, json.dumps(spec, sort_keys=True, default=str), path, (st.st_mtime_ns, st.st_size, st.st_ino))
+
+    def reference_hashes(self) -> tuple[dict[str, str], dict[str, str]]:
+        """({name: hash}, {name: why it isn't here}) of every reference. Raises when one that is here can't be used."""
+        have, missing = {}, {}
+        for name in self.cfg.get("references") or {}:
+            try:
+                have[name] = self.reference_hash(name)
+            except ReferenceMissing as exc:
+                missing[name] = str(exc)
+        return have, missing
+
+    def moved_references(self, was: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+        """({name: what happened to it}, {name: why it can't be read here}) for the references in ``was``
+        (name: hash) that aren't as they were. A file git has had is deleted, not merely missing here."""
+        changed, missing = {}, {}
+        for name, h in was.items():
+            if name not in (self.cfg.get("references") or {}):
+                changed[name] = "was removed"
+                continue
+            try:
+                if self.reference_hash(name) != h:
+                    changed[name] = "changed"
+            except ReferenceMissing as exc:
+                if exc.path is not None and self.project.ever_committed(exc.path):
+                    changed[name] = "was deleted"
+                else:
+                    missing[name] = str(exc)
+            except Exception as exc:  # noqa: BLE001 - it is here, and no longer what it was
+                changed[name] = f"can't be used any more: {exc}"
+        return changed, missing
+
+    def read_references(self) -> set[str]:
+        """The references the gates read, directly or through a metric."""
+        return {n[4:] for d in gate_inputs(self.gate_cfg()).values() for n in d if n.startswith("ref.")}
 
     def score_inputs(self) -> dict[str, Any]:
         """What this panel's score rests on besides its gates and configs, for a freeze to record: each
         reference as the gates read it (after binning and transforms), hashed; the seeds, how they
-        combine, the config scored by default, and the config keys taken as neutral."""
-        return {"references": {k: _series_hash(r.series) for k, r in self.references().items()},
-                "seeds": self.seeds(), "headline": self.headline(), "default_config": self.default_config_name(),
+        combine, the config scored by default, the config keys taken as neutral and the version of the gate
+        rules. References whose file isn't here are listed under ``unreadable`` instead."""
+        have, missing = self.reference_hashes()
+        return {"references": have, **({"unreadable": sorted(missing)} if missing else {}), **self._score_settings()}
+
+    def _score_settings(self) -> dict[str, Any]:
+        return {"seeds": self.seeds(), "headline": self.headline(), "default_config": self.default_config_name(),
                 "neutral_keys": list(self.neutral_keys()), "gate_rules": GATE_RULES}
 
     def input_changes(self, was: dict[str, Any]) -> list[tuple[str, str]]:
         """(what, message) for everything in a frozen :meth:`score_inputs` that is different now. ``what``
-        is its key, or ``overlay`` for a reference no gate reads. pawtrace's own gate rules aren't the
+        is its key, ``overlay`` for a changed reference no gate reads, or ``unreadable`` for a reference
+        nothing can be said about, since its file isn't here (or wasn't at the freeze). pawtrace's own gate rules aren't the
         panel's doing: :func:`rules_note` says when they differ."""
+        read = self.read_references()
+        changed, missing = self.moved_references(was.get("references") or {})
+        out = [("references" if n in read else "overlay", f"reference {n} {what}") for n, what in changed.items()]
+        out += [("unreadable", f"{why}, so nothing says whether it changed") for why in missing.values()]
+        out += [("unreadable", f"reference {n} couldn't be read at the freeze, so nothing says whether it changed")
+                for n in was.get("unreadable") or [] if n in read]
         try:
-            now = self.score_inputs()
-        except Exception as exc:  # noqa: BLE001 - whatever keeps a reference from being read
-            return [("references", f"its references or seeds can't be read any more: {exc}")]
-        read = {n for d in gate_inputs(self.gate_cfg()).values() for n in d}
-        out = []
-        for name, h in (was.get("references") or {}).items():
-            if now["references"].get(name) != h:
-                out.append(("references" if f"ref.{name}" in read else "overlay",
-                            f"reference {name} " + ("changed" if name in now["references"] else "was removed")))
+            now = self._score_settings()
+        except Exception as exc:  # noqa: BLE001 - bad seeds
+            return [*out, ("references", f"its seeds can't be read any more: {exc}")]
         for key, label in (("seeds", "run.seeds"), ("headline", "run.headline"), ("default_config", "the default config"),
                            ("neutral_keys", "run.neutral_keys")):
             if key in was and was[key] != now[key]:
@@ -341,7 +383,10 @@ class Panel:
     def check(self, data: PanelData, *, partial: bool = False) -> GateReport:
         """Evaluate the gates on ``data``. ``partial``: only the gates whose run series ``data``
         holds (a sensitivity record of part of the panel); the rest are listed as skipped."""
-        return evaluate(self.gate_cfg(), self.inputs(data), partial=partial)
+        inputs = self.inputs(data)
+        rep = evaluate(self.gate_cfg(), inputs, partial=partial)
+        rep.references = {n: _series_hash(inputs[f"ref.{n}"]) for n in sorted(self.read_references()) if f"ref.{n}" in inputs}
+        return rep
 
     def check_record(self, rec: dict[str, Any]) -> GateReport:
         """Check a run record the way its role asks: a sensitivity record on the gates of the series it holds."""
@@ -403,6 +448,37 @@ class Panel:
             add("error", "neither run.entry (panel contract) nor import mapping")
         out += lint_panel(self)
         return out
+
+
+def _read_reference(name: str, spec: dict[str, Any], path: Path) -> Series:
+    all_series = formats.read(path, spec.get("format"), **(spec.get("options") or {}))
+    key = spec.get("series")
+    if key is None:
+        if len(all_series) != 1:
+            raise PanelError(f"reference {name}: file has {len(all_series)} series; set series:")
+        key = next(iter(all_series))
+    if key not in all_series:
+        raise PanelError(f"reference {name}: no series {key!r} in {path} (have: {', '.join(all_series)})")
+    s = all_series[key]
+    if spec.get("bin_near_duplicates") and not s.categorical:
+        x, y = sort_and_bin(s.xf, s.y, rel_width=float(spec.get("bin_width", 0.0025)))
+        s = Series(x=x, y=y, kind=s.kind)
+    elif not s.categorical:
+        order = np.argsort(s.xf, kind="mergesort")
+        s = Series(x=s.xf[order], y=s.y[order], yerr=None if s.yerr is None else s.yerr[order], kind=s.kind)
+    t = spec.get("transform") or {}
+    if t and not s.categorical:
+        s = Series(
+            x=s.xf * float(t.get("x_scale", 1.0)) + float(t.get("x_offset", 0.0)),
+            y=s.y * float(t.get("y_scale", 1.0)) + float(t.get("y_offset", 0.0)),
+            kind=s.kind,
+        )
+    return s
+
+
+@functools.lru_cache(maxsize=1024)
+def _hash_reference(name: str, spec: str, path: Path, _state: tuple[int, int, int]) -> str:
+    return _series_hash(_read_reference(name, json.loads(spec), path))
 
 
 def rules_note(was: Any) -> str | None:

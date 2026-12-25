@@ -114,11 +114,13 @@ def panel_stats(
     confidence: float = 0.95,
     target_halfwidth: float | None = None,
     wiring: Any = (),
+    references: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Seed statistics for one panel from its run records (wiring checks left out: ``wiring`` is
     the panel's ``run.wiring_only``).
 
     ``gates_hash`` is the panel's current one; ``None`` accepts any check (no staleness test).
+    ``references``: hashes of the panel's references now; a check against another one is stale too.
     """
     groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     unchecked: list[str] = []
@@ -138,7 +140,8 @@ def panel_stats(
         if chk is None:
             unchecked.append(rec["id"])
             continue
-        if gates_hash is not None and chk.get("gates_hash") != gates_hash and not include_stale:
+        moved = any((references or {}).get(n, h) != h for n, h in (chk.get("references") or {}).items())
+        if ((gates_hash is not None and chk.get("gates_hash") != gates_hash) or moved) and not include_stale:
             stale.append(rec["id"])
             continue
         groups[name].append(rec)
@@ -148,7 +151,7 @@ def panel_stats(
         out_groups.append(_group(name, groups[name], confidence, target_halfwidth))
     hints = []
     if stale:
-        hints.append(f"{len(stale)} record(s) were last checked with other gates — `pawtrace check {panel_id} --all` re-checks them")
+        hints.append(f"{len(stale)} record(s) were last checked with other gates or references — `pawtrace check {panel_id} --all` re-checks them")
     if plumbing:
         hints.append(f"{len(plumbing)} wiring-check record(s) left out (run.wiring_only: verdict not meaningful)")
     if unchecked:

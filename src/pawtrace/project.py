@@ -123,6 +123,15 @@ class Project:
         return self.root / CONFIG_NAME
 
     # -- paths -----------------------------------------------------------
+    def ever_committed(self, path: Path) -> bool:
+        """``path`` was in some commit of this branch's history (it may be gone now)."""
+        top = git_top(self.root)
+        if top is None or not path.resolve().is_relative_to(top):
+            return False
+        r = subprocess.run(["git", "log", "-1", "--format=%h", "HEAD", "--", str(path.resolve().relative_to(top))],
+                           cwd=top, capture_output=True, text=True, timeout=60)
+        return r.returncode == 0 and bool(r.stdout.strip())
+
     def expand(self, s: str) -> str:
         def sub(m: re.Match[str]) -> str:
             k = m.group(1)

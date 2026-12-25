@@ -3,7 +3,8 @@
 ``pawtrace status``, ``panels``, ``check`` and ``overlay``, the overview's tallies and every page ask here,
 and here asks the scorer (:func:`pawtrace.replication.headline_runs`), so they can't disagree about
 which config, seed and settings count. The verdict shown is the saved check of that run, marked when the
-panel's gates were edited after it (``gates_changed``) or pawtrace's gate rules differ (``rules``); a mean over seeds has no saved check and is
+panel's gates were edited after it (``gates_changed``), a reference they read differs (``references_changed``) or pawtrace's
+gate rules do (``rules``); a mean over seeds has no saved check and is
 judged when it's shown.
 
 A panel whose runs all fall outside the score (another config, another seed, other settings, an
@@ -35,6 +36,8 @@ class Shown:
     config: str | None = None               # the config scored
     mean: bool = False                      # ``runs`` are combined, one per listed seed
     gates_changed: bool = False             # the saved check is of other gates than the panel has now
+    references_changed: list[str] = field(default_factory=list)     # references the gates read that differ since the verdict
+    references_unreadable: list[str] = field(default_factory=list)  # and those whose file isn't here, so nothing says
     rules: str | None = None                # the verdict is by other gate rules than pawtrace's now, or by unrecorded ones
     carried: str | None = None              # the snapshot whose result stands (nothing ran in this stage)
     other: dict[str, Any] | None = None     # the newest run outside the score, when there's no score
@@ -82,6 +85,9 @@ class Shown:
             out["scored_runs"] = [r["id"] for r in self.runs]
         if self.gates_changed:
             out["gates_changed"] = True
+        for key in ("references_changed", "references_unreadable"):
+            if getattr(self, key):
+                out[key] = getattr(self, key)
         if self.rules:
             out["gate_rules_changed"] = self.rules
         if self.carried:
@@ -93,16 +99,19 @@ class Shown:
     def note(self) -> str:
         """:meth:`marks` in words ("" when there's nothing to add)."""
         bits = ["gates changed since"] if self.gates_changed else []
+        bits += [f"reference {', '.join(self.references_changed)} changed since"] if self.references_changed else []
         bits += [self.rules] if self.rules else []
         if bits and not self.carried:
             bits[-1] += f": `pawtrace check {self.panel}`"
+        bits += [f"can't read reference {', '.join(self.references_unreadable)} here"] if self.references_unreadable else []
         bits += [f"carried from {self.carried}"] if self.carried else []
         return "; ".join(bits) or self.other_text()
 
     @property
     def stale(self) -> str:
         """What the verdict was judged by that isn't so now, in a word or two for beside it ("" when nothing)."""
-        return ", ".join([*(["old gates"] if self.gates_changed else []), *(["old gate rules"] if self.rules else [])])
+        return ", ".join([*(["old gates"] if self.gates_changed else []), *(["old references"] if self.references_changed else []),
+                          *(["old gate rules"] if self.rules else [])])
 
     def other_text(self) -> str:
         """One line on ``other``: "not the score (config x, not y): FAIL 1/3"."""
@@ -135,11 +144,15 @@ def shown(project: Project, panel_id: str, store: RunStore | None = None, panel:
         out.runs, out.mean = head.used, head.mode == "mean"
         if out.mean:
             out.report = _mean_report(panel, store, out)
+            _references(panel, out, dict.fromkeys(panel.read_references(), ""))
+            out.references_changed = []   # judged just now
         else:
             out.report = last_report(head.used[0])
             saved = (head.used[0].get("checks") or [{}])[-1]
             out.gates_changed = bool(out.report and saved.get("gates_hash") and saved["gates_hash"] != gates)
-            out.rules = rules_note(saved.get("gate_rules")) if out.report else None
+            if out.report:
+                out.rules = rules_note(saved.get("gate_rules"))
+                _references(panel, out, saved.get("references") or {})
         return out
     if under and not head.candidates and _carried(panel, out, under, head, seed, recs):
         return out
@@ -148,6 +161,11 @@ def shown(project: Project, panel_id: str, store: RunStore | None = None, panel:
         out.other = pool[-1]
         out.why = _why_not(panel, out.other, head, stage, legacy)
     return out
+
+
+def _references(panel: Panel, out: Shown, was: dict[str, str]) -> None:
+    changed, missing = panel.moved_references(was)
+    out.references_changed, out.references_unreadable = sorted(changed), sorted(missing)
 
 
 def _stage(project: Project, paper: str) -> tuple[str | None, bool, dict[str, Any] | None]:
@@ -188,6 +206,7 @@ def _carried(panel: Panel, out: Shown, under: dict[str, Any], head: rp.HeadlineR
     out.runs = runs if len(runs) == len(ids) else []   # the snapshot holds the verdict either way
     out.mean, out.carried = head.mode == "mean", row["carried"]
     out.rules = rules_note((row.get("inputs") or {}).get("gate_rules"))
+    out.references_unreadable = row.get("unreadable") or []
     failing = set(row.get("failing") or [])
     out.report = {"pass": bool(row["pass"]), "n_passed": row["n_passed"], "n_required": row["n_required"],
                   "gates": {g: {"pass": g not in failing, "required": True} for g in panel.required_gates()},

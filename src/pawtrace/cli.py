@@ -861,6 +861,10 @@ def cmd_seed_stats(args: argparse.Namespace) -> int:
     for pid in pids:
         panel = Panel.load(proj, pid)
         recs = store.list(pid)
+        try:
+            references = panel.reference_hashes()[0]
+        except Exception:  # noqa: BLE001 - shows in lint
+            references = None
         note = None
         if args.final:
             from . import prereg
@@ -872,7 +876,7 @@ def cmd_seed_stats(args: argparse.Namespace) -> int:
             note = f"final runs only: reserved seeds {prereg.format_seeds(pr['seeds']['reserved'])}, after {pr['frozen_at']}"
         st = ss.panel_stats(pid, recs, gates_hash=None if args.any_gates else panel.check_hash(),
                             config=args.config, include_stale=args.any_gates, confidence=args.confidence,
-                            wiring=pv.wiring_configs(panel),
+                            wiring=pv.wiring_configs(panel), references=references,
                             target_halfwidth=args.target_halfwidth)
         if note:
             st["hints"].insert(0, note)

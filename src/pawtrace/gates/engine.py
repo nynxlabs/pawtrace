@@ -67,6 +67,7 @@ class GateReport:
     results: dict[str, GateResult]
     metrics: dict[str, Any] = field(default_factory=dict)
     gates_hash: str = ""
+    references: dict[str, str] = field(default_factory=dict)     # {name: hash} of what the gates read (Panel.check)
     skipped: dict[str, list[str]] = field(default_factory=dict)  # gate -> the run series it needs that the data lacks
 
     @property
@@ -252,7 +253,7 @@ def evaluate(
             raise GateConfigError("; ".join(problems))
         cfg, skipped = partial_cfg(cfg, {k for k in inputs if k.startswith("run.")})
         if not cfg["gates"]:
-            return GateReport({}, {}, full_hash, skipped)
+            return GateReport({}, {}, full_hash, skipped=skipped)
     problems = validate(cfg)
     if problems:
         raise GateConfigError("; ".join(problems))
@@ -282,7 +283,7 @@ def evaluate(
     shown_metrics = {k: v for k, v in res.values.items() if not isinstance(v, Series)}
     for k, err in res.errors.items():
         shown_metrics[k] = {"error": err}
-    return GateReport(results, shown_metrics, full_hash, skipped)
+    return GateReport(results, shown_metrics, full_hash, skipped=skipped)
 
 
 def _jsonable(v: Any) -> Any:

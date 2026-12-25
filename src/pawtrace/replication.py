@@ -90,7 +90,7 @@ from typing import Any
 import yaml
 
 from .data import PanelData
-from .panel import Panel, rules_note
+from .panel import Panel, ReferenceMissing, rules_note
 from .project import Project, folder_lock, git_top
 from . import headline as hl
 from . import yamlio
@@ -562,9 +562,11 @@ def _carry(panel: Panel, row: dict[str, Any], under: dict[str, Any], pid: str, c
             and was.get("headline", "first-seed") == mode and (seed is None or was.get("seed") == seed)
             and not any(what == "references" for what, _ in panel.input_changes({"references": (was.get("inputs") or {}).get("references")})))
     if same:
-        row.update({k: v for k, v in was.items() if k not in ("gates_hash", "configs", "sensitivity", "scored", "skipped_runs")})
+        row.update({k: v for k, v in was.items() if k not in ("gates_hash", "configs", "sensitivity", "scored", "skipped_runs", "unreadable")})
         row.pop("missing_seeds", None)
         row["carried"] = was.get("carried") or snap_id(under)
+        if missing := panel.moved_references((was.get("inputs") or {}).get("references") or {})[1]:
+            row["unreadable"] = sorted(missing)
     return same
 
 
@@ -596,7 +598,7 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
     (never in the totals). A panel marked ``scored: false`` (a side analysis, no required gates) is
     judged and listed like the others, with ``scored: False`` in its row, but not in the totals;
     ``side_panels`` says how many there are. A panel whose file can't be read keeps its place in the
-    totals and is named under ``unreadable``: such a score is incomplete, and can't be frozen.
+    totals and is named under ``unreadable``, and so does one with runs but without a reference to judge them against: such a score is incomplete, and can't be frozen.
 
     In the similar-work stage, usually a search that touches a panel or two, a panel with no run of
     its own keeps the result of the snapshot the stage builds on, as long as its gates and the scored
@@ -636,6 +638,15 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
         if head.skipped:
             row["skipped_runs"] = head.skipped
         n_required = len(panel.required_gates())
+        sens = [r for r in all_recs if is_sensitivity(r)]
+        if used or sens:
+            try:
+                panel.references()
+            except Exception as exc:  # noqa: BLE001 - it ran, and nothing here can judge it
+                panels[pid] = {**row, "error": str(exc), "n_passed": 0, "n_required": n_required}
+                unreadable.append(pid)
+                tot_req += n_required
+                continue
         if mode == "mean":
             row.update({"headline": "mean", "seeds": head.seeds, "n_required": n_required, "n_passed": 0})
             if head.missing and len(head.missing) < len(head.seeds):
@@ -674,7 +685,6 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
             n_carried += 1
             n_run += counts
             n_pass += counts and bool(row["pass"])
-        sens = [r for r in all_recs if is_sensitivity(r)]
         if sens:
             row["sensitivity"] = _sensitivity_rows(panel, sens, mode, want_seed)
         tot_pass += row["n_passed"]
@@ -797,12 +807,7 @@ def exposure_reasons(project: Project, paper: str, kind: str = CODE) -> list[str
 
 
 def _ever_committed(project: Project, path: Path) -> bool:
-    """``path`` was in some commit of this branch's history (it may be gone now)."""
-    top, rel = git_top(project.root), _rel(project, path)
-    if top is None or rel is None:
-        return False
-    r = _git(top, "log", "-1", "--format=%h", "HEAD", "--", rel, check=False)
-    return r.returncode == 0 and bool(r.stdout.strip())
+    return project.ever_committed(path)
 
 
 def paper_only_open(project: Project, paper: str) -> bool:
@@ -1093,18 +1098,31 @@ def _assert_newest(project: Project, paper: str, base: str) -> None:
                          f"(git switch -c <branch> {tag_name(paper, stage, name)}), or name the one you mean with --base")
 
 
-def _blocked_panels(project: Project, paper: str, config: str | None) -> list[str]:
-    """What ``pawtrace run`` would refuse each panel for, with the config a freeze scores."""
+def _blocked_panels(project: Project, paper: str, config: str | None, rows: dict[str, Any]) -> list[str]:
+    """What ``pawtrace run`` would refuse each panel for, with the config a freeze scores. A planned panel (no
+    result in ``rows``, the score) with a reference that isn't here is left alone: no score rests on it yet."""
     out = []
     for pid in project.panel_ids(paper):
         try:
             panel = Panel.load(project, pid)
         except Exception:  # noqa: BLE001 - reported on its own
             continue
+        if "pass" not in rows.get(pid, {}) and any(_is_missing(panel, n) for n in panel.cfg.get("references") or {}):
+            continue
         cfgs = panel.configs()
         name = config if config in cfgs else panel.default_config_name()
         out += [f"{pid}: {b}" for b in run_blockers(panel, cfgs.get(name) or {} if name else {})]
     return out
+
+
+def _is_missing(panel: Panel, ref: str) -> bool:
+    try:
+        panel.reference_hash(ref)
+    except ReferenceMissing:
+        return True
+    except Exception:  # noqa: BLE001 - it's here, whatever is wrong with it
+        pass
+    return False
 
 
 def freeze(project: Project, paper: str, name: str, *, stage: str | None = None, note: str | None = None,
@@ -1152,14 +1170,18 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
     legacy = cur.get("base") is None or unstamped
     if st == SIMILAR:
         config, seed = _scored_as(_frozen_under(project, paper), config, seed)
-    blocked = _blocked_panels(project, paper, config)
+    sc = score(project, paper, st, legacy=legacy, config=config, seed=seed)
+    blocked = _blocked_panels(project, paper, config, sc["panels"])
     if blocked:
         raise StageError(f"{paper}: a frozen score can't rest on figure values no person has checked, or values with no source "
                          f"(`pawtrace review {paper}`):\n  " + "\n  ".join(blocked))
-    sc = score(project, paper, st, legacy=legacy, config=config, seed=seed)
     if sc["score"].get("unreadable"):
         raise StageError(f"{paper}: panels that can't be read would drop out of the score:\n  "
                          + "\n  ".join(f"{pid}: {sc['panels'][pid]['error']}" for pid in sc["score"]["unreadable"]))
+    unsure = {pid: row["unreadable"] for pid, row in sc["panels"].items() if row.get("unreadable")}
+    if unsure:
+        raise StageError(f"{paper}: carried results whose references can't be read here, so nothing says they still stand:\n  "
+                         + "\n  ".join(f"{pid}: {', '.join(names)}" for pid, names in unsure.items()))
     partial = {pid: row["missing_seeds"] for pid, row in sc["panels"].items()
                if row.get("missing_seeds") and row.get("scored") is not False}
     if partial:
@@ -1353,8 +1375,8 @@ def frozen_problems(project: Project, paper: str, view: Project | None = None) -
 
 
 # A later stage may score another config than the one frozen; references only drawn, and keys called
-# neutral, move no frozen score. The rest is what every stage is judged by.
-_MAY_CHANGE = ("overlay", "default_config", "neutral_keys")
+# neutral, move no frozen score, and a reference that isn't here says nothing either way. The rest is what every stage is judged by.
+_MAY_CHANGE = ("overlay", "unreadable", "default_config", "neutral_keys")
 
 
 def _open_stage_changes(cp: Project, snaps: list[dict[str, Any]], stage: str, chain: list[dict[str, Any]], add: Any) -> None:

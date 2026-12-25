@@ -12,7 +12,7 @@ from unittest import mock
 import pytest
 import yaml
 
-from pawtrace import prereg
+from pawtrace import prereg, seedstats
 from pawtrace import replication as rp
 from pawtrace.gates import GATE_RULES
 from pawtrace.panel import Panel, PanelError
@@ -221,12 +221,28 @@ def test_a_later_stage_may_score_another_default_config(judged, capsys):
     assert [p["level"] for p in data["problems"] if "the default config changed" in p["message"]] == ["warn"]
 
 
-def test_a_freeze_needs_readable_references(judged, capsys):
+def test_a_scored_panel_needs_readable_references(judged, capsys):
     (judged / REF).unlink()
-    edit_yaml(judged, PANEL, lambda o: o["run"].update(seeds=[5]))   # no run there: nothing else reads the file
+    commit(judged)
+    total, row = score(judged)
+    assert total["unreadable"] == ["demo/p1"] and total["gates_required"] == 2 and "not found" in row["error"]
+    code, data = freeze(capsys, judged, "a")
+    assert code == 2 and "not found" in data["error"]
+
+
+GONE = {"file": lambda r: (r / REF).unlink(),
+        "variable": lambda r: edit_yaml(r, PANEL, lambda o: o["references"]["paper"].update(path="${nowhere}/ref.json"))}
+
+
+@pytest.mark.parametrize("how", GONE)
+def test_a_planned_panel_with_an_unreadable_reference_never_blocks_the_freeze(judged, capsys, how):
+    GONE[how](judged)
+    edit_yaml(judged, PANEL, lambda o: o["run"].update(seeds=[5]))   # no run there
     commit(judged)
     code, data = freeze(capsys, judged, "a")
-    assert code == 2 and "can't record what its score rests on" in data["error"]
+    assert code == 0, data
+    row = yaml.safe_load((judged / "papers/demo/stages/paper-only--a.yaml").read_text())["panels"]["demo/p1"]
+    assert "paper" in row["inputs"]["unreadable"] and "pass" not in row
 
 
 @pytest.mark.parametrize("what", CHANGES)
@@ -654,3 +670,64 @@ def test_a_preregistration_records_the_gate_rules(judged, capsys):
     rec["inputs_hash"] = prereg._hash(rec["inputs"])
     path.write_text(yaml.safe_dump(rec))
     assert any("under gate rules 1" in p["message"] for p in prereg.check(Project.find(judged), "demo/p1")["problems"])
+
+
+def test_a_verdict_against_another_reference_is_marked_until_checked_again(judged, capsys):
+    assert "references_changed" not in views(capsys, judged)
+    CHANGES["reference"][0](judged)
+    st = views(capsys, judged)
+    assert st["pass"] is True and st["references_changed"] == ["paper"]   # not `drawn`: no gate reads it
+    assert "reference paper changed since" in call(capsys, "panels", "--project", str(judged))[1]
+    assert "PASS (old references)" in call(capsys, "status", "--project", str(judged))[1]
+    assert terminal(judged) == "pass 2/2, old references"
+    stats = seedstats.panel_stats("demo/p1", RunStore(judged / "runs").list("demo/p1"), gates_hash=None,
+                                  references=Panel.load(Project.find(judged), "p1").reference_hashes()[0])
+    assert len(stats["stale"]) == 1 and not stats["configs"]
+    jcall(capsys, judged, "check", "p1")
+    assert "references_changed" not in views(capsys, judged)
+
+
+@pytest.fixture
+def private(judged, capsys):
+    """A frozen paper on its code stage, whose reference git ignores: a clone doesn't have it."""
+    _git(judged, "rm", "-q", "--cached", REF)
+    (judged / ".gitignore").write_text(REF + "\n")
+    _git(judged, "add", "-A")
+    _git(judged, "commit", "-q", "--amend", "-m", "work")   # so no commit ever held it
+    assert freeze(capsys, judged, "a")[0] == 0
+    jcall(capsys, judged, "stage", "open", "demo", "--stage", "similar-work")
+    return judged
+
+
+def about(problems, text):
+    return [p["level"] for p in problems if text in p["message"]]
+
+
+@pytest.mark.parametrize("how", GONE)
+def test_a_reference_missing_from_this_clone_warns_and_never_says_changed(private, capsys, how):
+    jcall(capsys, private, "modules", "enable", "preregistration")
+    assert jcall(capsys, private, "prereg", "freeze", "p1", "--seeds", "100")[0] == 0
+    GONE[how](private)
+    probs = rp.frozen_problems(Project.find(private), "demo")
+    assert set(about(probs, "nothing says whether it changed")) == {"warn"} and not about(probs, "reference paper changed")
+    assert not [p for p in probs if p["level"] == "error"]
+    _git(private, "add", "-A")
+    assert jcall(capsys, private, "guard", "--staged")[0] == 0
+    found = prereg.check(Project.find(private), "demo/p1")["problems"]
+    assert set(about(found, "nothing says whether it changed")) == {"warn"} and not [p for p in found if p["level"] == "error"]
+    st = shown(Project.find(private), "demo/p1")   # the carried result still shows, and says what nobody can confirm
+    assert st.carried and "paper" in st.references_unreadable and "can't read reference" in st.note()
+    commit(private)
+    rp.similar_declare(Project.find(private), "demo", source="https://example.org/x")
+    commit(private)
+    code, data = freeze(capsys, private, "b")
+    assert code == 2 and "carried results whose references can't be read here" in data["error"]
+
+
+def test_deleting_a_committed_reference_is_a_change(judged, capsys):
+    freeze(capsys, judged, "a")
+    jcall(capsys, judged, "stage", "open", "demo", "--stage", "code", "--reason", "nothing to look up")
+    commit(judged)
+    _git(judged, "rm", "-q", REF)
+    code, data = jcall(capsys, judged, "guard", "--staged")
+    assert code != 0 and any("reference paper was deleted" in m for m in data["problems"])
