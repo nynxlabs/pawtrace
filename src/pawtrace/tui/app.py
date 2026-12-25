@@ -208,7 +208,7 @@ class PaperScreen(Screen):
             check = check if len(check) <= 34 else check[:33] + "…"
             g.add_row(mark, name, Text(check, style="dim"), Text(str(gate.get("why") or ""), style="dim"))
         ours_note = (
-            f"{p.ours_png.name} · run {p.shown.label}" if p.ours_png and p.latest and p.shown
+            f"{p.ours_png.name} · verdict from {p.shown.label}" if p.ours_png and p.latest and p.shown
             else p.ours_png.name if p.ours_png else "no overlay yet: `pawtrace overlay " + p.id + "`"
         ) + (f" · {p.note}" if p.note else "")
         self.query_one("#fig-ours", Figure).show(p.ours_png, f"ours  ·  {p.id}", ours_note)
