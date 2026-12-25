@@ -546,13 +546,13 @@ SOURCE_SUFFIXES = frozenset((
     ".py .pyx .pxd .pxi .c .cc .cpp .cxx .h .hh .hpp .hxx .cu .cl .f .for .f90 .f95 .f03 .inc .m .jl .r .rs "
     ".lua .sh .mod .hoc .ode .nml .g .stan").split())
 _ENV_DIRS = frozenset({"__pycache__", "node_modules", "site-packages"})
-_BUILT_DIRS = frozenset({"build", "dist", "x86_64", "arm64", "aarch64"})  # left out unless it's a Python package
+_BUILT_DIRS = frozenset({"x86_64", "arm64", "aarch64"})  # compiled mechanisms; left out unless it's a Python package
 
 
 def source_files(dirs: Iterable[str | Path], base: str | Path, skip: Iterable[str | Path] = ()) -> dict[str, str]:
     """``{file: sha256}`` of the source files under ``dirs``, whatever git knows about them: files it doesn't
     track or ignores change a result too. Named relative to ``base`` where they're under it. Hidden folders,
-    environments, build output and ``skip`` are left out; linked folders are followed, each once."""
+    environments, compiled-mechanism folders and ``skip`` are left out; linked folders are followed, each once."""
     base = Path(base).resolve()
     skipped = {Path(p).resolve() for p in skip}
     seen: set[Path] = set()
@@ -583,7 +583,7 @@ def _code_key(code: dict[str, Any]) -> dict[str, Any]:
 
 
 def _same_code(a: dict[str, Any], b: dict[str, Any]) -> bool:
-    return _code_key(a) == _code_key(b) and a.get("sources") == b.get("sources")
+    return not b.get("changed_since_start") and _code_key(a) == _code_key(b) and a.get("sources") == b.get("sources")
 
 
 def _changed_sources(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
@@ -614,6 +614,14 @@ def _code_summary(code: dict[str, Any]) -> dict[str, Any]:
     if code.get("sources") is None:
         return code
     return {**code, "sources": {"files": len(code["sources"]), "sha256": key_hash(code["sources"])}}
+
+
+def since_start(start: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
+    """``now``, marked with what changed since ``start`` when a command runs several seeds: modules already
+    imported stay the old ones, entry files and child processes are the new ones."""
+    if _same_code(start, now):
+        return now
+    return {**now, "changed_since_start": _changed_sources(start, now) or ["the repo's commit or uncommitted changes"]}
 
 
 @contextlib.contextmanager
@@ -657,7 +665,16 @@ def _run_scope(root: Path, code: dict[str, Any], fresh: bool, allow_stale: bool,
         except (OSError, ValueError, AttributeError):   # no word on what code saved them
             origin = {}
         ways = "Pass --fresh to start over, or --resume-stale to resume anyway (the run record notes it)."
-        if origin.get("sources") is None:
+        if code.get("changed_since_start"):
+            stale = {"checkpoints_from": _code_summary(origin), "now": _code_summary(code), "unknown": "which version runs"}
+            why = (f"the code changed while this command was running ({', '.join(code['changed_since_start'][:5])}), so this seed "
+                   f"could mix two versions if it resumed the checkpoints in {root}. Run the command again to compare them with "
+                   f"the code as it is now. {ways}")
+        elif origin.get("changed_since_start"):
+            stale = {"checkpoints_from": _code_summary(origin), "now": _code_summary(code), "unknown": "which version saved them"}
+            why = (f"the code changed while the command that saved the checkpoints in {root} was running "
+                   f"({', '.join(origin['changed_since_start'][:5])}), so which version they're from is unknown. {ways}")
+        elif origin.get("sources") is None:
             stale = {"checkpoints_from": origin, "now": _code_summary(code), "unknown": "source files"}
             why = (f"checkpoints in {root} don't say which source files saved them (made before pawtrace recorded "
                    "that, or their run.json is gone), so whether the code changed since is unknown")

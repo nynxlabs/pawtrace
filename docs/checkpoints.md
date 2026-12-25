@@ -93,10 +93,11 @@ child processes the panel starts see it too):
   `pawtrace run` refuses to resume them (exit 2, naming the files) unless `--resume-stale`, and
   the record then says `stale_resume`. Checkpoints that don't say which source files saved them
   (from before this was recorded) are refused the same way: whether the code changed is unknown.
+  So are a later seed's when the code was edited while the command was still on an earlier one.
   `run.json` keeps the code the checkpoints were first made with until they're deleted, so a run
   resumed with `--resume-stale` stays stale on later resumes too.
   Only source code is hashed (`.py`, `.c`, `.mod`, `.jl`, …), not data, configs, compiled
-  libraries, hidden folders, environments or build output, and not packages installed elsewhere.
+  libraries, hidden folders, environments or NEURON's compiled folders, and not packages installed elsewhere.
   A lane's key can add what else must match (the model's settings, a data file's hash).
 - **The record says what happened.** A run that saved or resumed gets
   `"checkpoints": {"resumed": [{lane, id, step, made_at, made_by}], "saved": {lane: {count,

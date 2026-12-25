@@ -482,11 +482,13 @@ def cmd_run(args: argparse.Namespace) -> int:
             planned = dict(panel.configs().get(name, {}) if name else {})
             planned.update(overrides)
             ck_root = store.dir_for(panel.id) / "checkpoints" / f"{config_hash(planned)}-s{seed}{'w' if wiring else ''}"
+            code_now = ckpt.since_start(code, _code_state(panel)) if n else code
+            seed_git = git_state(proj.root) if code_now.get("changed_since_start") else git   # edited meanwhile: not that commit
             try:
-                with ckpt.run_scope(ck_root, code=code, fresh=args.fresh, allow_stale=args.resume_stale,
+                with ckpt.run_scope(ck_root, code=code_now, fresh=args.fresh, allow_stale=args.resume_stale,
                                     keep=args.keep_checkpoints, info={"panel": panel.id, "config_name": name, "seed": seed}) as scope:
                     data, config = panel.run(args.config, seed, overrides)
-                    rec = store.record_run(panel.id, data, seed=seed, config_name=name, config=config, git=git,
+                    rec = store.record_run(panel.id, data, seed=seed, config_name=name, config=config, git=seed_git,
                                            elapsed_s=time.time() - t0, extraction=extraction, wiring_only=wiring,
                                            checkpoints=scope.provenance(), stage=stage)
                     if not args.keep_checkpoints:   # the run is recorded: its checkpoints have done their job

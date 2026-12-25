@@ -593,15 +593,57 @@ def test_data_and_outputs_beside_the_code_do_not_stop_a_resume(tmp_path, monkeyp
     assert rec["resumed"] is True and "stale_resume" not in rec["checkpoints"]
 
 
-def test_source_files_follow_links_once_and_reach_packages_named_build(tmp_path):
-    (tmp_path / "p/build").mkdir(parents=True)
-    (tmp_path / "p/build/__init__.py").write_text("")
+def test_source_files_follow_links_once_and_reach_packages_named_like_output(tmp_path):
+    for d in ("build", "x86_64", "arm64"):   # any of them can hold code; compiled mechanisms aren't a package
+        (tmp_path / "p" / d).mkdir(parents=True)
+        (tmp_path / "p" / d / "m.py").write_text("")
+    (tmp_path / "p/x86_64/__init__.py").write_text("")
     (tmp_path / "other").mkdir()
     (tmp_path / "other/model.py").write_text("a = 1\n")
     (tmp_path / "p/linked").symlink_to(tmp_path / "other")
     (tmp_path / "p/loop").symlink_to(tmp_path / "p")
     got = ckpt.source_files([tmp_path / "p", tmp_path / "p/build"], tmp_path / "p")
-    assert sorted(got) == [str((tmp_path / "other/model.py").resolve()), "build/__init__.py"]
+    assert sorted(got) == [str((tmp_path / "other/model.py").resolve()), "build/m.py", "x86_64/__init__.py", "x86_64/m.py"]
+
+
+@pytest.mark.parametrize("saved_before", [True, False])
+def test_code_edited_between_seeds_never_mixes(tmp_path, monkeypatch, capsys, saved_before):
+    """The entry file is read again for every seed: an edit during seed 0 reaches seed 1."""
+    root = make_toy_project(tmp_path, "midway")
+    mod = root / "toy_mod.py"
+    code_a = mod.read_text().replace("fail_at is not None and", "fail_at is not None and seed == 1 and")
+    mod.write_text(code_a)
+    monkeypatch.setenv("TOY_FAIL_AT", "5")
+    if saved_before:   # seed 1 has checkpoints from version A
+        with pytest.raises(RuntimeError):
+            cli.main(["run", "p1", "--project", str(root), "--seed", "1"])
+        monkeypatch.delenv("TOY_FAIL_AT")
+    real = cli._save_check
+
+    def edit_after_seed_0(*a):
+        real(*a)
+        mod.write_text(code_a.replace("1.01", "1.02"))
+    monkeypatch.setattr(cli, "_save_check", edit_after_seed_0)
+    both = ["run", "p1", "--project", str(root), "--seed", "0", "--seed", "1"]
+    if saved_before:
+        code, _, err = call(capsys, *both)
+        assert code == 2 and "changed while this command was running" in err and "toy_mod.py changed" in err
+    else:              # seed 1 starts after the edit and stops: its checkpoints can't say what they're from
+        with pytest.raises(RuntimeError):
+            cli.main(both)
+        monkeypatch.delenv("TOY_FAIL_AT")
+        code, _, err = call(capsys, "run", "p1", "--project", str(root), "--seed", "1")
+        assert code == 2 and "which version they're from is unknown" in err and "--resume-stale" in err
+
+
+def test_a_seed_run_after_an_edit_is_not_recorded_as_the_first_commit(tmp_path, monkeypatch, capsys):
+    root = make_toy_project(tmp_path, "edited")
+    mod, real = root / "toy_mod.py", cli._save_check
+    monkeypatch.setattr(cli, "_save_check", lambda *a: (real(*a), mod.write_text(mod.read_text() + "# edited\n")))
+    code, _, err = call(capsys, "run", "p1", "--project", str(root), "--seed", "0", "--seed", "1")
+    assert code == 0, err
+    recs = sorted((json.loads(f.read_text()) for f in (root / "runs/demo/p1").glob("*.json")), key=lambda r: r["seed"])
+    assert [r["git"]["dirty"] for r in recs] == [False, True]
 
 
 @pytest.mark.parametrize("lost", ["sources", "run.json"])
