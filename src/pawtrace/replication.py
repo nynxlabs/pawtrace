@@ -20,7 +20,7 @@ Files, all under ``papers/<paper>/stages/`` and written by the tool (never by ha
       items: {id: hash}, entries: {id: hash}, questions: {id: hash},
       item_info: {id: {status, stage?}}, entry_info: {id: {item, type, source, status, stage?, revises?, contradicts_paper?, hint?}},
       open_items: [...], panels: {panel: {gates_hash, configs: {name: hash},
-                                          inputs: {references: {name: hash}, seeds, headline, default_config, neutral_keys}, run?, seed?, n_passed, n_required, pass?,
+                                          inputs: {references: {name: hash}, seeds, headline, default_config, neutral_keys}, run?, data_hash?, seed?, n_passed, n_required, pass?,
                                           headline?: mean, seeds?, seed_set?, seeds_passing?, spread?, missing_seeds?,
                                           sensitivity?: [{label, n_passed, n_required, pass, skipped, ...}]}},
       score: {gates_passed, gates_required, panels_passed, panels_run, panels, side_panels?}, hash
@@ -496,7 +496,7 @@ def _sensitivity_rows(panel: Panel, recs: list[dict[str, Any]], mode: str, want_
             key = want_seed if want_seed in by_seed or str(want_seed) in by_seed else (seeds[0] if seeds else None)
             r = by_seed.get(key, by_seed.get(str(key))) or list(by_seed.values())[-1]
             rep = panel.check_record(r).to_json()
-            row.update({"run": r["id"], "seed": r.get("seed")})
+            row.update({"run": r["id"], "data_hash": hl.data_hash(r), "seed": r.get("seed")})
         row.update(_verdict(rep))
         row["skipped"] = sorted(rep.get("skipped") or {})
         row["metrics"] = _scalars(rep.get("metrics"))
@@ -644,7 +644,7 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
             if rec is not None:
                 used = [rec]
                 rep = panel.check(PanelData.from_json(rec["data"])).to_json()
-                row.update({"run": rec["id"], "seed": rec.get("seed"), "config": rec.get("config_name"), **_verdict(rep)})
+                row.update({"run": rec["id"], "data_hash": hl.data_hash(rec), "seed": rec.get("seed"), "config": rec.get("config_name"), **_verdict(rep)})
                 if not counts:
                     row["reported"] = _reported(rep)
                 n_run += counts
@@ -1393,25 +1393,27 @@ def _lint_similar_work(cp: Project, paper: str, cur: dict[str, Any], p: Paper, f
 
 
 def _seed_set_problems(project: Project, snaps: list[dict[str, Any]]) -> list[tuple[str, str]]:
-    """A snapshot's mean headline names its seed set (record ids + a hash over their data): the
-    records must still be there and unchanged, or the frozen score no longer reproduces."""
+    """A snapshot names the records its scores rest on, with a hash of their data (a mean: its seed set and
+    one hash over it; one seed: the run and its own): they must still be there and unchanged, or the
+    frozen score no longer reproduces. Snapshots from before one-seed runs were hashed aren't checked for those."""
     store = RunStore(project.runs_dir)
     out: list[tuple[str, str]] = []
-    cache: dict[str, dict[str, dict[str, Any]]] = {}
     for s in snaps:
         sid = snap_id(s)
         for pid, row in (s.get("panels") or {}).items():
-            sets = [("headline", row.get("seed_set"))]
-            sets += [(f"sensitivity {x.get('label')!r}", x.get("seed_set")) for x in row.get("sensitivity") or []]
-            for what, ss in sets:
-                if not ss:
+            for what, x in [("headline", row), *((f"sensitivity {x.get('label')!r}", x) for x in row.get("sensitivity") or [])]:
+                ss = x.get("seed_set")
+                if not ss and not x.get("data_hash"):
                     continue
-                if pid not in cache:
-                    cache[pid] = {r["id"]: r for r in store.list(pid)}
-                have = [cache[pid].get(rid) for rid in ss.get("runs") or []]
-                gone = [rid for rid, r in zip(ss.get("runs") or [], have) if r is None]
+                runs = (ss.get("runs") if ss else [x.get("run")]) or []
+                files = [store.path(pid, rid) for rid in runs]
+                have = [json.loads(f.read_text()) if f.exists() else None for f in files]
+                gone = [rid for rid, r in zip(runs, have) if r is None]
                 if gone:
                     out.append(("warn", f"snapshot {sid}: {pid} {what} rests on records not here: {', '.join(gone)}"))
+                elif not ss:
+                    if hl.data_hash(have[0]) != x["data_hash"]:
+                        out.append(("error", f"snapshot {sid}: the record behind {pid}'s {what} ({runs[0]}) changed since it was frozen"))
                 elif hl.seed_set(have)["hash"] != ss.get("hash"):
                     out.append(("error", f"snapshot {sid}: the records behind {pid}'s {what} mean changed since it was frozen"))
     return out

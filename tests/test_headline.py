@@ -161,7 +161,7 @@ def test_unnamed_imports_still_score_as_before(staged, tmp_path, capsys):
     p1 = rp.score(proj, "demo", "paper-only", legacy=True)["panels"]["demo/p1"]
     assert p1["config"] is None and p1["seed"] == 0 and p1["pass"] is False   # seed 0, as before
     assert set(p1) == {"gates_hash", "configs", "config", "seed", "n_required", "n_passed", "run", "pass", "failing",
-                       "import_warnings"}
+                       "import_warnings", "data_hash"}
 
 
 def test_import_without_a_mapping_reads_the_seed_from_meta_or_the_flag(staged, tmp_path, capsys):

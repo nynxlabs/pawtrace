@@ -400,3 +400,15 @@ def test_seed_stats_leave_out_a_config_listed_as_wiring_later(tmp_path, capsys):
     edit_yaml(root, PANEL, lambda o: o["run"].update(wiring_only=["paper_only"]))
     (st,) = jcall(capsys, root, "seed-stats", "p1")[1]["panels"]
     assert st["configs"] == [] and any("1 wiring-check record" in h for h in st["hints"])
+
+
+def test_a_one_seed_snapshot_notices_its_record_changing(staged, capsys):
+    jcall(capsys, staged, "run", "p1")
+    assert freeze(capsys, staged, "a")[0] == 0
+    assert lint_errors(capsys, staged)[1] == []
+    (f,) = run_files(staged)
+    rec = json.loads(f.read_text())
+    f.write_text(json.dumps({**rec, "data": {"series": {"y": {"y": [99.0] * 10}}}}))
+    assert any("the record behind demo/p1's headline" in m for m in lint_errors(capsys, staged)[1])
+    f.unlink()
+    assert lint_errors(capsys, staged)[1] == []   # not here: a warning, as for a mean
