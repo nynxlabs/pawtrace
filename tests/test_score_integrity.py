@@ -831,3 +831,15 @@ def test_one_file_imported_twice_at_once_is_one_record(tmp_path):
     for p in ps:
         p.join(60)
     assert sorted(p.exitcode for p in ps) == [0, 3]   # the later one is refused, never silently dropped or overwriting
+
+
+def test_final_runs_checked_by_other_gate_rules_are_counted_once(judged, capsys):
+    prereg.freeze(Project.find(judged), "p1", "100-101")
+    jcall(capsys, judged, "run", "p1", "--seed", "100", "--seed", "101")
+    assert not about(prereg.check(Project.find(judged), "demo/p1")["problems"], "gate rules")
+    for f in run_files(judged):
+        rec = json.loads(f.read_text())
+        rec["checks"][-1].pop("gate_rules")
+        f.write_text(json.dumps(rec))
+    found = prereg.check(Project.find(judged), "demo/p1")["problems"]
+    assert about(found, "2 final run(s) were last checked by other gate rules") == ["warn"] == about(found, "gate rules")

@@ -348,6 +348,7 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
     records = RunStore(project.runs_dir).list(panel_id)
     final: dict[int, list[dict[str, Any]]] = {}
     outside = []
+    other_rules = []
     for r in records:
         seed = r.get("seed")
         t = _first_ran(r)
@@ -372,7 +373,7 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
         elif chk.get("gates_hash") != frozen:
             add("error", f"final run {r['id']}: last checked with gates {chk.get('gates_hash')}, preregistered {frozen}")
         elif chk.get("gate_rules") != (rules if rules is not None else GATE_RULES):
-            add("warn", f"final run {r['id']}: last checked by gate rules {chk.get('gate_rules') or '(not recorded)'}, not {rules or GATE_RULES}")
+            other_rules.append(r["id"])
         judged = (was or {}).get("references") or {}
         if other := sorted(n for n, h in ((chk or {}).get("references") or {}).items() if judged.get(n, h) != h):
             add("error", f"final run {r['id']}: last checked against another reference ({', '.join(other)}) than the preregistration's")
@@ -385,6 +386,9 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
     for seed, rs in sorted(final.items()):
         if len(rs) > 1:
             add("warn", f"reserved seed {seed} has {len(rs)} final runs ({', '.join(r['id'] for r in rs)}) — report one and say which")
+    if other_rules:
+        add("warn", f"{len(other_rules)} final run(s) were last checked by other gate rules than {rules or GATE_RULES}, or by unrecorded ones: "
+                    f"`pawtrace check {panel_id} --all` judges them again")
     if outside:
         add("warn", f"{len(outside)} run(s) after the preregistration used seeds outside the reserved set ({format_seeds(pr['seeds']['reserved']) if reserved else '?'}) — they aren't final runs")
 
