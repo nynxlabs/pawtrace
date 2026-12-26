@@ -234,9 +234,21 @@ def _is_side(entry: dict[str, Any], config: Any, cfg_hash: str | None, neutral: 
         and result_hash(config, neutral) == result_hash(entry["config"], neutral)
 
 
+def never_scored(project: Project, panel_id: str, pr: dict[str, Any]) -> "SideConfigs":
+    """Every side config this panel's freezes ever named, superseded ones too: freezing again without one doesn't
+    make it a result. Only freezing it as the main config does."""
+    neutral = frozen_neutral(pr)
+    entries = side_entries(project, panel_id, pr)
+    for h in pr.get("history") or []:
+        entries += _mappings(h.get("side_configs") or [], path_for(project, panel_id))
+    entries += _added(project, panel_id)   # to earlier freezes as well; one twice does no harm
+    return SideConfigs(tuple(e for e in entries if e["config_name"] != pr.get("config_name")
+                             and not _is_side(e, pr.get("config"), pr.get("config_hash"), neutral)), neutral)
+
+
 @dataclass(frozen=True)
 class SideConfigs:
-    """What a score has to leave out of a panel: its preregistration's side configs, by name and by settings."""
+    """What a score has to leave out of a panel (:func:`never_scored`), by name and by settings."""
 
     entries: tuple[dict[str, Any], ...] = ()
     neutral: tuple[str, ...] = NEUTRAL_KEYS
@@ -268,7 +280,7 @@ def side_configs(project: Project, panel_id: str) -> SideConfigs:
     hit = _SIDES.get(files[0])
     if hit is None or hit[0] != key:
         pr = load(project, panel_id) or {}
-        hit = (key, SideConfigs(tuple(side_entries(project, panel_id, pr)), frozen_neutral(pr)))
+        hit = (key, never_scored(project, panel_id, pr))
         _SIDES[files[0]] = hit
     return hit[1]
 
@@ -281,8 +293,10 @@ def _stat(path: Path) -> os.stat_result | None:
 
 
 def _side_entry(panel: Panel, name: str, seeds: list[int], *, main_name: str | None, main: Any, main_hash: str | None,
-                neutral: tuple[str, ...], others: list[dict[str, Any]], records: list[dict[str, Any]]) -> dict[str, Any]:
-    """One side config as a freeze or an addition stores it; ``runs_before``: its runs on those seeds that exist already."""
+                neutral: tuple[str, ...], others: list[dict[str, Any]], records: list[dict[str, Any]],
+                frozen_at: datetime | None = None) -> dict[str, Any]:
+    """One side config as a freeze or an addition stores it. ``runs_before``: its runs on those seeds that exist
+    already and, for an addition, those on any seed since the freeze (``frozen_at``): its result could be known."""
     cfgs = panel.configs()
     if name not in cfgs:
         raise PreregError(f"{panel.id}: no config {name!r} for a side config (have: {', '.join(cfgs) or 'none'})")
@@ -296,11 +310,16 @@ def _side_entry(panel: Panel, name: str, seeds: list[int], *, main_name: str | N
         if both and (o["config_name"] == name or _is_side(entry, o.get("config"), o.get("config_hash"), neutral)):
             raise PreregError(f"{panel.id}: side config {name!r} is already named for seeds {format_seeds(both)}"
                               + (f" (as {o['config_name']!r}, with the same settings)" if o["config_name"] != name else ""))
-    before = [r["id"] for r in records if r.get("seed") is not None and int(r["seed"]) in seeds
-              and _is_side(entry, r.get("config"), r.get("config_hash"), neutral)]
+    before = [r["id"] for r in records if _is_side(entry, r.get("config"), r.get("config_hash"), neutral)
+              and ((r.get("seed") is not None and int(r["seed"]) in seeds) or _since(r, frozen_at))]
     if before:
         entry["runs_before"] = before
     return entry
+
+
+def _since(rec: dict[str, Any], t0: datetime | None) -> bool:
+    t = _first_ran(rec)
+    return t0 is not None and t is not None and t >= t0
 
 
 def add_side(project: Project, panel_ref: str, specs: list[str], *, reason: str | None, when: str | None = None) -> tuple[Path, list[dict[str, Any]]]:
@@ -310,6 +329,8 @@ def add_side(project: Project, panel_ref: str, specs: list[str], *, reason: str 
     pr = load(project, panel.id)
     if pr is None:
         raise PreregError(f"{panel.id} isn't preregistered — `pawtrace prereg freeze {panel.id} --seeds A-B --side NAME=SEEDS`")
+    if pr.get("config_hash") is None:
+        raise PreregError(f"{panel.id}: its freeze holds no config, so every run on a reserved seed is a final run — freeze again with --side")
     if not (reason or "").strip():
         raise PreregError("add-side needs --reason (why it's named after the freeze)")
     sides = parse_sides(specs, parse_seeds(pr["seeds"]["reserved"]))
@@ -325,7 +346,7 @@ def add_side(project: Project, panel_ref: str, specs: list[str], *, reason: str 
         new = []
         for name, seeds in sides.items():
             e = _side_entry(panel, name, seeds, main_name=pr.get("config_name"), main=pr.get("config"), main_hash=pr.get("config_hash"),
-                            neutral=frozen_neutral(pr), others=[*others, *new], records=records)
+                            neutral=frozen_neutral(pr), others=[*others, *new], records=records, frozen_at=_ts(pr.get("frozen_at")))
             e = {"freeze": {k: pr.get(k) for k in ("frozen_at", "gates_hash")}, "added_at": when or now(), "reason": reason, **e,
                  "final_runs_before": finals, "git": {k: v for k, v in git_state(project.root).items() if k in ("commit", "dirty")}}
             e["hash"] = _entry_hash(e)
@@ -433,8 +454,8 @@ def freeze(
     history = list((old or {}).get("history") or [])
     if old is not None:
         was = {k: old.get(k) for k in ("frozen_at", "gates_hash", "config_hash", "seeds", "deviations_hash", "inputs_hash", "reason") if k in old}
-        if old.get("side_configs"):   # what was planned; the settings stay in git with the old file
-            was["side_configs"] = [{k: e.get(k) for k in ("config_name", "seeds", "config_hash", "runs_before") if k in e} for e in old["side_configs"]]
+        if old.get("side_configs"):   # with their settings: they still never count (never_scored)
+            was["side_configs"] = old["side_configs"]
         history.append(was)
     rec["history"] = history
 
@@ -558,7 +579,9 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
 
     neutral = frozen_neutral(pr)
     sides = []
+    never = SideConfigs()
     try:
+        never = never_scored(project, panel_id, pr)   # edited entries too: they stay out of the score all the same
         sides = side_entries(project, panel_id, pr)
         for s in sides:
             s["seed_list"] = parse_seeds(s.get("seeds") or "")
@@ -570,7 +593,6 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
     for s in sides:
         if not s["planned"] and not s["intact"]:
             add("error", f"side config {s['config_name']!r}: its entry in {side_path(project, panel_id).name} under prereg/side was edited — restore it from git")
-    never = SideConfigs(tuple(sides), neutral)   # an edited entry stays out of the score all the same
     sides = [s for s in sides if s["intact"]]
     for s in sides:
         s["runs"], s["early"] = [], []
@@ -593,6 +615,10 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
         seed = r.get("seed")
         t = _first_ran(r)
         after = t0 is not None and t is not None and t >= t0
+        for s in sides:   # named after the freeze: what was known by then, from the records' own dates
+            if not s["planned"] and after and (named := _ts(s["since"])) is not None and t < named:
+                if _is_side(s, r.get("config"), r.get("config_hash"), neutral):
+                    s["early"].append(r["id"])
         side = None
         if r.get("source") == "run" and seed is not None and _other_config(pr, r):
             mine = [s for s in sides if _is_side(s, r.get("config"), r.get("config_hash"), neutral)]
@@ -640,6 +666,9 @@ def check(project: Project, panel_id: str, pr: dict[str, Any] | None = None) -> 
     for seed, rs in sorted(final.items()):
         if len(rs) > 1:
             add("warn", f"reserved seed {seed} has {len(rs)} final runs ({', '.join(r['id'] for r in rs)}) — report one and say which")
+    for s in sides:
+        known = sum((t := _first_ran(r)) is not None and (named := _ts(s["since"])) is not None and t < named for rs in final.values() for r in rs)
+        s["final_runs_before"] = max(known, s.get("final_runs_before") or 0)
     side_rows = [_side_row(s, frozen, add) for s in sides]
     if other_rules:
         add("warn", f"{len(other_rules)} final run(s) were last checked by other gate rules than {rules or GATE_RULES}, or by unrecorded ones: "

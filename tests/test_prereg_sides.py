@@ -200,6 +200,35 @@ def test_a_new_freeze_leaves_old_side_configs_behind(root, capsys):
     assert [s["config_name"] for s in check(capsys, root)[1]["side_configs"]] == ["alt_x"]
 
 
+def test_a_run_on_another_seed_makes_an_addition_late(root, capsys):
+    freeze(capsys, root, "--seeds", "100")
+    commit(root)
+    (rid,) = run(capsys, root, "alt_x", 300)
+    add(capsys, root, "--side", "alt_x=301", "--reason", "r")
+    (s,) = check(capsys, root)[1]["side_configs"]
+    assert s["status"] == "late" and s["runs_before"] == [rid]
+
+
+def test_final_runs_that_turn_up_later_still_show_on_an_addition(root, capsys):
+    freeze(capsys, root, "--seeds", "100")
+    (rid,) = run(capsys, root, "adopted", 100)
+    f = root / "runs/demo/p1" / f"{rid}.json"
+    kept = f.read_text()
+    f.unlink()
+    add(capsys, root, "--side", "alt_x", "--reason", "r")
+    f.write_text(kept)
+    assert any("1 final run(s) were already in" in m for _, m in check(capsys, root)[2])
+
+
+def test_add_side_refuses_a_freeze_without_a_config(root, capsys):
+    freeze(capsys, root, "--seeds", "100")
+    rec = yaml.safe_load((root / FREEZE).read_text())
+    rec.update({"config_name": None, "config_hash": None, "config": None})
+    (root / FREEZE).write_text(yaml.safe_dump(rec, sort_keys=False))
+    code, data = add(capsys, root, "--side", "alt_x", "--reason", "r")
+    assert code == 2 and "holds no config" in data["error"]
+
+
 # -- freezes from before side configs ------------------------------------------------
 
 
@@ -299,6 +328,20 @@ def test_a_side_config_never_counts_towards_the_score(root, capsys):
     sc = score(root)
     assert sc["score"]["gates_passed"] == sc["score"]["gates_required"] > 0 and sc["panels"]["demo/p1"]["config"] == "adopted"
     assert sc["score"] == score(root, seed=0)["score"]
+
+
+def test_freezing_again_doesnt_make_a_side_config_count(root, capsys):
+    freeze(capsys, root, "--seeds", "0", "--side", "alt_x")
+    add(capsys, root, "--side", "alt_y", "--reason", "r")
+    commit(root)
+    run(capsys, root, "alt_x", 0)
+    freeze(capsys, root, "--seeds", "200", "--reason", "new seeds")
+    for name in ("alt_x", "alt_y"):
+        assert score(root, config=name)["panels"]["demo/p1"]["side_config"] == name
+    freeze(capsys, root, "--seeds", "300", "--config", "alt_x", "--reason", "alt_x is the reading now")
+    row = score(root, config="alt_x")["panels"]["demo/p1"]
+    assert "side_config" not in row and row["config"] == "alt_x" and row["run"]
+    assert score(root, config="alt_y")["panels"]["demo/p1"]["side_config"] == "alt_y"
 
 
 def test_an_unnamed_import_with_a_side_configs_settings_doesnt_count(root, capsys):

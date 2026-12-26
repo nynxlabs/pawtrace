@@ -394,8 +394,8 @@ uv run pawtrace questions --write                                 # QUESTIONS.md
     one, freeze again with it as `--config`.
   - **After the freeze,** `prereg add-side <panel> --side NAME=SEEDS --reason "…"` names one more. It goes in
     `prereg/side/<panel>.yaml` (commit it) and the freeze isn't touched, so this also works on freezes from before
-    side configs. It never reads as planned: `check` shows it as added after the freeze, or, when any of its runs
-    came first, as added late, with a warning that stays. A seed used before the freeze stays an error.
+    side configs. It never reads as planned: `check` shows it as added after the freeze, or, when it had already run
+    since the freeze (on any seed), as added late, with a warning that stays. A seed used before the freeze stays an error.
 - **panel-claims:** one lock file per panel, `{panel, by, task, claimed_at, expires_at}`.
   A second live claim is refused (exit 1); your own claim renews; claims expire (default
   4h) and the next claimer takes over. Files live in the git common dir
