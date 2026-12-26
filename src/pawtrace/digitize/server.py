@@ -333,6 +333,8 @@ class Session:
             i = p["src"]
             if was[i]:
                 p["was"] = was[i]
+            if s.categorical and "px" in p:  # its height on the figure: sliding a bar sideways onto its place isn't a change
+                p["y0"] = p["px"][1]
             if edited[i] or (s.yerr is not None and s.yerr[i] > 0 and "err_px" not in p):  # an error bar that can't be drawn here
                 p["edited"] = True
         return pts

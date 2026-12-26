@@ -111,7 +111,8 @@ uv run pawtrace digitize fig.png --paper smith2024 --out fig3.json --draft \
   - **Looks good** while nothing differs from what the agent left: saves it and marks it reviewed.
   - **Save, review done** once a point, an axis or a series differs: saves your corrections and marks them
     reviewed. **Save for later** keeps them without finishing. Undo back to the agent's trace and *Looks good*
-    returns. The view, a pen colour and hidden series aren't changes.
+    returns. The view, a pen colour and hidden series aren't changes, and neither is sliding a reference's bar
+    sideways onto its place (a CSV has no x position for it).
   - Neither works while a flagged spot hasn't been opened, and series you've hidden are named beside the button.
   - **Ctrl+S never finishes a review.** It keeps your edits as an unreviewed trace, and does nothing when there's
     nothing new to save.

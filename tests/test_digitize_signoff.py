@@ -234,3 +234,31 @@ def test_junk_about_spots_is_dropped(drafted, serve):  # noqa: F811
     assert "spots" not in review(drafted) and "hidden" not in review(drafted)
     with pytest.raises(DigitizeError):
         srv.session.build({"state": {"calibration": {}}, "looks_good": True})
+
+
+@pytest.fixture
+def bars(proj):  # noqa: F811
+    """A CSV of bar heights an agent read: labels, no places along x, and no history once it's saved as JSON."""
+    (proj / "papers" / "demo" / "bars.csv").write_text("label,rate\nA,0.3\nB,0.61234567\n")
+    f = proj / "papers" / "demo" / "panels" / "fig3.yaml"
+    f.write_text(f.read_text() + "references:\n  paper: {path: papers/demo/bars.csv, format: table-csv, series: rate, options: {value: rate}, "
+                                 "source: {from: figure, figure: 'Fig. 1', method: by-eye, by: agent}}\n")
+    return proj
+
+
+def to_json(root) -> None:
+    f = root / "papers" / "demo" / "panels" / "fig3.yaml"
+    f.write_text(f.read_text().replace("bars.csv, format: table-csv, series: rate, options: {value: rate}", "bars.json, format: curves-json, series: rate"))
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_a_csv_reopened_as_json_is_still_the_agents(bars, serve, finished):  # noqa: F811
+    srv = serve(ref_session(bars))
+    (name, pts), = _json(_post(srv, "/api/place", {"calibration": state()["calibration"]}))["series"].items()
+    st = {"calibration": state()["calibration"], "series": [{"name": name, "kind": "bars", "points": pts}]}
+    _json(_post(srv, "/api/save", {"state": st, "looks_good": finished}))
+    to_json(bars)
+    srv = serve(ref_session(bars))
+    d = opened(srv)
+    assert d["ai"]["reviewed"] is finished and d["ai"]["base"]["edited"] is False
+    assert _json(_post(srv, "/api/save", {"state": page_state(d), "looks_good": True}))["outcome"] == "accepted-unchanged"

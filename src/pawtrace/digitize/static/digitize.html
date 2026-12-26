@@ -1167,7 +1167,7 @@ stage.addEventListener("pointerdown", (e) => {
   if (tool === "calib") { const k = hitCal(sx, sy); if (k) { drag = { type: "cal", k, sx, sy, moved: false }; return; } }
   if (tool !== "calib") {
     const h = hit(sx, sy, tool !== "edit");
-    if (h) { sel = h; S.active = h.s; pushUndo(); drag = { type: "point", h, sx, sy, moved: false }; syncSide(); draw(); return; }
+    if (h) { sel = h; S.active = h.s; pushUndo(); drag = { type: "point", h, sx, sy, moved: false, was: S.series[h.s].points[h.i].moved }; syncSide(); draw(); return; }
   }
   drag = { type: "maybe", sx, sy, ox: view.ox, oy: view.oy, moved: false };
 });
@@ -1193,9 +1193,10 @@ stage.addEventListener("pointermove", (e) => {
     if (!drag.moved && Math.hypot(sx - drag.sx, sy - drag.sy) < 3) return;
     drag.moved = true;
     const p = S.series[drag.h.s].points[drag.h.i];
-    const dx = mouse.img[0] - p.px[0], dy = mouse.img[1] - p.px[1];
+    const [x0, y0] = p.px;
     p.px = mouse.img; p.snapped = false; p.moved = true;
-    if (p.err_px) p.err_px = [p.err_px[0] + dx, p.err_px[1] + dy];
+    if (slides(p, drag.was)) { p.px = [mouse.img[0], p.y0]; p.moved = false; }
+    if (p.err_px) p.err_px = [p.err_px[0] + p.px[0] - x0, p.err_px[1] + p.px[1] - y0];
     draw();
   } else drawLoupe();
 });
@@ -1206,7 +1207,7 @@ function endPointer(e) {
   if (d.moved && d.type !== "pan") touch();
   if (d.type === "pinch") return;
   if (d.type === "point") {
-    if (d.moved) { const p = S.series[d.h.s].points[d.h.i]; const s = snap(p.px); p.px = s.px; p.snapped = s.snapped; syncSide(); schedulePreview(); }
+    if (d.moved) { const p = S.series[d.h.s].points[d.h.i]; if (p.moved) { const s = snap(p.px); p.px = s.px; p.snapped = s.snapped; } syncSide(); schedulePreview(); }
     else undoStack.pop();  // a plain click on a point only selects it
     draw(); return;
   }
@@ -1301,7 +1302,7 @@ document.addEventListener("keydown", (e) => {
   if (key === "x") { if (p.err_px) { pushUndo(); delete p.err_px; p.moved = true; draw(); schedulePreview(); } return; }
   const step = (e.shiftKey ? 10 : 1) / Math.max(view.k, 1);
   const mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
-  if (mv) { e.preventDefault(); pushUndo(); p.px = [p.px[0] + mv[0], p.px[1] + mv[1]]; if (p.err_px) p.err_px = [p.err_px[0] + mv[0], p.err_px[1] + mv[1]]; p.snapped = false; p.moved = true; draw(); schedulePreview(); }
+  if (mv) { e.preventDefault(); pushUndo(); p.px = [p.px[0] + mv[0], p.px[1] + mv[1]]; if (p.err_px) p.err_px = [p.err_px[0] + mv[0], p.err_px[1] + mv[1]]; p.snapped = false; p.moved = p.moved || p.y0 == null || p.px[1] !== p.y0; draw(); schedulePreview(); }
 });
 document.addEventListener("keyup", (e) => { if (e.key === " ") { spaceDown = false; stage.classList.remove("pan"); } });
 
@@ -1324,14 +1325,17 @@ $("#showghost").addEventListener("change", draw);
 
 // ---------------------------------------------------------------- review: place the original points
 let placedOnce = false;
-async function afterCal() {
+/** A reference's bars have heights but no place along x: until one is raised or lowered (by 4 screen pixels; the arrows and
+ *  zooming in do less), dragging it only slides it onto its bar and its number stays exact. */
+const slides = (p, was) => p.y0 != null && !was && Math.abs(p.px[1] - p.y0) * view.k < 4;
+async function afterCal(loading) {
   if (SESSION?.mode !== "review" || calProblem()) { schedulePreview(); return; }
   try {
     const r = await api("api/place", { calibration: calJson() });
     ghosts = {};
     for (const [name, pts] of Object.entries(r.series)) if (pts) ghosts[name] = pts.map((p) => p.px);
     if (!placedOnce && S.series.every((s) => !s.points.length)) placeFrom(r.series, false);
-    else replaceUntouched(r.series);
+    else if (!loading) replaceUntouched(r.series);  // a saved trace already sits on its own axes
     placedOnce = true; draw(); schedulePreview(); checkSoon(); renderSave();
   } catch (err) { msg(err.message, "err"); }
 }
@@ -1340,7 +1344,7 @@ function replaceUntouched(series) {
   for (const s of S.series) {
     const pts = series[s.name]; if (!pts) continue;
     const bySrc = new Map(pts.map((p) => [p.src, p]));
-    for (const p of s.points) if (p.src != null && !p.moved && bySrc.has(p.src)) { const q = bySrc.get(p.src); p.px = q.px; if (q.err_px) p.err_px = q.err_px; }
+    for (const p of s.points) if (p.src != null && !p.moved && bySrc.has(p.src)) { const q = bySrc.get(p.src), x = q.y0 != null ? p.px[0] : null; p.y0 = q.y0; p.px = x == null ? q.px : [x, q.px[1]]; if (q.err_px) p.err_px = x == null ? q.err_px : [x, q.err_px[1]]; }  // a bar stays where it was put
   }
 }
 function placeFrom(series, undoable) {
@@ -1490,7 +1494,7 @@ function loadSaved() {
     if (dirty) msg("Your unsaved clicks are here. Ctrl+S saves them.", "");
   } else setTool(calProblem() ? "calib" : AI?.made ? "edit" : "add");
   if (!calProblem()) {  // a review's original points and residuals are part of the picture
-    await afterCal(); clearTimeout(previewTimer);
+    await afterCal(true); clearTimeout(previewTimer);
     if (SESSION.mode === "review") await preview();
   }
   clearTimeout(draftTimer); sentEdits = edits;  // loading isn't an edit: the server has all of this

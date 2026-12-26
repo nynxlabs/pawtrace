@@ -49,12 +49,13 @@ def _entry(obj: Any) -> dict[str, Any]:
 
 def agent_version(doc: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """The newest version in ``doc`` or its history that no person has edited, and None; when there's none,
-    ``doc`` itself and the changes a person had already made to it."""
+    ``doc`` itself and the changes a person had already made to it (None if they changed nothing)."""
     meta = doc.get("meta") or {}
     for v in [doc, *reversed(meta.get("history") or [])]:
         if isinstance(v.get("series"), dict) and not ((v.get("meta") or {}).get("review") or {}).get("changes"):
             return v, None
-    return doc, meta["review"]["changes"]
+    ch = meta["review"]["changes"]
+    return doc, None if unchanged(ch) else ch
 
 
 def base_of(doc: dict[str, Any] | None, original: dict[str, Series], image_sha: str | None, began_as: str) -> Base:

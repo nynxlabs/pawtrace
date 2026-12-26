@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from test_digitize_signoff import bars, to_json  # noqa: F401
 from test_digitize_draft import GOOD, H, W, _args, at, build_session, model, other, out_of, proj, run_cli, serve, session  # noqa: F401
 
 sync_api = pytest.importorskip("playwright.sync_api")
@@ -206,3 +207,38 @@ def test_an_agents_reference_placed_by_hand(proj, show, layout):  # noqa: F811
     page.wait_for_function("document.querySelector('#save').textContent === 'Save, review done'")
     page.keyboard.press("Control+z")
     page.wait_for_function("document.querySelector('#save').textContent === 'Looks good'")
+
+
+def test_bars_slid_onto_their_places(bars, show):  # noqa: F811
+    ref = lambda: build_session(_args(review=("demo/fig3", "paper"), project=str(bars)))  # noqa: E731
+    page = show(ref())
+    for k, p in (("x1", at(0, 0)), ("x2", at(10, 0)), ("y1", at(0, 0)), ("y2", at(0, 1))):
+        page.evaluate("([k, p]) => { setTool('calib'); calNext = k; click(p); }", [k, p])
+    page.wait_for_function("S.series[0].points.length === 2")
+
+    def drag(i, dx, dy):
+        page.evaluate("() => { document.activeElement.blur(); setTool('edit'); }")
+        x, y = page.evaluate("(i) => { const r = cv.getBoundingClientRect(), p = toScr(S.series[0].points[i].px); return [p[0] + r.x, p[1] + r.y]; }", i)
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + dx, y + dy, steps=4)
+        page.mouse.up()
+
+    drag(0, 60, 2)
+    drag(1, -50, -3)
+    button(page, "Looks good")
+    page.click("#save")
+    button(page, "Reviewed", enabled=False)
+    f = bars / "papers" / "demo" / "bars.json"
+    doc = json.loads(f.read_text())
+    assert doc["meta"]["review"]["outcome"] == "accepted-unchanged" and doc["series"]["rate"]["xy"]["y"] == [0.3, 0.61234567]
+    to_json(bars)
+    page = show(ref())
+    assert page.evaluate("S.series[0].points.map((p) => p.px)") == doc["series"]["rate"]["meta"]["px"]   # not back in a row
+    button(page, "Reviewed", enabled=False)
+    drag(0, 0, 30)
+    button(page, "Save, review done", enabled=False if page.evaluate("flags.length") else True)
+    page.click("#save")
+    button(page, "Reviewed", enabled=False)
+    rev_ = json.loads(f.read_text())["meta"]["review"]
+    assert rev_["outcome"] == "corrected" and rev_["changes"]["moved"] == 1
