@@ -6,7 +6,8 @@ curves-json file when the page saves. The guards (loopback ``Host``, session tok
 JSON-only POSTs) are in :mod:`pawtrace.localweb`. ``pawtrace serve`` mounts the same
 routes under ``/dz/<id>/`` (:func:`route_get`, :func:`route_post`).
 
-No model calls, no uploads: the image and the clicks stay on this machine.
+No model calls, no uploads: the image and the clicks stay on this machine, unless the person running it has
+set a draft command and asks for a draft (:mod:`.draft`).
 """
 from __future__ import annotations
 
@@ -27,6 +28,8 @@ from .. import __version__, formats
 from ..localweb import TOKEN_HEADER, GuardedHandler, new_token
 from ..data import Series
 from ..project import folder_lock
+from .checks import run_checks
+from .draft import Drafter, DraftError, clean_axes, clean_series, draft_of, make_draft, refusal
 from .core import (
     Calibration,
     DigitizeError,
@@ -147,6 +150,13 @@ class Session:
     # The state of ``out`` this session's work starts from (:func:`file_state`, taken before the file was read;
     # by default as it is now), then of its own last save. Any other state is somebody else's work.
     opened: str | None = ""
+    paper: str | None = None
+    image_path: Path | None = None
+    drafter: Drafter | None = None  # None: no draft command set, so the page offers no drafts
+    # Who drafted (model, effort, date, series), once a model's trace is part of this session's work. From
+    # then on every save says so and counts for nothing until a person marks it reviewed. Never unset.
+    ai: dict[str, Any] | None = None
+    ai_job: dict[str, Any] | None = None  # the last request: {id, state: running|done|failed, result?, error?}
     conflict: Path | None = None  # where this session's version went when ``out`` had changed
 
     def __post_init__(self) -> None:
@@ -167,8 +177,82 @@ class Session:
             "draft": self.get_draft(),
             "tool_version": __version__,
             "guide": self.guide,
+            "ai": self._ai_view(),
             "saved": load_document(self.out) is not None if self.guide and self.guide.get("compare") else False,
         }
+
+    # -- a model's draft ---------------------------------------------------------
+    def _ai_view(self) -> dict[str, Any]:
+        from ..provenance import signed_off  # noqa: PLC0415
+
+        return {
+            "on": self.drafter is not None and self.mode == "new",
+            "refused": refusal(self.project, self.paper, self.drafter.local) if self.drafter and self.mode == "new" else None,
+            "local": bool(self.drafter and self.drafter.local),
+            "made": self.ai, "reviewed": bool(self.ai and self._preload() and signed_off(self.previous)),
+            "agent": self.agent, "job": self.ai_job,
+        }
+
+    def _no_trace_yet(self) -> None:
+        if self.out.exists() and not draft_of(load_document(self.out)):
+            raise DraftError(f"{self.out.name} already holds a saved trace, and a draft never goes over one")
+
+    def may_draft(self) -> Drafter:
+        """The draft command, once everything that forbids a draft of this figure has been asked."""
+        if self.drafter is None:
+            raise DraftError("no draft command is set (--draft-cmd or $PAWTRACE_DRAFT_CMD)")
+        if self.mode != "new":
+            raise DraftError("a draft is for a figure with no trace yet, not for a review")
+        why = refusal(self.project, self.paper, self.drafter.local, self.image_path)
+        if why:
+            raise DraftError(why)
+        self._no_trace_yet()
+        return self.drafter
+
+    def draft_now(self, axes: Any, series: Any) -> dict[str, Any]:
+        """Ask for a draft and wait for it."""
+        drafter = self.may_draft()
+        res = make_draft(self.figure.data, self.figure.info.get("view"), axes, series, drafter)
+        self._drafted(res["meta"])
+        return res
+
+    def _drafted(self, meta: dict[str, Any]) -> None:
+        self._no_trace_yet()  # a person may have saved one meanwhile
+        earlier = (self.ai or {}).get("series") or []
+        self.ai = {**meta, "series": list(dict.fromkeys([*earlier, *meta["series"]]))}
+
+    def start_draft(self, body: dict[str, Any], lock: threading.Lock) -> dict[str, Any]:
+        """Ask in the background (it takes a minute); the page polls. Called with ``lock`` held."""
+        if self.ai_job and self.ai_job["state"] == "running":
+            raise DraftError("a draft of this figure is already on its way")
+        drafter = self.may_draft()
+        guide = self.guide or {}
+        axes = {ax: {**(a if isinstance(a := (body.get("axes") or {}).get(ax), dict) else {}),
+                     "label": (guide.get(ax) or {}).get("label")} for ax in ("x", "y")}
+        axes, series = clean_axes(axes), clean_series(body.get("series"))
+        job = self.ai_job = {"id": new_token()[:12], "state": "running"}
+
+        def work() -> None:
+            try:
+                res = make_draft(self.figure.data, self.figure.info.get("view"), axes, series, drafter)
+                with lock:
+                    self._drafted(res["meta"])
+                    job.update(result=res, state="done")
+            except DigitizeError as exc:
+                job.update(error=str(exc), state="failed")
+            except Exception as exc:  # noqa: BLE001 - the page has to hear about it
+                job.update(error=f"the draft failed: {type(exc).__name__}: {exc}", state="failed")
+
+        threading.Thread(target=work, daemon=True).start()
+        return job
+
+    def check(self, body: dict[str, Any]) -> dict[str, Any]:
+        state = body.get("state")
+        if not isinstance(state, dict):
+            raise DigitizeError("state must be an object")
+        cal = Calibration.from_json(state.get("calibration"))
+        return run_checks(self.figure.data, {"calibration": cal.to_json(), "series": state.get("series")},
+                          view=self.figure.info.get("view"))
 
     def get_draft(self) -> dict[str, Any] | None:
         return {"rev": self.draft_rev, "state": self.draft} if self.draft is not None else None
@@ -227,13 +311,16 @@ class Session:
         size = body.get("image_size")
         if isinstance(size, list) and len(size) == 2:
             image["width"], image["height"] = int(size[0]), int(size[1])
-        who = "agent" if self.agent else "human"
+        reviewer = "agent" if self.agent else "human"
+        who = "agent" if self.ai else reviewer
         doc = build_document(state, image=image, by=self.by, assist=body.get("assist"), tool_version=__version__,
                              original=self.original if self.mode == "review" else None, made_by=who)
+        if self.ai:
+            doc["meta"]["digitization"].update(method="ai-draft", draft=dict(self.ai))
         if self.mode == "review":
             res = residual(self.original, doc)
             doc = apply_review(doc, original=self.original_info, residual=res, by=self.by, previous=self.previous,
-                               reviewer=who)
+                               reviewer=reviewer)
             if not body.get("reviewed"):
                 doc["meta"]["review"]["reviewed_by"] = None
                 doc["meta"]["review"]["complete"] = False
@@ -241,6 +328,10 @@ class Session:
                 doc["meta"]["review"]["complete"] = True
         elif self.previous is not None:
             doc = carry_history(doc, self.previous)  # carrying on with a saved trace: the old one goes into history
+        if self.ai and self.mode != "review":
+            done = bool(body.get("reviewed"))
+            doc["meta"]["review"] = {"reviewed_by": reviewer if done else None, **({"name": self.by} if self.by else {}),
+                                     "date": doc["meta"]["digitization"]["date"], "complete": done}
         return doc
 
     # -- the compare step (guided figure checks) ----------------------------------------
@@ -431,6 +522,8 @@ def route_get(h: GuardedHandler, sess: Session, path: str, ancestors: tuple[str,
         h.send_bytes(200, sess.figure.data, sess.figure.mime)
     elif path == "/api/session":
         h.send_json(sess.describe())
+    elif path == "/api/ai-draft":
+        h.send_json(sess.ai_job or {"state": "none"})
     elif path == "/api/draft":
         h.send_json(sess.get_draft() or {"rev": 0, "state": None})
     else:
@@ -442,8 +535,13 @@ def route_post(h: GuardedHandler, sess: Session, path: str, body: dict[str, Any]
                on_quit: Any) -> bool:
     """POST routes of one digitize session. ``on_quit`` runs after /api/quit answers."""
     try:
+        if path == "/api/checks":  # reads only the image and what's sent, and takes a moment: no lock
+            h.send_json(sess.check(body))
+            return True
         with lock:
-            if path == "/api/place":
+            if path == "/api/ai-draft":
+                h.send_json(sess.start_draft(body, lock))
+            elif path == "/api/place":
                 h.send_json({"series": sess.place(body.get("calibration") or {})})
             elif path == "/api/preview":
                 doc = sess.build(body)

@@ -14,6 +14,7 @@ from ..panel import Panel, PanelError
 from ..project import Project, ProjectError
 from ..spec import Paper
 from .core import DigitizeError, load_document, sha256_file
+from .draft import Drafter, DraftError, draft_of, draft_state, refusal
 from .guide import default_digitization, figure_labels, figure_spec, guide
 from .server import DigitizeServer, Figure, Session, file_state, git_info, load_original
 
@@ -105,6 +106,16 @@ def build_session(args: Any) -> Session:
         if not any(k.strip().lower() == label.strip().lower() for k in known):
             raise DigitizeError(f"{panel.id} has no figure {label!r} (figures: or a gate's source.figure; have: {', '.join(dict.fromkeys(known)) or 'none'})")
     paper = panel.paper if panel else args.paper
+    drafting = bool(getattr(args, "draft", False))
+    drafter = Drafter.configured(getattr(args, "draft_cmd", None), bool(getattr(args, "draft_local", False)))
+    if drafting:  # before the image is opened
+        if args.review:
+            raise DraftError("--draft is for a figure with no trace yet, not for --review")
+        why = refusal(proj, paper, bool(drafter and drafter.local))
+        if why:
+            raise DraftError(why)
+        if drafter is None:
+            raise DraftError("no draft command is set: pass --draft-cmd or set $PAWTRACE_DRAFT_CMD (see the README on drafting)")
     note = _paper_note(proj, paper)
     if getattr(args, "agent", False) and note:
         raise DigitizeError(f"{paper}: rights.rules.ai_tools is never — only a person digitizes this paper's figures (drop --agent)")
@@ -118,6 +129,10 @@ def build_session(args: Any) -> Session:
     crop = _crop(args.crop) if args.crop else fig.get("crop")
     dpi = args.dpi or int(fig.get("dpi") or 200)
     view = fig.get("view") if not (args.image or args.page is not None or args.crop) else None
+    if drafting:
+        why = refusal(proj, paper, drafter.local, image_path)  # type: ignore[union-attr]
+        if why:
+            raise DraftError(why)
     figure = Figure.load(image_path, page=page, crop=crop, dpi=dpi, view=view)
 
     if args.review:
@@ -161,6 +176,7 @@ def build_session(args: Any) -> Session:
             opened=before if out.resolve() == src.resolve() else file_state(out), focus=focus, root=proj.root,
             guide=guide(panel, label, mode="review", focus=focus, series_names=list(original)),
             project=proj, panel_id=panel.id, figure_label=label, name=session_name(proj, paper, label or ref_name),
+            paper=paper, image_path=image_path, drafter=drafter, ai=draft_of(doc),
         )
 
     if not args.out and not (label and panel is not None):
@@ -170,10 +186,15 @@ def build_session(args: Any) -> Session:
         out = proj.path(args.out)
     previous = None
     before = file_state(out)
+    if drafting and out.exists():
+        raise DraftError(f"{out} already exists, and a draft never goes over a saved file (--force doesn't change that)")
     if out.exists() and not args.force:
         doc = load_document(out)
         made = ((doc or {}).get("meta") or {}).get("digitization") or {}
-        if label and doc is not None and made.get("by") == ("agent" if getattr(args, "agent", False) else "human") \
+        checked = bool(((doc or {}).get("meta") or {}).get("review", {}).get("complete"))
+        if draft_of(doc) and not (checked and getattr(args, "agent", False)):
+            previous = doc  # an AI draft, opened for a person to check (an agent leaves a checked one alone)
+        elif label and doc is not None and made.get("by") == ("agent" if getattr(args, "agent", False) else "human") \
                 and not (doc.get("meta") or {}).get("review"):
             previous = doc  # a guided check carries on with its own earlier trace (the old one goes into history)
         else:
@@ -185,7 +206,8 @@ def build_session(args: Any) -> Session:
     return Session(figure=figure, out=out, mode="new", by=args.by, note=note, title=f"trace {title}",
                    agent=bool(getattr(args, "agent", False)), previous=previous, opened=before, root=proj.root if proj else None,
                    guide=guide(panel, label, mode="new") if (panel is not None and label) else None,
-                   project=proj, panel_id=panel.id if panel else None, figure_label=label,
+                   project=proj, panel_id=panel.id if panel else None, figure_label=label, paper=paper,
+                   image_path=image_path, drafter=drafter, ai=draft_of(previous),
                    name=session_name(proj, paper, label or ref_name or image_path.name))
 
 
@@ -202,7 +224,78 @@ def _made_by(doc: dict[str, Any] | None) -> Any:
     return {k: dig[k] for k in ("tool", "method", "by", "date") if k in dig} or None
 
 
+def _ticks(text: str | None, ax: str) -> list[float] | None:
+    if not text:
+        return None
+    try:
+        v = [float(t) for t in text.split(",")]
+    except ValueError:
+        v = []
+    if len(v) != 2:
+        raise DraftError(f"--{ax}-ticks needs two values, e.g. 0,100")
+    return v
+
+
+def _wanted(args: Any, sess: Session) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """The ticks and series a draft is asked for: the panel's ``figures:`` entry, else the command line."""
+    guide_ = sess.guide or {}
+    axes = {}
+    for ax in ("x", "y"):
+        a = guide_.get(ax) or {}
+        axes[ax] = {"ticks": _ticks(getattr(args, f"{ax}_ticks", None), ax) or a.get("ticks"),
+                    "scale": "log" if getattr(args, f"{ax}_log", False) else a.get("scale"), "label": a.get("label")}
+        if not axes[ax]["ticks"]:
+            raise DraftError(f"which two {ax} ticks? set {ax}: {{ticks: [a, b]}} on the figure in the panel YAML, or pass --{ax}-ticks a,b")
+    series = []
+    for t in getattr(args, "trace", None) or []:
+        name, eq, what = t.partition("=")
+        name, _, kind = name.partition(":")
+        if not eq or not name.strip() or not what.strip():
+            raise DraftError("--trace needs NAME=what to trace (or NAME:scatter=…, NAME:bars=…)")
+        series.append({"name": name, "kind": kind or "curve", "trace": what.strip()})
+    series = series or [{k: s.get(k) for k in ("name", "kind", "trace", "labels")} for s in guide_.get("series") or []]
+    if not series:
+        raise DraftError("what should it trace? list series: on the figure in the panel YAML, or pass --trace NAME='the blue line'")
+    return axes, series
+
+
+def check_lines(res: dict[str, Any]) -> list[str]:
+    """What the checks found, for a terminal."""
+    out = [f"  look here first: {f['text']} (pixels {', '.join(f'{v:.0f}' for v in f['box'])})" for f in res["flags"]]
+    for c in res["checks"]:
+        what = f"{c['axis']} ticks" if c["check"] == "ticks" else f"line {c['series']}"
+        if not c["ran"]:
+            out.append(f"  not checked: {what}: {c['why']}")
+        elif c.get("unseen", 0) >= 0.05:
+            out.append(f"  partly checked: {what}: {c['unseen']:.0%} of it runs on an axis or behind another line")
+    if not res["flags"]:
+        out.append("  the checks flagged nothing. That doesn't make the draft right: every point still needs a look.")
+    return out
+
+
+def run_draft(args: Any, emit) -> int:
+    """``--draft``: ask for one, save it as a draft, say where to look, and stop. A person opens it to review."""
+    args.agent = True  # nothing this command does can be a person's sign-off
+    sess = build_session(args)
+    axes, series = _wanted(args, sess)
+    print("  asking the draft command" + ("" if sess.drafter.local else " (this sends the figure to its model provider)"),  # type: ignore[union-attr]
+          file=sys.stderr, flush=True)
+    got = sess.draft_now(axes, series)
+    state = draft_state(got)
+    info = sess.save({"state": state})
+    checks = sess.check({"state": state})
+    m = got["meta"]
+    text = [f"DRAFT, not checked by a person: {info['path']} ({', '.join(f'{k} {v}' for k, v in info['series'].items())})",
+            f"  by {m['model']}, effort {m['effort']}" + (f", {m['tokens']} tokens" if m["tokens"] is not None else ""),
+            *(f"  not drafted: {p}" for p in got["problems"]), *check_lines(checks),
+            "  it counts for nothing until a person opens it (the same command without --draft), checks it and ticks mark reviewed"]
+    emit({"out": info["path"], "draft": sess.ai, "series": info["series"], "problems": got["problems"], "reviewed": False, **checks}, "\n".join(text))
+    return 0
+
+
 def run(args: Any, emit) -> int:
+    if getattr(args, "draft", False):
+        return run_draft(args, emit)
     sess = build_session(args)
     if sess.note:
         print(f"note: {sess.note}", file=sys.stderr)

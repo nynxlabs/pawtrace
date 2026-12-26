@@ -2,8 +2,9 @@
 
 `pawtrace digitize` is a small figure digitizer for people. It serves one page on
 loopback (`127.0.0.1`, a random port, a session token in the URL) and writes curves-json,
-which panels read as a reference like any other format. Everything stays local: no
-model calls and no uploads, and the image itself is never written into the output.
+which panels read as a reference like any other format. Everything stays local: pawtrace makes no
+model calls and no uploads, and the image itself is never written into the output. The one way a figure
+can leave the machine is a draft command you set yourself ([below](#ai-drafts-optional)).
 
 ```bash
 uv run pawtrace digitize figs/fig3.png --out papers/smith2024/digitization/fig3.json
@@ -71,6 +72,51 @@ uv run pawtrace digitize --panel smith2024/fig3 --figure "Fig. 3B"   # guided ch
   machine's loopback and opens it there. The URL is printed only to a terminal: under
   systemd or a pipe we print the port without the token (`--url-file PATH` writes the full
   URL to a 0600 file), and `--open-cmd` also gets it in `$PAWTRACE_URL`.
+
+### AI drafts (optional)
+
+An AI model can go first: it places the four axis clicks and the points of the named series, and a
+person checks every plot before it counts. This is off until you set a **draft command**; pawtrace
+installs and works the same without one.
+
+**Using it sends the figure to the model's provider**, unless your command runs a model on your own machine.
+Only the part of the image the figure's `view` shows goes out, with the tick values to find and what to trace.
+
+```bash
+export PAWTRACE_DRAFT_CMD="python3 /path/to/your_draft_command.py"   # or --draft-cmd; unset it to switch drafting off
+uv run pawtrace digitize --panel smith2024/fig3 --figure "Fig. 3B" --draft  # drafts, saves, says where to look, stops
+uv run pawtrace digitize --panel smith2024/fig3 --figure "Fig. 3B"          # a person opens it, checks it, marks it reviewed
+uv run pawtrace digitize fig.png --paper smith2024 --out fig3.json --draft \
+    --x-ticks 0,100 --y-ticks 0,1 --trace paper='the blue line'            # a figure no panel describes (negative ticks: --y-ticks=-80,40)
+```
+
+- **on the page:** with a command set, the AI draft box drafts whatever is still empty. It says what it
+  will send first. You can go on tracing meanwhile; your clicks and points stay as they are.
+- **the command** is any program that reads one JSON request on stdin and prints one JSON answer
+  (`src/pawtrace/digitize/draft.py` has the format). pawtrace holds no provider, model or key. It takes the
+  command from your command line or environment, never from a project's files.
+  pawtrace doesn't ship one: you write it for the model you use. Drafting and the checks need the `extract` extra (Pillow).
+- **which papers:** `rights.rules.ai_tools` decides, before the image is opened. `never`, a missing rule,
+  no spec, no known paper and a paper under review are all refused: trace those by hand. `local-only`
+  needs `--draft-local` (or `PAWTRACE_DRAFT_LOCAL=1`), which says the command's model runs on this machine.
+  A figure that belongs to another paper keeps that paper's rule.
+- **what the model is told:** the two ticks to find on each axis, the axis labels, and each series' name and
+  description. Never a gate, a threshold, an expected value or an earlier reading. Keep those out of
+  the descriptions you write, too.
+- **it stays a draft** on the page and in the file (`meta.digitization.draft`: model, effort, date, tokens,
+  series; `by: agent`) until a person ticks *mark reviewed* and saves. Until then its state is
+  `pending`: `run`, `import`, `stage freeze` and `prereg freeze` refuse gates that rest on it, and
+  the compare step won't open. An `--agent` session can't sign it off. The label stays in the file after the review.
+- **it never replaces work:** a draft is refused when the output file exists (`--force` doesn't change
+  that), fills only empty series and unplaced axis clicks, and is dropped if you save a trace of your own while
+  it's on its way. To start over by hand, open the figure with `--force`.
+- **where to look first:** two checks of the figure's own pixels, no model involved, put numbered boxes on the
+  page and list them. *Ticks*: an axis click that isn't on a printed tick mark. *Line*: stretches where the
+  trace has no line under it, and stretches of the line the trace doesn't follow. They run again as you edit.
+- **what the checks can't see:** they don't read numbers, so a click on the wrong tick passes. They skip
+  scatter and bars, and parts of a trace that run on an axis or behind another line. A legend box in the line's
+  colour, or an area drawn as separate stripes, can raise a false alarm. The page says which checks
+  couldn't run and why. **No flags doesn't mean the draft is right**: check every point.
 
 ## Describing a figure for the guided check
 

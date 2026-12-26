@@ -6,6 +6,7 @@ This file records how v0.1 implements the core and which defaults were picked.
 
 - **A tool, not a harness** (oct 19 2026). People and agents *use* pawtrace; it
   never drives them: no model calls, no agent loop, no sessions, no provider config.
+  (Figure drafts go through a command the person sets; see [AI drafts](#ai-drafts-dec-26-2026).)
   Agent-friendliness = `--json` on every command, deterministic output (generated files
   carry no timestamps), clear errors, and validators that say exactly what's missing.
 
@@ -164,6 +165,25 @@ Agents may draft figure digitizations; a person signs each one off before gates 
 | runs | `pawtrace run` refuses (exit 2) unless the config is in `run.wiring_only`; wiring records say `verdict: not meaningful` and drop out of status, seed-stats and final runs | a run whose gates lean on an unchecked reading produces a verdict nobody should cite; a wiring check still has to work. The list lives in the panel YAML, not a CLI flag, so it shows in review and in git |
 | config values | `run.sources: {key: source}`, checked only for configs that have the key | a parameter read off a figure is as unchecked as a threshold |
 | enforcement | lint warns; `prereg freeze` refuses (no override); `ai_tools: never` + an agent-made value is a lint error, and `digitize --agent` refuses those papers | a warning while working, a hard stop at the point results get judged |
+
+### AI drafts (dec 26 2026)
+
+A model may trace a figure first so a person has less to click. The person still reviews every plot.
+
+| question | default | why |
+| --- | --- | --- |
+| who calls the model | a command the person sets (`--draft-cmd`, `$PAWTRACE_DRAFT_CMD`): request in on stdin, answer out on stdout. None set: no drafting, and the page doesn't mention it | pawtrace stays a tool: no model calls, no provider, model or key in the package. Unsetting one variable switches it off |
+| where the command may come from | the command line or the environment, never `pawtrace.yaml` or a panel | opening someone's project mustn't run their command, or send figures anywhere |
+| a ready-made command | none in the repo, only the request and answer format (`digitize/draft.py`) | which model to use is each person's own choice, and the repo stays free of any provider's name and settings |
+| which figures | only a known paper with `ai_tools: allowed`; `local-only` with a command declared local. Asked before the image is opened, and again at every request | unset already counts as `never` for lint and intake; sending can't be undone, so no paper and no spec count as `never` here too |
+| what the model is told | built from an allow-list: tick values, scale, axis labels, series name, kind, description, bar labels | a reading nudged toward the gate would make the gate pass itself. A gate or an earlier reading has no way into the prompt |
+| pixels or data values | pixels, for the ticks and the points | the person checks clicks on the figure, and can move an axis click without redoing the points |
+| review state | the existing record: `by: agent` plus `meta.digitization.draft`, and `meta.review` when a person marks it. `pending` until then, whatever the YAML says | every place that refuses an unchecked value already refuses this one |
+| a figure with drafted and hand-placed series | the whole file is a draft until reviewed; the label stays even if the draft is undone | one sign-off per file; erring towards one tick too many |
+| an agent signing off | `--draft` never opens a page; an `--agent` session's tick is recorded as the agent's | as before, the tool can't see who clicks: an agent that opens the page as a person isn't stopped, only told not to |
+| two drafts that agree | no such check | two runs have missed the same stretch of a curve in the same way: agreement says nothing |
+| the checks | the figure's pixels only (tick marks; the line's colour under the trace), run on the server from the page's state | one set of code for the command, the page and the tests; numpy and Pillow, no new dependency |
+| no flags | never worded as a pass; checks that couldn't run, and the share of a trace they couldn't see, are listed | the reviewer must not skip a plot because it's quiet |
 
 ## Checkpoints for long runs (dec 10 2026)
 

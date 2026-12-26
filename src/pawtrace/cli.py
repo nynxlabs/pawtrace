@@ -1417,6 +1417,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--open-cmd", help="run this command to open the page; {url} and {port} are filled in (also in $PAWTRACE_URL)")
     s.add_argument("--url-file", help="write the page URL (it holds the session token) to this file, mode 0600; the URL is printed only to a terminal")
     s.add_argument("--force", action="store_true", help="replace an existing --out file")
+    s.add_argument("--draft", action="store_true", help="ask your draft command (an AI model) for a first trace, save it as a draft and stop; a person has to review it before it counts. Refused unless the paper's ai_tools rule allows it")
+    s.add_argument("--draft-cmd", metavar="CMD", help="the command that asks the model (default: $PAWTRACE_DRAFT_CMD; none: drafting is off). It gets the figure, so a hosted model's provider gets it too")
+    s.add_argument("--draft-local", action="store_true", help="the draft command's model runs on this machine (also $PAWTRACE_DRAFT_LOCAL=1), which ai_tools: local-only asks for")
+    for ax in ("x", "y"):
+        s.add_argument(f"--{ax}-ticks", metavar="A,B", help=f"--draft: two values printed on the {ax} axis (default: the figure's {ax}: ticks: in the panel YAML). Negative ones need the =, as in --{ax}-ticks=-80,40")
+        s.add_argument(f"--{ax}-log", action="store_true", help=f"--draft: the {ax} axis is logarithmic")
+    s.add_argument("--trace", action="append", metavar="NAME[:KIND]=WHAT", help="--draft: a series and what it is, e.g. paper='the blue line'; repeatable (default: the figure's series: in the panel YAML)")
     s.set_defaults(fn=cmd_digitize)
 
     s = sub.add_parser("review", parents=[common], help="figure values waiting for a person's review, with the digitize command for each")

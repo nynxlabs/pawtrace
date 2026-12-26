@@ -106,6 +106,11 @@ def file_record(path: Path) -> dict[str, Any] | None:
         doc = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return document_record(doc)
+
+
+def document_record(doc: Any) -> dict[str, Any] | None:
+    """:func:`file_record` for a document already read."""
     if not isinstance(doc, dict) or not isinstance(doc.get("series"), dict):
         return None
     meta = doc.get("meta") if isinstance(doc.get("meta"), dict) else {}
@@ -126,6 +131,8 @@ def file_record(path: Path) -> dict[str, Any] | None:
             "date": rev.get("date"),
             "complete": rev.get("complete", True),
         }
+    if dig.get("draft"):  # a model's first trace: whatever else the file says, only a person's review settles it
+        rec["draft"] = dig["draft"] if isinstance(dig["draft"], dict) else {}
     stored = dig.get("series_sha256")
     if stored:
         try:
@@ -149,13 +156,27 @@ def _signed_off(rec: dict[str, Any] | None) -> tuple[str | None, str]:
             return "reviewed", f"reviewed by {who}" + (f" on {str(rev['date'])[:10]}" if rev.get("date") else "")
         if rev.get("by") == "agent":
             return "pending", "only an agent's draft review so far"
+        if "draft" in rec:
+            return "pending", _draft_detail(rec["draft"])
         return "pending", "a review was saved but not marked reviewed"
+    if "draft" in rec:
+        return "pending", _draft_detail(rec["draft"])
     if rec.get("made_by") == "human":
         who = rec.get("name") or "a person"
         return "human", f"digitized by {who}" + (f" on {str(rec['date'])[:10]}" if rec.get("date") else "")
     if rec.get("made_by") == "agent":
         return "pending", "digitized by an agent"
     return None, ""
+
+
+def _draft_detail(d: dict[str, Any]) -> str:
+    return (f"an AI draft ({d.get('model') or 'model not reported'}, effort {d.get('effort') or 'not reported'}, "
+            f"{str(d.get('date') or 'no date')[:10]}) no person has marked reviewed")
+
+
+def signed_off(doc: Any) -> bool:
+    """Whether a digitize document counts as a person's: traced by one, or reviewed by one, and unchanged since."""
+    return _signed_off(document_record(doc))[0] in ("human", "reviewed")
 
 
 # -- gate dependencies -------------------------------------------------------------

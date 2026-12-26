@@ -44,6 +44,7 @@ from ..data import Series
 from ..gates.engine import _Resolver, is_required
 from ..gates.library import CHECKS, OPS
 from .core import DigitizeError, load_document
+from .draft import draft_of
 
 # Threshold arguments per check (what a person may change), and the checks whose thresholds sit
 # around the gate's value (so a by-eye reading can move them).
@@ -347,12 +348,21 @@ def doc_sha(doc: dict[str, Any]) -> str | None:
     return ((doc.get("meta") or {}).get("digitization") or {}).get("series_sha256")
 
 
+def _refuse_draft(doc: dict[str, Any]) -> None:
+    from ..provenance import signed_off  # noqa: PLC0415
+
+    if draft_of(doc) and not signed_off(doc):
+        raise GuideError("this trace started as an AI draft: check it over the figure, tick mark reviewed and save. "
+                         "Until then it counts for nothing, so there's nothing to compare")
+
+
 def compare(panel: Any, label: str, out: Path) -> dict[str, Any]:
     """One row per gate read off ``label``: the by-eye reading, the traced value, thresholds now and suggested."""
     gates = figure_gates(panel, label)
     doc = load_document(out)
     if doc is None:
         raise GuideError(f"{out.name} isn't saved yet: save the trace first")
+    _refuse_draft(doc)
     entry = figure_entry(panel, label)
     metrics, binds = _metrics(panel, entry)
     inputs = trace_inputs(out, binds)
@@ -570,7 +580,8 @@ def decide(panel: Any, label: str, out: Path, body: dict[str, Any], *, by: str |
     if doc is None:
         raise GuideError("save the trace first")
     dig = (doc.get("meta") or {}).get("digitization") or {}
-    if dig.get("by") != "human":
+    _refuse_draft(doc)
+    if dig.get("by") != "human" and not draft_of(doc):  # a draft a person reviewed is theirs to decide on
         raise GuideError("only a person's own trace can settle a threshold")
     sha = dig.get("series_sha256")
     if not sha or sha != series_sha256(doc.get("series")):
@@ -622,7 +633,7 @@ def decide(panel: Any, label: str, out: Path, body: dict[str, Any], *, by: str |
             entry["to"] = changed
         note = f"thresholds checked against {by or 'a person'}'s trace of {label}"
         source = {"from": "figure", "figure": str((g.get("source") or {}).get("figure") or label),
-                  "method": "digitize", "by": "human", "digitization": rel, "note": note}
+                  "method": "digitize", "by": "agent" if draft_of(doc) else "human", "digitization": rel, "note": note}
         set_vals = changed
     if row.get("trace") is not None:
         t = row["trace"]
@@ -666,7 +677,7 @@ def waiting_compare(project: Any, papers: list[str] | None = None) -> list[dict[
     still get looked at against it.
     """
     from ..panel import Panel  # noqa: PLC0415
-    from ..provenance import file_record, series_sha256  # noqa: PLC0415
+    from ..provenance import file_record, series_sha256, signed_off  # noqa: PLC0415
 
     out: list[dict[str, Any]] = []
     for p in papers or project.papers():
@@ -687,9 +698,11 @@ def waiting_compare(project: Any, papers: list[str] | None = None) -> list[dict[
             for (label, path), gids in groups.items():
                 f = project.path(path)
                 rec = file_record(f)
-                if not rec or rec.get("made_by") != "human" or rec.get("edited") or rec.get("review"):
+                if not rec or rec.get("edited"):
                     continue
                 doc = load_document(f) or {}
+                if not signed_off(doc) if "draft" in rec else rec.get("made_by") != "human" or rec.get("review"):
+                    continue
                 try:
                     sha = series_sha256(doc.get("series"))
                 except ValueError:

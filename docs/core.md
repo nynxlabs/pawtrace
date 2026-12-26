@@ -13,7 +13,7 @@ run. This page lists each piece, where it lives, and the commands.
 | checkpoints | `pawtrace.checkpoint`, `pawtrace resume-check` | a long run saves its state as it goes and `pawtrace run` resumes it after a stop; the record says where it resumed; `resume-check` proves a killed-and-resumed run matches an unbroken one ([docs/checkpoints.md](checkpoints.md)) |
 | gates | `metrics:` + `gates:` in the panel YAML | a shared library of ops and checks; each panel's gates are config with explicit tolerances and a `why` |
 | digitization formats | `references:` in the panel YAML | `curves-json`, `wpd-json`, `wpd-csv`, `engauge-csv`, `table-csv` and `json-table` (bars/tables) |
-| digitizer | `pawtrace digitize` | trace a figure by hand in a local web page, or check and fix an existing digitization (`--review`); saves curves-json with provenance |
+| digitizer | `pawtrace digitize` | trace a figure by hand in a local web page, or check and fix an existing digitization (`--review`), optionally from an AI draft (`--draft`); saves curves-json with provenance |
 | review queue | `pawtrace review`, `source:` on references and gates | every figure value an agent made waits for a person's check; lint warns, `prereg freeze` refuses until then |
 | overlays | `pawtrace overlay` | the run and the digitized paper on the same axes, versioned PNGs |
 | overview | `pawtrace overview`, `pawtrace task list` | every paper's scores by stage and open tasks, from every branch |
