@@ -11,7 +11,7 @@ import { shortName } from "./names";
 export type OpenFile = (path: string, inNewTab?: boolean) => void;
 type FileRef = { space: string; path: string; tree: string | null } | null;
 type Stage = { name: string; state: string; note: string };
-type StageScore = { stage: string; label: string; how: "blind" | "late" | null; name: string; score: { gates_passed: number; gates_required: number } | null };
+type StageScore = { stage: string; label: string; how: "blind" | "late" | null; name: string; score: { gates_passed: number; gates_required: number; held_panels?: number; held_gates?: number } | null };
 type Replication = {
   now: { label: string; base: string | null; skipped: string[]; deferred: string[]; reason: string | null } | null;
   scores: StageScore[];
@@ -153,7 +153,7 @@ function Stages({ stages }: { stages: Stage[] }) {
   );
 }
 
-const gates = (s: StageScore) => (s.score ? `${s.score.gates_passed}/${s.score.gates_required}` : "—");
+const gates = (s: StageScore) => (s.score ? `${s.score.gates_passed}/${s.score.gates_required}${s.score.held_panels ? ` +${s.score.held_gates} held` : ""}` : "—");
 
 /** How far each kind of information got the replication: paper-only 12/20 → similar-work 14/20 → … */
 function StageScores({ scores }: { scores: StageScore[] }) {
@@ -161,7 +161,7 @@ function StageScores({ scores }: { scores: StageScore[] }) {
   return (
     <span className="pt-scores">
       {scores.map((s) => (
-        <span key={s.label} data-tip={`${s.label}, ${s.name}: required gates passed`}>
+        <span key={s.label} data-tip={`${s.label}, ${s.name}: required gates passed${s.score?.held_panels ? `; ${s.score.held_panels} panels held for a plot check, not in the score` : ""}`}>
           <span className="pt-muted">{s.label}</span> {gates(s)}
         </span>
       ))}

@@ -9,6 +9,7 @@ from typing import Any
 
 from .panel import Panel
 from .project import Project
+from .replication import held_note
 from .runs import RunStore
 from .shown import shown
 from .spec import Paper
@@ -125,7 +126,7 @@ def render(project: Project) -> str:
         lines += ["## Replication stages", "", "| paper | stage now | frozen snapshots (required gates passed) |", "|---|---|---|"]
         for st in data["stages"]:
             snaps = " → ".join(
-                f"{s['label']} {s['score']['gates_passed']}/{s['score']['gates_required']}" if s.get("score") else s["label"]
+                f"{s['label']} {s['score']['gates_passed']}/{s['score']['gates_required']}{held_note(s['score'])}" if s.get("score") else s["label"]
                 for s in st["snapshots"]
             )
             now_ = st["label"] + (f" (on {st['base']})" if st.get("base") else "")

@@ -23,7 +23,7 @@ Files, all under ``papers/<paper>/stages/`` and written by the tool (never by ha
                                           inputs: {references: {name: hash}, seeds, headline, default_config, neutral_keys, gate_rules}, run?, data_hash?, seed?, n_passed, n_required, pass?,
                                           headline?: mean, seeds?, seed_set?, seeds_passing?, spread?, missing_seeds?,
                                           sensitivity?: [{label, n_passed, n_required, pass, skipped, ...}]}},
-      score: {gates_passed, gates_required, panels_passed, panels_run, panels, side_panels?}, hash
+      score: {gates_passed, gates_required, panels_passed, panels_run, panels, side_panels?, held_panels?, held_gates?}, hash
     exposures.yaml                # who read the authors' code, what, when (append-only)
     similar-work-exposures.yaml   # who read similar work for this paper, what, when (append-only)
 
@@ -94,7 +94,7 @@ from .panel import Panel, ReferenceMissing, rules_note
 from .project import Project, folder_lock, git_top
 from . import headline as hl
 from . import yamlio
-from .provenance import run_blockers
+from .provenance import run_blockers, waiting_figures
 from .runs import RunStore, config_changed, config_hash, is_sensitivity, meaningful, now, wiring_names
 from .spec import Paper, hints, is_authors_code
 
@@ -585,6 +585,21 @@ def _carry(panel: Panel, row: dict[str, Any], under: dict[str, Any], pid: str, c
     return same
 
 
+def _ever_ran(project: Project, paper: str, pid: str, store: RunStore) -> bool:
+    """The panel has, or had, a run record: of any stage, config, seed or role, a wiring check too, one
+    that can't be read, one deleted since (git history), or a result in a snapshot here."""
+    where = store.dir_for(pid)
+    return (where.is_dir() and any(where.glob("*.json"))) or _ever_committed(project, where) \
+        or any("pass" in ((s.get("panels") or {}).get(pid) or {}) for s in snapshots(project, paper))
+
+
+def _held(project: Project, panel: Panel, config: str | None, store: RunStore) -> list[str]:
+    """The unchecked figure values a panel is held for ([]: it isn't). Held: ``pawtrace run`` refuses it
+    until a person checks them, and it never ran, so there is no result to leave out."""
+    waiting = waiting_figures(panel, panel.configs().get(config) or {} if config else {})
+    return waiting if waiting and not _ever_ran(project, panel.paper, panel.id, store) else []
+
+
 def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str | None = None,
           seed: int | None = None) -> dict[str, Any]:
     """Per-panel gate score of ``stage``: the panel's headline in that stage, judged by the
@@ -615,6 +630,11 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
     ``side_panels`` says how many there are. A panel whose file can't be read keeps its place in the
     totals and is named under ``unreadable``, and so does one with runs but without a reference to judge them against: such a score is incomplete, and can't be frozen.
 
+    A panel that waits for a person to check its figure values and never ran (:func:`_held`) is held:
+    ``pawtrace run`` refuses it, so its gates say nothing about the replication yet. It's outside the
+    totals, with the values it waits for under ``held`` in its row, and ``held_panels`` / ``held_gates``
+    say how many there are. Any run record, or the check, puts it back.
+
     In the similar-work stage, usually a search that touches a panel or two, a panel with no run of
     its own keeps the result of the snapshot the stage builds on, as long as its gates and the scored
     config are the ones frozen there: ``carried: <snapshot>`` in its row, counted in
@@ -623,7 +643,7 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
 
     store = RunStore(project.runs_dir)
     panels: dict[str, Any] = {}
-    tot_pass = tot_req = n_pass = n_run = n_side = n_carried = 0
+    tot_pass = tot_req = n_pass = n_run = n_side = n_carried = n_held = held_gates = 0
     unreadable: list[str] = []
     under = _frozen_under(project, paper) if stage == SIMILAR else None
     config, seed = _scored_as(under, config, seed)
@@ -707,13 +727,20 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
             n_pass += counts and bool(row["pass"])
         if sens:
             row["sensitivity"] = _sensitivity_rows(panel, sens, mode, want_seed)
+        if counts and "pass" not in row and (waiting := _held(project, panel, default, store)):
+            panels[pid] = {**row, "held": waiting}
+            n_held += 1
+            held_gates += n_required
+            continue
         tot_pass += row["n_passed"]
         tot_req += row["n_required"]
         panels[pid] = row
     totals = {"gates_passed": tot_pass, "gates_required": tot_req, "panels_passed": n_pass,
-              "panels_run": n_run, "panels": len(panels) - n_side}
+              "panels_run": n_run, "panels": len(panels) - n_side - n_held}
     if n_side:
         totals["side_panels"] = n_side
+    if n_held:
+        totals.update({"held_panels": n_held, "held_gates": held_gates})
     if n_carried:
         totals["panels_carried"] = n_carried
     if unreadable:
@@ -1120,12 +1147,15 @@ def _assert_newest(project: Project, paper: str, base: str) -> None:
 
 def _blocked_panels(project: Project, paper: str, config: str | None, rows: dict[str, Any]) -> list[str]:
     """What ``pawtrace run`` would refuse each panel for, with the config a freeze scores. A planned panel (no
-    result in ``rows``, the score) with a reference that isn't here is left alone: no score rests on it yet."""
+    result in ``rows``, the score) with a reference that isn't here is left alone, and so is a held one: no score
+    rests on it yet."""
     out = []
     for pid in project.panel_ids(paper):
         try:
             panel = Panel.load(project, pid)
         except Exception:  # noqa: BLE001 - reported on its own
+            continue
+        if rows.get(pid, {}).get("held"):
             continue
         if "pass" not in rows.get(pid, {}) and any(_is_missing(panel, n) for n in panel.cfg.get("references") or {}):
             continue
@@ -1718,11 +1748,17 @@ def _seeds(seeds: list[Any]) -> str:
         return ", ".join(map(str, seeds))
 
 
+def held_note(sc: dict[str, Any] | None) -> str:
+    """`` (3 panels held, 14 gates)`` beside a score, or nothing."""
+    n, gates = (sc or {}).get("held_panels") or 0, (sc or {}).get("held_gates") or 0
+    return f" ({n} panel{'s' * (n != 1)} held, {gates} gate{'s' * (gates != 1)})" if n else ""
+
+
 def _fmt_score(sc: dict[str, Any] | None) -> str:
     if not sc:
         return "—"
     bad = sc.get("unreadable") or []
-    return f"{sc['gates_passed']}/{sc['gates_required']}" + (f" (incomplete: can't read {', '.join(bad)})" if bad else "")
+    return f"{sc['gates_passed']}/{sc['gates_required']}{held_note(sc)}" + (f" (incomplete: can't read {', '.join(bad)})" if bad else "")
 
 
 def _in_blind_pass(project: Project, paper: str, cur: dict[str, Any]) -> bool:
@@ -1779,7 +1815,7 @@ def _panel_cell(c: dict[str, Any], pid: str) -> dict[str, Any] | None:
         return None
     cell = {k: row.get(k) for k in ("run", "n_passed", "n_required", "pass", "failing", "headline", "seeds",
                                      "seeds_passing", "missing_seeds", "sensitivity", "scored", "reported", "carried",
-                                     "skipped_runs", "import_warnings", "error") if k in row}
+                                     "held", "skipped_runs", "import_warnings", "error") if k in row}
     if row.get("seed_set"):
         cell["runs"] = row["seed_set"].get("runs")
     return cell
@@ -1851,6 +1887,8 @@ def render_report(rep: dict[str, Any]) -> str:
                 row.append("—")
             elif cell.get("error"):
                 row.append("can't be read")
+            elif cell.get("held"):
+                row.append(f"held for a person's check of its figure values, not in the total ({cell.get('n_required')} gates)")
             elif cell.get("missing_seeds"):
                 row.append(f"missing seeds {_seeds(cell['missing_seeds'])} (0/{cell.get('n_required')})")
             elif cell.get("run") is None and not cell.get("runs"):

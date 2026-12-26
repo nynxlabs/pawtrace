@@ -447,6 +447,11 @@ def _facts(project: Project, paper: str, kinds: Iterable[str] = tk.AUTO_KINDS) -
 NO_FACTS = {"items": 0, "candidates": 0, "open_items": [], "plots": [], "compare": [], "verdicts": []}
 
 
+def _held(sc: dict[str, Any]) -> dict[str, Any]:
+    """The panels outside the score that wait for a person's check of their figure values, when there are any."""
+    return {"held": {"panels": sc["held_panels"], "gates": sc["held_gates"]}} if sc.get("held_panels") else {}
+
+
 def _score(project: Project, paper: str, stage: str) -> dict[str, Any] | None:
     """The stage's runs in ``project``, judged now; None when nothing has run in it."""
     try:
@@ -454,7 +459,7 @@ def _score(project: Project, paper: str, stage: str) -> dict[str, Any] | None:
         sc = rp.score(project, paper, stage, legacy=cur.get("base") is None)["score"]
     except (rp.StageError, ValueError, OSError, KeyError):  # shows in lint
         return None
-    return {"passed": sc["gates_passed"], "required": sc["gates_required"], "run": sc["panels_run"], "panels": sc["panels"]} \
+    return {"passed": sc["gates_passed"], "required": sc["gates_required"], "run": sc["panels_run"], "panels": sc["panels"], **_held(sc)} \
         if sc["gates_required"] and sc["panels_run"] and not sc.get("unreadable") else None
 
 
@@ -552,7 +557,7 @@ def _chain(snaps: list[dict[str, Any]]) -> set[str]:
 def _snap_score(s: dict[str, Any]) -> dict[str, Any] | None:
     sc = s.get("score") or {}
     return {"passed": sc.get("gates_passed", 0), "required": sc.get("gates_required", 0), "run": sc.get("panels_run", 0),
-            "panels": sc.get("panels", 0)} if sc.get("gates_required") else None
+            "panels": sc.get("panels", 0), **_held(sc)} if sc.get("gates_required") or sc.get("held_panels") else None
 
 
 def _stage_on(v: _View, ref: Ref | None) -> str | None:
@@ -1250,7 +1255,8 @@ def cell_text(c: dict[str, Any] | None) -> str:
     if c["kind"] == "word":
         return c["word"]
     sc = c.get("score")
-    return ("" if c["kind"] == "frozen" else "~") + (f"{sc['passed']}/{sc['required']}" if sc and sc["run"] else "no run")
+    held = f" +{sc['held']['gates']} held" if sc and sc.get("held") else ""
+    return ("" if c["kind"] == "frozen" else "~") + (f"{sc['passed']}/{sc['required']}" if sc and sc["run"] else "no run") + held
 
 
 def task_line(t: dict[str, Any], paper: bool = True) -> str:
@@ -1268,12 +1274,13 @@ def render(data: dict[str, Any]) -> str:
     """The overview for a terminal: every paper's scores (``~``: not frozen) and open tasks."""
     lines = [data["title"], ""]
     wide = max((len(p["name"]) + len(p["cite"] or "") + 5 for p in data["papers"].values()), default=10)
-    lines.append(" " * (wide + 2) + "".join(f"{s:<14}" for s in data["stages"]))
+    cols = max([14, *(len(cell_text(c)) + 2 for p in data["papers"].values() for c in p["cells"].values())])
+    lines.append(" " * (wide + 2) + "".join(f"{s:<{cols}}" for s in data["stages"]))
 
     def row(pid: str, pad: str) -> None:
         p = data["papers"][pid]
         name = pad + p["name"] + (f" · {p['cite']}" if p["cite"] else "")
-        lines.append(f"{name:<{wide + 2}}" + "".join(f"{cell_text(p['cells'][s]):<14}" for s in data["stages"]))
+        lines.append(f"{name:<{wide + 2}}" + "".join(f"{cell_text(p['cells'][s]):<{cols}}" for s in data["stages"]))
         lines.extend("  " + task_line(t) for t in p["tasks"] if t["status"] == "open")
 
     for g in data["groups"]:

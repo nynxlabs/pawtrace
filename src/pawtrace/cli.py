@@ -1142,7 +1142,7 @@ def cmd_stage(args: argparse.Namespace) -> int:
                 lines.append(head)
                 for s in r["snapshots"]:
                     sc = s.get("score") or {}
-                    lines.append(f"  {s['label']:<28} {sc.get('gates_passed', '?')}/{sc.get('gates_required', '?')} gates  "
+                    lines.append(f"  {s['label']:<28} {sc.get('gates_passed', '?')}/{sc.get('gates_required', '?')} gates{rp.held_note(sc)}  "
                                  f"{str(s.get('commit') or '')[:12]}  {s.get('tag') or ''}{'' if s['here'] else '  (other branch)'}"
                                  + ("" if s["inputs"] == "recorded" else "  (references and seeds: not recorded)")
                                  + (f"  ({s['gate_rules']})" if s["gate_rules"] else ""))
@@ -1175,7 +1175,7 @@ def cmd_stage(args: argparse.Namespace) -> int:
                                   config=args.config, seed=args.seed, unstamped=args.unstamped_runs)
             sc = rec["score"]
             _emit(args, {"wrote": str(path), "snapshot": rec},
-                  f"froze {args.paper} {rp.snap_label(rec)} at {rec['commit'][:12]}: {sc['gates_passed']}/{sc['gates_required']} gates, "
+                  f"froze {args.paper} {rp.snap_label(rec)} at {rec['commit'][:12]}: {sc['gates_passed']}/{sc['gates_required']} gates{rp.held_note(sc)}, "
                   f"{sc['panels_passed']}/{sc['panels']} panels pass"
                   + (f" ({sc['side_panels']} side analyses not counted)" if sc.get("side_panels") else "")
                   + (f"; scored on config {rec['scoring']['config']}, as {rec['base']} was (--config picks another)"

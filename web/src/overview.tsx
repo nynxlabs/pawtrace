@@ -8,7 +8,7 @@ import { get, ProjectCtx, projectBase, useApi, usePost } from "./api";
 import { lastPart } from "./names";
 import { CheckoutPicker, PageLink, Problem, usePagePath, useProject, type OpenFile } from "./pages";
 
-type Score = { passed: number; required: number; run: number; panels: number };
+type Score = { passed: number; required: number; run: number; panels: number; held?: { panels: number; gates: number } };
 type Cell = {
   kind: "frozen" | "tagged" | "live" | "word";
   label?: string;
@@ -133,7 +133,9 @@ function ago(iso: string | null | undefined): string {
   return m < 1 ? "now" : m < 60 ? `${m} min` : m < 48 * 60 ? `${Math.floor(m / 60)} h` : `${Math.floor(m / 1440)} d`;
 }
 const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "");
-const frac = (s: Score | null | undefined) => (s ? `${s.passed}/${s.required}` : "no score");
+const frac = (s: Score | null | undefined) => (s ? `${s.passed}/${s.required}${heldNote(s)}` : "no score");
+/** Gates of the panels outside the score, waiting for a person's check of their figure values. */
+const heldNote = (s: Score) => (s.held ? ` +${s.held.gates} held` : "");
 const open = (p: BoardPaper) => p.tasks.filter((t) => t.status === "open");
 
 /** Who wrote it: the person, and the agent that did it for them. */
@@ -160,7 +162,7 @@ function cellTip(stage: string, c: Cell): string {
   if (!c) return `${stage}: not started`;
   if (c.kind === "word") return `${stage}: ${c.word}, no score${c.marked ? " (the project’s own word)" : ""}`;
   const s = c.score;
-  const what = s ? `${s.passed} of ${s.required} required checks passed${s.run < s.panels ? `, ${s.run} of ${s.panels} panels run` : ""}` : "nothing run";
+  const what = s ? `${s.passed} of ${s.required} required checks passed${s.run < s.panels ? `, ${s.run} of ${s.panels} panels run` : ""}${s.held ? `, ${s.held.panels} more held for a plot check (${s.held.gates} checks, not in the score)` : ""}` : "nothing run";
   const state =
     c.kind === "frozen" ? `frozen ${when(c.at)}` : c.kind === "tagged" ? `not frozen: ${c.tag} was tagged by hand, with no snapshot` : `not frozen, on ${c.branch}, judged now`;
   const rest = c.others?.length ? ` · also frozen: ${c.others.map((o) => `${o.label} ${frac(o.score)}`).join(", ")}` : "";
@@ -171,9 +173,16 @@ function CellBox({ stage, c }: { stage: string; c: Cell }) {
   const s = c?.score;
   const part = s && s.run ? s.passed / s.required : 0;
   const cls = !c ? "pb-none" : c.kind === "word" ? "pb-word" : [c.kind === "frozen" ? "" : "pb-loose", part === 1 ? "pb-full" : "", c.shared === false ? "pb-mine" : ""].join(" ");
-  return (
+  const cell = (
     <span className={`pb-cell ${cls}`} style={{ "--p": `${100 * part}%` } as React.CSSProperties} data-tip={cellTip(stage, c)}>
-      {!c ? "" : c.kind === "word" ? c.word : s?.run ? frac(s) : "no run"}
+      {!c ? "" : c.kind === "word" ? c.word : s?.run ? `${s.passed}/${s.required}` : "no run"}
+    </span>
+  );
+  if (!s?.held) return cell;
+  return (
+    <span className="pb-stack">
+      {cell}
+      <span className="pb-held">{heldNote(s).trim()}</span>
     </span>
   );
 }

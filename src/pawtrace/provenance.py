@@ -611,6 +611,15 @@ def run_blockers(panel: Any, config: dict[str, Any] | None = None) -> list[str]:
     return _blockers(panel, config=config, all_references=True)
 
 
+def waiting_figures(panel: Any, config: dict[str, Any] | None = None) -> list[str]:
+    """The figure values ``pawtrace run`` refuses this panel for because no person has checked them, by
+    name (``gate g``, ``ref.x``, ``config value k``). A reference with no source isn't one: nothing says
+    it came from a figure, and no check of a plot settles it."""
+    label = {"gate": "gate {}", "reference": "ref.{}", "config": "config value {}"}
+    return [label[it.kind].format(it.name) for it in panel_items(panel)
+            if it.state == "pending" and (it.kind != "config" or config is None or _has_key(config, it.name))]
+
+
 # -- the queue ---------------------------------------------------------------------
 
 
