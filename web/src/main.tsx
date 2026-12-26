@@ -3,7 +3,9 @@ import { createRoot } from "react-dom/client";
 import { configurePlatform, configureStorage, setButtons, setHost, startShell, startTheme, type DesktopBridge } from "densk-core";
 import { App, pawtraceHost } from "./App";
 import { applyButtons } from "./buttons";
+import { loadSessionNames } from "./handoff";
 import { loadNames } from "./names";
+import { lastSidebarWidth } from "./sidebarWidth";
 import "densk-core/styles.css";
 import "./pawtrace.css";
 
@@ -31,6 +33,7 @@ setButtons(true);
 configurePlatform({ desktop: window.pawtraceDesktop });
 startShell();
 startTheme();
+lastSidebarWidth();
 // The user config's choice for the two buttons, which pawtrace serve writes on <html>.
 applyButtons({ sidebar_button: document.documentElement.dataset.ptSidebarButton, new_tab_button: document.documentElement.dataset.ptNewTabButton });
 
@@ -51,4 +54,4 @@ const render = () =>
     </StrictMode>,
   );
 // Names first, so no tab shows a raw path for a moment; a server that's slow or away doesn't hold the page up.
-void Promise.race([loadNames().catch(() => {}), new Promise((done) => setTimeout(done, 1000))]).then(render);
+void Promise.race([Promise.allSettled([loadNames(), loadSessionNames()]), new Promise((done) => setTimeout(done, 1000))]).then(render);

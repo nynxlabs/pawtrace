@@ -6,10 +6,10 @@
 import { hasUnsavedEdits, type Tab, tabTitle } from "densk-core";
 import { useEffect } from "react";
 import { get } from "./api";
+import { TRACE } from "./traces";
 
 /** What a mounted view with state of its own offers. `hold` resolves to why it can't move, or null. */
 type Holder = { unsaved: () => boolean; hold: () => Promise<string | null>; release: () => void };
-const TRACE = "pawtrace:digitize/";
 type Sessions = { sessions: { id: string; name: string; unsaved: boolean }[] };
 const holders = new Map<string, Set<Holder>>(); // by tab path
 const holdersOf = (tabs: readonly Tab[]) => tabs.flatMap((t) => [...(holders.get(t.path ?? "") ?? [])]);
@@ -62,10 +62,15 @@ export function sessionTitle(id: string): string | undefined {
   return names.get(id);
 }
 
+/** Fetches the names, before the first render too (main.tsx), so tabs restored at a reload don't change theirs. */
+export async function loadSessionNames(): Promise<void> {
+  const { sessions } = await get<Sessions>("/api/digitize/sessions");
+  names = new Map([...names, ...sessions.map((s) => [s.id, s.name] as const)]);
+}
+
 async function load(): Promise<void> {
   try {
-    const { sessions } = await get<Sessions>("/api/digitize/sessions");
-    names = new Map([...names, ...sessions.map((s) => [s.id, s.name] as const)]);
+    await loadSessionNames();
     for (const l of listeners) l();
   } catch {
     timer = window.setTimeout(load, 5000); // the server is away: ask again

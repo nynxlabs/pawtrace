@@ -36,6 +36,8 @@ import { currentCheckoutId, get, isWorkspace, meta, projectBase } from "./api";
 import { applyButtons } from "./buttons";
 import { pageTitlePath, shortName } from "./names";
 import { PawtracePage, pagePath, pageTitle } from "./pages";
+import { rememberSidebarWidth } from "./sidebarWidth";
+import { loadAhead } from "./traces";
 
 export const SCHEME = "pawtrace:";
 
@@ -144,6 +146,11 @@ function usePawtrace(context: WorkbenchContext) {
       context.open(first ?? `${SCHEME}overview`);
     }
   }, [context.tree, context.everyTab, context]);
+  // The open traces' pages load ahead, nearest to the tab on screen first.
+  const paths = context.everyTab.map((t) => t.path ?? "");
+  const shown = context.tabs.find((t) => t.id === context.active)?.path;
+  useEffect(() => loadAhead(paths, shown), [paths.join("\n"), shown]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(rememberSidebarWidth, []);
   // The two button settings follow the user config, whichever window or editor changed it.
   useEffect(
     () =>

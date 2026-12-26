@@ -11,6 +11,8 @@ import hashlib
 import http.client
 import json
 import struct
+import subprocess
+import sys
 import threading
 import zlib
 from pathlib import Path
@@ -524,3 +526,27 @@ def test_thresholds_are_never_settled_on_another_sessions_points(tmp_path):
     for ask in (sess.compare, lambda: sess.decide({})):
         with pytest.raises(ValueError, match="changed outside this session"):
             ask()
+
+
+def test_pdf_figures_render_from_several_threads_at_once(tmp_path):
+    """pdfium isn't thread-safe: opening two PDF figures at the same moment crashed `pawtrace serve`. In a
+    process of its own, since a crash takes the interpreter with it."""
+    pytest.importorskip("pypdfium2")
+    pytest.importorskip("PIL")
+    code = """
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from PIL import Image, ImageDraw
+from pawtrace.digitize.server import Figure
+im = Image.new("RGB", (600, 800), "white")
+for i in range(0, 600, 7):
+    ImageDraw.Draw(im).line((i, 0, 600 - i, 800), fill=(i % 255, 0, 90))
+pdf = Path(sys.argv[1]) / "f.pdf"
+im.save(pdf, save_all=True, append_images=[im] * 3)
+with ThreadPoolExecutor(8) as pool:
+    out = list(pool.map(lambda n: Figure.load(pdf, page=n % 4 + 1, dpi=100).data, range(64)))
+assert len(set(out)) == 1 and out[0].startswith(b"\\x89PNG")
+"""
+    done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, (done.returncode, done.stderr[-800:])

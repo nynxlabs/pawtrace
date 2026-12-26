@@ -9,10 +9,16 @@
   @media (prefers-color-scheme: light) { :root { --bg:#f4f4f5; --panel:#ffffff; --line:#d4d4d8; --text:#18181b; --dim:#62626b; --accent:#2f5fd0; --warn:#9a6700; --bad:#c0263e; --ok:#2f7d32; } }
   :root { --nynx-scrollbar-thumb:var(--line); }
   * { box-sizing:border-box; }
-  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.4 system-ui, sans-serif; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); font:var(--fs, 13px)/1.4 system-ui, sans-serif; }
   /* Three layouts (data-layout, set by applyLayout): the menu left or right of the figure, or a bar under it. The
      elements never move in the DOM, so a half-typed value, the focus and every point stay through a switch. */
   #app { display:grid; height:100%; grid-template: "side stage" minmax(0, 1fr) "side status" 26px / 300px minmax(0, 1fr); }
+  /* Nothing shows until the figure is in place (body.ready, set by start), then all of it at once. It's laid out
+     meanwhile, so sizes are real. A load that takes a while says so. */
+  body:not(.ready) #app { visibility:hidden; }
+  #loading { position:fixed; inset:0; display:grid; place-items:center; color:var(--dim); pointer-events:none; opacity:0; animation:late .2s .4s forwards; }
+  .ready #loading { display:none; }
+  @keyframes late { to { opacity:1; } }
   #app[data-layout=right] { grid-template: "stage side" minmax(0, 1fr) "status side" 26px / minmax(0, 1fr) 300px; }
   #app[data-layout=bar] { grid-template: "stage" minmax(0, 1fr) "side" auto "status" 26px / minmax(0, 1fr); }
   #side { grid-area:side; background:var(--panel); border-right:1px solid var(--line); overflow:auto; padding:10px; display:flex; flex-direction:column; }
@@ -103,8 +109,29 @@
   .gate .acts { display:flex; gap:6px; margin-top:8px; align-items:center; flex-wrap:wrap; }
   .gate .acts button.primary { width:auto; margin:0; padding:4px 10px; }
 </style>
+<script>
+"use strict";
+// Before anything is drawn: inside a same-origin frame (a front end over `pawtrace serve`), wear the parent's colours.
+const EMBED = window.parent !== window;
+function applyParentTheme() {
+  try {
+    const cs = getComputedStyle(window.parent.document.documentElement), root = document.documentElement.style;
+    // densk-core's theme variables (pawtrace's front end), falling back to older --pt-* names
+    const map = { "--bg": ["--bg", "--pt-bg"], "--panel": ["--panel", "--pt-panel"], "--line": ["--border-strong", "--pt-line"],
+                  "--text": ["--text", "--pt-text"], "--dim": ["--muted", "--pt-muted"], "--accent": ["--accent", "--pt-accent"],
+                  "--on-accent": ["--bg", "--pt-accent-text"], "--warn": ["--warning", "--pt-warning"], "--bad": ["--danger", "--pt-danger"],
+                  "--ok": ["--success", "--pt-success"], "--nynx-scrollbar-thumb": ["--nynx-scrollbar-thumb"] };
+    for (const [mine, theirs] of Object.entries(map)) {
+      for (const name of theirs) { const v = cs.getPropertyValue(name).trim(); if (v) { root.setProperty(mine, v); break; } }
+    }
+    const fs = cs.getPropertyValue("--pt-text-ui").trim() || cs.getPropertyValue("--nynx-text-ui").trim(); if (fs) root.setProperty("--fs", fs);
+  } catch (_) { /* not same-origin: keep our own colours */ }
+}
+if (EMBED) applyParentTheme();
+</script>
 </head>
 <body>
+<div id="loading">Loading the figure…</div>
 <div id="app">
   <div id="side">
     <div id="notes"></div>
@@ -197,22 +224,7 @@
 // so requests must not send a made-up "null": the server reads ?t= before the header and would refuse it.
 const TOKEN = new URLSearchParams(location.search).get("t") || "";
 const QUERY = TOKEN ? "?t=" + encodeURIComponent(TOKEN) : "";
-// Inside a same-origin frame (a front end over `pawtrace serve`): wear the parent's --pt-* colours and hand tab keys up.
-const EMBED = window.parent !== window;
-function applyParentTheme() {
-  try {
-    const cs = getComputedStyle(window.parent.document.documentElement), root = document.documentElement.style;
-    // densk-core's theme variables (pawtrace's front end), falling back to older --pt-* names
-    const map = { "--bg": ["--bg", "--pt-bg"], "--panel": ["--panel", "--pt-panel"], "--line": ["--border-strong", "--pt-line"],
-                  "--text": ["--text", "--pt-text"], "--dim": ["--muted", "--pt-muted"], "--accent": ["--accent", "--pt-accent"],
-                  "--on-accent": ["--bg", "--pt-accent-text"], "--warn": ["--warning", "--pt-warning"], "--bad": ["--danger", "--pt-danger"],
-                  "--ok": ["--success", "--pt-success"], "--nynx-scrollbar-thumb": ["--nynx-scrollbar-thumb"] };
-    for (const [mine, theirs] of Object.entries(map)) {
-      for (const name of theirs) { const v = cs.getPropertyValue(name).trim(); if (v) { root.setProperty(mine, v); break; } }
-    }
-    const fs = cs.getPropertyValue("--pt-text-ui").trim() || cs.getPropertyValue("--nynx-text-ui").trim(); if (fs) document.body.style.fontSize = fs;
-  } catch (_) { /* not same-origin: keep our own colours */ }
-}
+// Inside a same-origin frame (a front end over `pawtrace serve`): hand tab keys up.
 if (EMBED) {
   window.addEventListener("message", (e) => { if (e.origin === location.origin && e.data && e.data.type === "pawtrace-theme") { applyParentTheme(); applyLayout(); } });
   const fwd = (e) => {
@@ -378,6 +390,7 @@ function syncHidden() {
 // window, in a reopened tab or after a reload. Sent a moment after each edit, and in full (with the undo
 // steps) by hold(), which a front end calls before it moves the tab. Two pages on one session follow each other.
 let draftRev = 0, edits = 0, sentEdits = 0, held = false, clash = false, draftTimer = null, draftQueue = Promise.resolve(true);
+let missed = false;  // another window sent a newer state while this page loaded
 const draftChan = new BroadcastChannel("pawtrace-draft:" + location.pathname);
 function touch() { edits++; clearTimeout(draftTimer); if (!held) draftTimer = setTimeout(() => sendDraft(false), 400); }
 function draftState(full) {
@@ -422,7 +435,8 @@ async function pullDraft() {
   syncSide(); draw();
 }
 draftChan.onmessage = (e) => {
-  if (held || clash || !SESSION || !(e.data > draftRev)) return;
+  if (!SESSION) { missed = true; return; }
+  if (held || clash || !(e.data > draftRev)) return;
   if (edits !== sentEdits) showClash(); else pullDraft();
 };
 function showClash() {
@@ -1020,6 +1034,7 @@ document.addEventListener("keydown", (e) => {
   if (held) return;
   const inField = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
   const key = e.key.toLowerCase();
+  if (!document.body.classList.contains("ready")) return;  // still loading: nothing to act on
   if (e.key === "Escape" && !inField && more.classList.contains("open")) { openMore(false); return; }
   if ((e.ctrlKey || e.metaKey) && key === "s") { e.preventDefault(); save(); return; }
   if ((e.ctrlKey || e.metaKey) && key === "z" && !inField) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
@@ -1154,9 +1169,13 @@ window.addEventListener("beforeunload", (e) => { if (dirty) { e.preventDefault()
 window.addEventListener("resize", resize);  // the pixel ratio; sizes come from startLayout's observers
 
 // ---------------------------------------------------------------- start
+async function loadFigure() {
+  img.src = "image" + QUERY;
+  await img.decode().catch(() => { throw new Error("the figure couldn't be loaded; reload to try again"); });
+}
 (async function start() {
-  SESSION = await api("api/session");
-  if (EMBED) { applyParentTheme(); $("#quit").textContent = "Done (close session)"; }
+  [SESSION] = await Promise.all([api("api/session"), loadFigure()]);
+  if (EMBED) $("#quit").textContent = "Done (close session)";
   $("#title").textContent = SESSION.title || "pawtrace digitize";
   $("#subtitle").textContent = `${SESSION.mode === "review" ? "review" : "new digitization"} · saves ${SESSION.out} · image ${SESSION.image.file}`;
   if (SESSION.note) $("#notes").innerHTML = `<div class="note">${esc(SESSION.note)}</div>`;
@@ -1207,22 +1226,22 @@ window.addEventListener("resize", resize);  // the pixel ratio; sizes come from 
   if (!S.series.length) S.series.push(newSeries());
   const D = SESSION.draft;
   if (D) { applyDraft(D.state); draftRev = D.rev; }
-  startLayout();
-  img.onload = () => {
-    const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
-    const cc = c.getContext("2d", { willReadFrequently: true }); cc.drawImage(img, 0, 0); pix = cc.getImageData(0, 0, c.width, c.height); findPaper();
-    if (SESSION.preload && !D) findPicked();
-    zoomBox(regionBox()); applyLayout();
-    if (D) {  // carry on where the other window (or this one, before a reload) was
-      const v = D.state.view;
-      if (v.fit) zoomBox(v.fit);
-      else { fitBox = null; view = { k: v.k, ox: stageSize[0] / 2 - v.at[0] * v.k, oy: stageSize[1] / 2 - v.at[1] * v.k }; }
-      syncSide(); draw();
-      if (dirty) msg("Your unsaved clicks are here. Ctrl+S saves them.", "");
-    } else setTool(calProblem() ? "calib" : "add");
-    if (!calProblem()) afterCal();
-  };
-  img.src = "image" + QUERY;
+  const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const cc = c.getContext("2d", { willReadFrequently: true }); cc.drawImage(img, 0, 0); pix = cc.getImageData(0, 0, c.width, c.height); findPaper();
+  if (SESSION.preload && !D) findPicked();
+  syncSide();  // the bar's height depends on what's in it
+  fitBox = regionBox(); startLayout();  // the size is known, so this is the final layout
+  if (D) {  // carry on where the other window (or this one, before a reload) was
+    const v = D.state.view;
+    if (v.fit) zoomBox(v.fit);
+    else { fitBox = null; view = { k: v.k, ox: stageSize[0] / 2 - v.at[0] * v.k, oy: stageSize[1] / 2 - v.at[1] * v.k }; }
+    syncSide(); draw();
+    if (dirty) msg("Your unsaved clicks are here. Ctrl+S saves them.", "");
+  } else setTool(calProblem() ? "calib" : "add");
+  if (!calProblem()) await afterCal();  // a review's original points are part of the picture
+  clearTimeout(draftTimer); sentEdits = edits;  // loading isn't an edit: the server has all of this
+  document.body.classList.add("ready");
+  if (missed) pullDraft();
 })().catch((err) => { document.body.innerHTML = `<p style="padding:20px">pawtrace digitize: ${esc(err.message)}</p>`; });
 </script>
 </body>

@@ -1,12 +1,13 @@
 // pawtrace's pages, each a tab in the workbench (paths in App.tsx). They read pawtrace serve's JSON
 // views (docs/api.md) and open files in the core's viewers through `onOpen(treePath, true)`.
 
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, isWorkspace, meta, ProjectCtx, setCheckout, useApi, useCheckout, useMeta, usePost, type Meta } from "./api";
 import { Overview } from "./overview";
 import { sessionTitle, useHolder } from "./handoff";
 import { applyButtons, dropOwnMode, ownMode, type ButtonKey, type ButtonMode } from "./buttons";
 import { shortName } from "./names";
+import { showTrace } from "./traces";
 
 export type OpenFile = (path: string, inNewTab?: boolean) => void;
 type FileRef = { space: string; path: string; tree: string | null } | null;
@@ -1134,14 +1135,21 @@ function DigitizeForm({ f, co, m, onOpen, prefill }: { f: FiguresView; co: strin
 type Trace = { unsaved: () => boolean; hold: () => Promise<string | null>; release: () => void };
 
 function DigitizeSession({ id, path }: { id: string; path: string }) {
+  const tab = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
+  // before the paint, so a page loaded ahead is there with its tab
+  useLayoutEffect(() => {
+    const trace = showTrace(id, tab.current!);
+    frame.current = trace.frame;
+    return trace.close;
+  }, [id]);
   const holder = useMemo(() => {
     // absent while the page loads, or when the session is gone: nothing to hand over
     const trace = () => (frame.current?.contentWindow as (Window & { pawtraceTrace?: Trace }) | null | undefined)?.pawtraceTrace;
     return { unsaved: () => trace()?.unsaved() ?? false, hold: async () => (await trace()?.hold()) ?? null, release: () => trace()?.release() };
   }, []);
   useHolder(path, holder);
-  return <iframe ref={frame} className="pt-frame" src={`/dz/${encodeURIComponent(id)}/`} title="digitize" />;
+  return <div ref={tab} className="pt-trace" />;
 }
 
 // -- settings ------------------------------------------------------------------------------------

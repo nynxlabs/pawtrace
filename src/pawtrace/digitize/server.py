@@ -10,6 +10,7 @@ No model calls, no uploads: the image and the clicks stay on this machine.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import threading
@@ -73,6 +74,9 @@ class Figure:
         return cls(path.read_bytes(), IMAGE_TYPES[ext], info)
 
 
+_PDFIUM = threading.Lock()  # pdfium isn't thread-safe: two PDF figures opened at once crashed the whole server
+
+
 def _render_pdf(path: Path, page: int, crop: list[float] | None, dpi: int) -> bytes:
     """Render one PDF page (1-based) to PNG; ``crop`` = x0,y0,x1,y1 in PDF points from the top-left."""
     try:
@@ -81,20 +85,21 @@ def _render_pdf(path: Path, page: int, crop: list[float] | None, dpi: int) -> by
         import pypdfium2 as pdfium
     except ImportError as exc:
         raise DigitizeError("PDF figures need the extract extra: pip install pawtrace[extract]") from exc
-    doc = pdfium.PdfDocument(str(path))
-    if not 1 <= page <= len(doc):
-        raise DigitizeError(f"{path.name} has {len(doc)} pages; --page {page} is out of range")
-    pg = doc[page - 1]
-    w, h = pg.get_size()
-    box = (0.0, 0.0, 0.0, 0.0)
-    if crop:
-        x0, y0, x1, y1 = crop
-        if not (0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h):
-            raise DigitizeError(f"--crop {crop} is outside the page ({w:.0f} x {h:.0f} pt)")
-        box = (x0, h - y1, w - x1, y0)  # pdfium crop: left, bottom, right, top margins
-    bitmap = pg.render(scale=dpi / 72.0, crop=box)
+    # closed inside the lock too, so no garbage collection on another thread closes it later
+    with _PDFIUM, contextlib.closing(pdfium.PdfDocument(str(path))) as doc:
+        if not 1 <= page <= len(doc):
+            raise DigitizeError(f"{path.name} has {len(doc)} pages; --page {page} is out of range")
+        pg = doc[page - 1]
+        w, h = pg.get_size()
+        box = (0.0, 0.0, 0.0, 0.0)
+        if crop:
+            x0, y0, x1, y1 = crop
+            if not (0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h):
+                raise DigitizeError(f"--crop {crop} is outside the page ({w:.0f} x {h:.0f} pt)")
+            box = (x0, h - y1, w - x1, y0)  # pdfium crop: left, bottom, right, top margins
+        image = pg.render(scale=dpi / 72.0, crop=box).to_pil().copy()  # to_pil shares the bitmap's memory
     buf = io.BytesIO()
-    bitmap.to_pil().save(buf, format="PNG")
+    image.save(buf, format="PNG")
     return buf.getvalue()
 
 
