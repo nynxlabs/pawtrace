@@ -127,7 +127,10 @@ function applyParentTheme() {
     const fs = cs.getPropertyValue("--pt-text-ui").trim() || cs.getPropertyValue("--nynx-text-ui").trim(); if (fs) root.setProperty("--fs", fs);
   } catch (_) { /* not same-origin: keep our own colours */ }
 }
-if (EMBED) applyParentTheme();
+if (EMBED) {
+  applyParentTheme();  // and from here on, also while the page still loads
+  try { new MutationObserver(applyParentTheme).observe(window.parent.document.documentElement, { attributes: true }); } catch (_) { /* not same-origin */ }
+}
 </script>
 </head>
 <body>
@@ -647,7 +650,7 @@ function startLayout() {
     try {
       const doc = window.parent.document;
       if (!windowSide() && doc.querySelector(".app.sidebar-right")) tileSide = "right";  // where the app's own sidebar was left
-      new MutationObserver(() => { applyParentTheme(); followSide(); }).observe(doc.documentElement, { attributes: true });
+      new MutationObserver(followSide).observe(doc.documentElement, { attributes: true });
     } catch (_) { /* not same-origin: stays left */ }
   } else setInterval(() => { const s = windowSide(); if (s && s !== tileSide) followSide(); }, 500);  // a move alone fires no event
   applyLayout();
