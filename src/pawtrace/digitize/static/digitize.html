@@ -301,9 +301,9 @@ let paper = [255, 255, 255];  // the figure's background: its most common colour
 const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 function findPaper() {
   const n = new Map(), d = pix.data, step = 4 * Math.max(1, Math.floor(d.length / 4 / 200000));
-  let best = 0;
+  let best = 0, clear = 0;
   for (let o = 0; o < d.length; o += step) {
-    if (d[o + 3] < 128) continue;
+    if (d[o + 3] < 128) { if (++clear > best) { best = clear; paper = [255, 255, 255]; } continue; }  // no background of its own
     const k = (d[o] >> 3) << 10 | (d[o + 1] >> 3) << 5 | d[o + 2] >> 3, c = (n.get(k) || 0) + 1;
     n.set(k, c); if (c > best) { best = c; paper = [d[o], d[o + 1], d[o + 2]]; }
   }
@@ -329,6 +329,15 @@ function inkOf(s) {
     const g = groups.find((q) => apart(q.c, c) < 70); if (g) g.n++; else groups.push({ c, n: 1 });
   }
   return groups.length ? [...groups.reduce((a, b) => b.n > a.n ? b : a).c, 255] : null;
+}
+// A saved file has no picked flag, but this page saves the figure's colour unless one was picked, so another colour in
+// it was picked. Not so for the fixed colours earlier versions handed out (and WebPlotDigitizer's default red).
+const OLD_PENS = [[214,39,40],[31,119,180],[44,160,44],[255,127,14],[148,103,189],[140,86,75],[227,119,194],[23,190,207],[200,0,0]];
+function findPicked() {
+  for (const s of S.series) {
+    const c = s.color && inkOf(s);
+    if (c && apart(c, s.color) >= 70 && !OLD_PENS.some((q) => apart(q, s.color) < 1)) s.picked = true;
+  }
 }
 const penOf = (s) => (s.picked && s.color) || inkOf(s) || s.color;  // null: not known yet
 
@@ -523,7 +532,8 @@ function draw() {
         ctx.strokeStyle = rgb(col, 0.9); ctx.lineWidth = 1.2; ctx.beginPath();
         ctx.moveTo(x, y - dy); ctx.lineTo(x, y + dy); ctx.moveTo(x - 4, y + dy); ctx.lineTo(x + 4, y + dy); ctx.moveTo(x - 4, y - dy); ctx.lineTo(x + 4, y - dy); ctx.stroke();
       }
-      ctx.fillStyle = rgb(col); ctx.strokeStyle = "#fff"; ctx.lineWidth = isAct ? 2 : 1.5;  // the white ring sets it off from its own line
+      // the active series' points are solid, the others' hollow: two series on lines of one colour (a black-and-white figure) still differ
+      ctx.fillStyle = isAct ? rgb(col) : "#fff"; ctx.strokeStyle = isAct ? "#fff" : rgb(col); ctx.lineWidth = isAct ? 2 : 1.5;
       ctx.beginPath();
       if (s.kind === "scatter") ctx.rect(x - 3.5, y - 3.5, 7, 7); else if (s.kind === "bars") { ctx.moveTo(x - 6, y); ctx.lineTo(x + 6, y); ctx.lineTo(x, y + 6); ctx.closePath(); } else ctx.arc(x, y, 3.5, 0, 7);
       ctx.fill(); ctx.stroke();
@@ -977,7 +987,9 @@ function click(p) {
     row.focus({ preventScroll: true }); row.select(); return;
   }
   const s = active(); if (!s) return;
-  if (tool !== "edit" && !shown(S.active)) { hidden.delete(s.name); hideChanged(); }  // no point lands unseen
+  if (tool !== "edit" && !shown(S.active)) {  // no point lands unseen, or on top of one that is
+    hidden.delete(s.name); hideChanged(); msg(`${s.name} was hidden. It's shown again; click once more to add to it.`); return;
+  }
   if (tool === "add") {
     const sn = snap(p), pt = { px: sn.px, snapped: sn.snapped, src: null };
     if (s.kind === "bars") {
@@ -1199,6 +1211,7 @@ window.addEventListener("resize", resize);  // the pixel ratio; sizes come from 
   img.onload = () => {
     const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
     const cc = c.getContext("2d", { willReadFrequently: true }); cc.drawImage(img, 0, 0); pix = cc.getImageData(0, 0, c.width, c.height); findPaper();
+    if (SESSION.preload && !D) findPicked();
     zoomBox(regionBox()); applyLayout();
     if (D) {  // carry on where the other window (or this one, before a reload) was
       const v = D.state.view;
