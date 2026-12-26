@@ -154,7 +154,7 @@ def shown(project: Project, panel_id: str, store: RunStore | None = None, panel:
                 out.rules = rules_note(saved.get("gate_rules"))
                 _references(panel, out, saved.get("references") or {})
         return out
-    if under and not head.candidates and _carried(panel, out, under, head, seed, recs):
+    if under and not head.candidates and not head.side and _carried(panel, out, under, head, seed, recs):
         return out
     pool = head.candidates or mine or heads
     if pool:
@@ -183,6 +183,10 @@ def _stage(project: Project, paper: str) -> tuple[str | None, bool, dict[str, An
 def _why_not(panel: Panel, rec: dict[str, Any], head: rp.HeadlineRuns, stage: str | None, legacy: bool) -> str:
     if stage is not None and rec.get("stage") != stage and not (legacy and not rec.get("stage")):
         return f"from the {rec['stage']} stage, not {stage}" if rec.get("stage") else f"from before the {stage} stage"
+    if head.side:
+        return rp._side_why(head.side)
+    if of := next((x["why"] for x in head.skipped if x["run"] == rec["id"]), None):
+        return of
     if head.config is not None and rec.get("config_name") != head.config:
         if rec.get("config_name") is not None:
             return f"config {rec['config_name']}, not {head.config}"

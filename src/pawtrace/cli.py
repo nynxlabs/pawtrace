@@ -887,6 +887,11 @@ def cmd_seed_stats(args: argparse.Namespace) -> int:
     return 0
 
 
+def _side_line(s: dict[str, Any]) -> str:
+    n = len(s.get("runs_before") or [])
+    return f"{s['config_name']} ({s['config_hash']}) on seeds {s['seeds']}, not scored" + (f"; {n} run(s) were there first" if n else "")
+
+
 def cmd_prereg(args: argparse.Namespace) -> int:
     from . import prereg
 
@@ -896,9 +901,14 @@ def cmd_prereg(args: argparse.Namespace) -> int:
         if args.action == "freeze":
             if not args.panel or not args.seeds:
                 raise CliError("prereg freeze needs a panel and --seeds (e.g. --seeds 100-119)")
-            out, rec = prereg.freeze(proj, args.panel, args.seeds, config_name=args.config, reason=args.reason, force=args.force)
+            pid = proj.resolve_panel_id(args.panel)
+            before = {s["config_name"] for s in prereg.side_entries(proj, pid, prereg.load(proj, pid))}
+            out, rec = prereg.freeze(proj, args.panel, args.seeds, config_name=args.config, reason=args.reason, force=args.force, sides=args.side)
             text = (f"wrote {out}\n  {rec['panel']}: gates {rec['gates_hash']}, config {rec['config_name']}, "
                     f"reserved seeds {rec['seeds']['reserved']}, {len(rec['deviations'])} adopted deviation(s)")
+            text += "".join(f"\n  side config {_side_line(s)}" for s in rec.get("side_configs") or [])
+            if dropped := sorted(before - {s["config_name"] for s in rec.get("side_configs") or []}):
+                text += f"\n  warning: the last freeze also had side configs {', '.join(dropped)}; this one doesn't (--side names them again)"
             if rec.get("forced_seeds"):
                 text += f"\n  warning: --force reserved already-used seeds {rec['forced_seeds']} (recorded in the file)"
             if rec["git"].get("dirty"):
@@ -906,7 +916,16 @@ def cmd_prereg(args: argparse.Namespace) -> int:
             text += "\nnext: commit it, then run the final seeds (`pawtrace run <panel> --seed …`), then `pawtrace prereg check`"
             _emit(args, {"wrote": str(out), "prereg": rec}, text)
             return 0
-        if args.seeds or args.reason or args.force or args.config:
+        if args.action == "add-side":
+            if not args.panel or not args.side or args.seeds or args.force or args.config:
+                raise CliError("prereg add-side takes a panel, --side NAME=SEEDS and --reason")
+            out, new = prereg.add_side(proj, args.panel, args.side, reason=args.reason)
+            text = f"wrote {out} (the freeze itself is unchanged)" + "".join(f"\n  side config {_side_line(s)}" for s in new)
+            if any(s.get("runs_before") for s in new):
+                text += "\n  warning: added late, after its runs: `prereg check` and lint keep saying so"
+            _emit(args, {"wrote": str(out), "added": new}, text)
+            return 0
+        if args.seeds or args.reason or args.force or args.config or args.side:
             raise CliError(f"prereg {args.action} takes only a panel")
         if args.action == "show":
             if not args.panel:
@@ -919,11 +938,14 @@ def cmd_prereg(args: argparse.Namespace) -> int:
                     f"  gates {rec.get('gates_hash')} ({len((rec.get('gate_config') or {}).get('gates') or {})} gates), "
                     f"config {rec.get('config_name')} ({rec.get('config_hash')}), reserved seeds {(rec.get('seeds') or {}).get('reserved')}\n"
                     f"  adopted deviations: {', '.join(str(d.get('id')) for d in rec.get('deviations') or []) or 'none'}")
+            sides = prereg.side_entries(proj, pid, rec)
+            for s in sides:
+                text += f"\n  side config {_side_line(s)}" + ("" if s["planned"] else f"; added {s['since']} ({s.get('reason')})")
             for h in rec.get("history") or []:
                 text += f"\n  superseded: {h.get('frozen_at')} gates {h.get('gates_hash')}" + (f" ({h['reason']})" if h.get("reason") else "")
             if rec.get("reason"):
                 text += f"\n  reason for this freeze: {rec['reason']}"
-            _emit(args, rec, text)
+            _emit(args, {**rec, "added_side_configs": [s for s in sides if not s["planned"]]}, text)
             return 0
         pids = [proj.resolve_panel_id(args.panel)] if args.panel else proj.panel_ids()
         res = [prereg.check(proj, pid) for pid in pids]
@@ -1419,11 +1441,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(fn=cmd_seed_stats)
 
     s = sub.add_parser("prereg", parents=[common], help="preregistration module: freeze a panel's gates + config + reserved seeds before final runs; check runs against it")
-    s.add_argument("action", choices=["freeze", "show", "check"])
+    s.add_argument("action", choices=["freeze", "add-side", "show", "check"])
     s.add_argument("panel", nargs="?", help="paper/panel or a unique panel id (check: default every preregistered panel)")
     s.add_argument("--seeds", help="freeze: fresh seeds reserved for the final runs, e.g. 100-119 or 100,101,105")
     s.add_argument("--config", help="freeze: the run config the final runs use (default: run.default_config / adopted)")
-    s.add_argument("--reason", help="freeze: why (required to supersede an earlier freeze; the old one moves to history)")
+    s.add_argument("--side", action="append", metavar="NAME=SEEDS", help="freeze: another config the plan runs for comparison, on its own seeds (NAME alone: the reserved ones); never scored; "
+                   "repeat for more. add-side: one named after the freeze, kept apart from it and shown as such")
+    s.add_argument("--reason", help="freeze: why (required to supersede an earlier freeze; the old one moves to history); add-side: why now (required)")
     s.add_argument("--force", action="store_true", help="freeze: reserve seeds even if already used (recorded in the file)")
     s.set_defaults(fn=cmd_prereg)
 

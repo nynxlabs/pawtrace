@@ -531,6 +531,7 @@ class HeadlineRuns:
     candidates: list[dict[str, Any]]  # every run of that config, with its settings as they are now
     skipped: list[dict[str, Any]]    # runs under its name that ran with other settings, and why
     missing: list[int]               # seeds without a run
+    side: str | None = None          # that config is a side config of the preregistration, so nothing counts
 
 
 def headline_runs(panel: Panel, heads: list[dict[str, Any]], *, config: str | None = None, seed: int | None = None) -> HeadlineRuns:
@@ -539,6 +540,8 @@ def headline_runs(panel: Panel, heads: list[dict[str, Any]], *, config: str | No
     :mod:`pawtrace.shown` reads it for every other view."""
     name = config if config and config in panel.configs() else panel.default_config_name()
     mode = "first-seed" if seed is not None else panel.headline()
+    from .prereg import side_configs
+
     seeds = panel.seeds() if mode == "mean" else [seed if seed is not None else panel.seeds()[0]]
     # unnamed imports (from before `import --config`) count as before, until the panel has a
     # named import in this stage; from then on only named records do, panel-wide
@@ -548,9 +551,21 @@ def headline_runs(panel: Panel, heads: list[dict[str, Any]], *, config: str | No
         if name is None or r.get("config_name") == name
         or (legacy_imports and r.get("source") == "import" and r.get("config_name") is None)
     ])
+    # a preregistration's side configs are comparisons, never the result: not by name, and not by their settings
+    # under another name (an import that names no config, say)
+    sides = side_configs(panel.project, panel.id)
+    side = sides.config(name, panel.configs().get(name)) if name is not None else None
+    for r in cands:
+        if of := side or sides.record(r):
+            skipped.append({"run": r["id"], "seed": r.get("seed"), "config": r.get("config_name"), "why": _side_why(of)})
+    cands = [] if side else [r for r in cands if not sides.record(r)]
     per = {s: _pick([r for r in cands if _on_seed(r, s) or (mode != "mean" and r.get("seed") is None)]) for s in seeds}
     missing = [s for s in seeds if per[s] is None]
-    return HeadlineRuns(name, mode, seeds, [] if missing else [per[s] for s in seeds], cands, skipped, missing)
+    return HeadlineRuns(name, mode, seeds, [] if missing else [per[s] for s in seeds], cands, skipped, missing, side)
+
+
+def _side_why(name: str) -> str:
+    return f"{name} is a side config of the preregistration, which never counts"
 
 
 def _carry(panel: Panel, row: dict[str, Any], under: dict[str, Any], pid: str, config: str | None, mode: str, seed: int | None) -> bool:
@@ -604,6 +619,8 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
     its own keeps the result of the snapshot the stage builds on, as long as its gates and the scored
     config are the ones frozen there: ``carried: <snapshot>`` in its row, counted in
     ``panels_carried``; a config or seed that snapshot was frozen with is used here too. Any other stage's panel without a run counts as not passed."""
+    from .prereg import side_configs
+
     store = RunStore(project.runs_dir)
     panels: dict[str, Any] = {}
     tot_pass = tot_req = n_pass = n_run = n_side = n_carried = 0
@@ -614,6 +631,7 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
         row: dict[str, Any] = {}
         try:
             panel = Panel.load(project, pid)
+            side_configs(project, pid)   # nothing can be scored without knowing what mustn't count
         except Exception as exc:  # noqa: BLE001 - a broken panel shows in lint
             # its gates can't be counted now, so they count as the last freeze had them, and the total says it's incomplete
             n_required = next((s["panels"][pid].get("n_required") or 0 for s in reversed(snapshots(project, paper))
@@ -637,6 +655,8 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
         row["config"] = default
         if head.skipped:
             row["skipped_runs"] = head.skipped
+        if head.side:
+            row["side_config"] = head.side
         n_required = len(panel.required_gates())
         sens = [r for r in all_recs if is_sensitivity(r)]
         if used or sens:
@@ -681,7 +701,7 @@ def score(project: Project, paper: str, stage: str, *, legacy: bool, config: str
                 n_pass += counts and bool(rep["pass"])
         if warned := _import_warnings(panel, default, used):
             row["import_warnings"] = warned
-        if under and not cands and _carry(panel, row, under, pid, default, mode, seed):
+        if under and not cands and not head.side and _carry(panel, row, under, pid, default, mode, seed):
             n_carried += 1
             n_run += counts
             n_pass += counts and bool(row["pass"])
@@ -1171,6 +1191,11 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
     if st == SIMILAR:
         config, seed = _scored_as(_frozen_under(project, paper), config, seed)
     sc = score(project, paper, st, legacy=legacy, config=config, seed=seed)
+    sides = {pid: row["side_config"] for pid, row in sc["panels"].items() if row.get("side_config")}
+    if sides:
+        raise StageError(f"{paper}: a side config of a preregistration never counts towards a score:\n  "
+                         + "\n  ".join(f"{pid}: config {sc['panels'][pid]['config']}" for pid in sides)
+                         + "\n(score the preregistered config; making a side config the main one takes a new `pawtrace prereg freeze --config … --reason …`)")
     blocked = _blocked_panels(project, paper, config, sc["panels"])
     if blocked:
         raise StageError(f"{paper}: a frozen score can't rest on figure values no person has checked, or values with no source "

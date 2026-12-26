@@ -354,6 +354,7 @@ and never run anything themselves.
 ```bash
 uv run pawtrace seed-stats smith2024/fig2 --target-halfwidth 0.1   # pass rates across seeds
 uv run pawtrace prereg freeze smith2024/fig2 --seeds 100-119      # before the final runs
+uv run pawtrace prereg freeze smith2024/fig3 --seeds 100-119 --side alt_x=100-102   # …and a comparison the plan names
 uv run pawtrace run smith2024/fig2 --seed 100 --seed 101           # the final runs: name each reserved seed (100 … 119)
 uv run pawtrace prereg check                                      # also part of `pawtrace lint`
 uv run pawtrace seed-stats smith2024/fig2 --final                 # the final runs' pass rate
@@ -383,6 +384,18 @@ uv run pawtrace questions --write                                 # QUESTIONS.md
   reference they read, `run.headline`, the config or the deviations changed after the freeze, a reserved
   seed was used before it, or a final run was checked with other gates; it warns on runs outside the
   reserved seeds and on reserved seeds run twice, on one record or two.
+  - **Side configs** are the comparison runs a plan names beside the final ones, e.g. another reading of an
+    unclear value. `--side NAME=SEEDS` (repeatable; the name alone takes the reserved seeds) freezes the
+    config's settings with its own seeds, which may be reserved ones, so both can start from the same
+    seeds. `prereg check` accepts those runs and lists them apart. Any other config on a reserved seed, or
+    a side config on a reserved seed it wasn't named for, is still an error.
+  - **They never count towards the score.** `--final`, stage scores and every verdict view leave them out, even when
+    one is made the panel's default config or asked for by name; `stage freeze` refuses then. To score
+    one, freeze again with it as `--config`.
+  - **After the freeze,** `prereg add-side <panel> --side NAME=SEEDS --reason "…"` names one more. It goes in
+    `prereg/side/<panel>.yaml` (commit it) and the freeze isn't touched, so this also works on freezes from before
+    side configs. It never reads as planned: `check` shows it as added after the freeze, or, when any of its runs
+    came first, as added late, with a warning that stays. A seed used before the freeze stays an error.
 - **panel-claims:** one lock file per panel, `{panel, by, task, claimed_at, expires_at}`.
   A second live claim is refused (exit 1); your own claim renews; claims expire (default
   4h) and the next claimer takes over. Files live in the git common dir
@@ -529,7 +542,7 @@ pass, 1 gates fail or lint errors, 2 bad input.
 
 ```text
 pawtrace init | add-paper | modules | lint | spec show|render | extract run|show|seed | panels | resources | run | import | check | runs | overlay | digitize | status
-         | seed-stats | prereg freeze|show|check | claim | release | claims | questions | playbook | gates
+         | seed-stats | prereg freeze|add-side|show|check | claim | release | claims | questions | playbook | gates
 ```
 
 ## Worked examples
