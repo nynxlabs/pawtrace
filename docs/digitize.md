@@ -21,6 +21,13 @@ uv run pawtrace digitize --panel smith2024/fig3 --figure "Fig. 3B"   # guided ch
 - **layout:** the menu sits beside the figure, on the window's side of the screen, or in a
   short bar under it. Auto picks whichever shows the figure larger; Auto / Side / Bar at the
   bottom right sets it by hand. Switching never touches your points or typed values.
+- **colours:** each series is drawn in the colour of the line it's traced on, read from the
+  pixels under its points, and saved as `color_rgba`. A colour you pick by hand wins for that
+  session.
+- **hiding series:** **Hide others** (H) draws only the series you're tracing, and clicks and
+  drags can't grab the rest; the eye beside a name hides just that one. It's display only:
+  hidden series still save and count in the preview, and the status line says how many are
+  hidden, with **Show all**.
 - **colour snap (off by default):** moves a click to the nearest pixel of a picked colour.
   It's plain pixel matching, and the saved file records when it was used. For papers whose
   `rights.rules.ai_tools` is `never`, the command prints a note.

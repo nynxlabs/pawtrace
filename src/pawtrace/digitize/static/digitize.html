@@ -21,7 +21,8 @@
   #more { display:contents; }
   #head { order:0; } #notes { order:1; } #guide { order:2; } #toolbox { order:3; } #axes { order:4; } #seriesbox { order:5; }
   #snapbox { order:6; } #reviewbox { order:7; } #savebox { order:8; } #quit { order:9; } #keys { order:10; }
-  #stepbar, #pick, #morebtn { display:none; }
+  #stepbar, #pick, #morebtn, #pen, #pickbox .solo { display:none; }
+  #pickbox { display:contents; }
   .scales { display:flex; gap:6px; margin-top:4px; }
   /* the bar */
   [data-layout=bar] #side { position:relative; z-index:6; flex-flow:row wrap; align-items:center; gap:6px; padding:6px 8px; border:0; border-top:1px solid var(--line); overflow:visible; }
@@ -29,7 +30,7 @@
   [data-layout=bar] #more { display:none; position:absolute; right:0; bottom:100%; width:min(340px, 100%); max-height:var(--stage-h, 60vh); overflow:auto; padding:10px;
     background:var(--panel); border:1px solid var(--line); border-right:0; }
   [data-layout=bar] #more.open { display:flex; flex-direction:column; }
-  [data-layout=bar] #more h2 { display:block; }
+  [data-layout=bar] #more h2 { display:block; } [data-layout=bar] #more .solo { display:none; }
   [data-layout=bar] #notes { flex:1 0 100%; max-height:64px; overflow:auto; } [data-layout=bar] #notes:empty { display:none; } [data-layout=bar] .note { margin:0; padding:3px 8px; }
   [data-layout=bar] #stepbar { display:flex; order:2; flex:1 1 300px; min-width:0; gap:4px; align-items:center; }
   #stepbar button { flex:none; } #stepn { flex:none; color:var(--dim); white-space:nowrap; }
@@ -42,7 +43,8 @@
   [data-layout=bar] .cal-row td:first-child { cursor:pointer; } [data-layout=bar] .cal-row.placed:not(.next) td:first-child { color:var(--ok); }
   [data-layout=bar] .cal-row input { width:52px; appearance:textfield; } [data-layout=bar] .cal-row input::-webkit-inner-spin-button { display:none; }
   [data-layout=bar] .scales { margin:0; gap:4px; } [data-layout=bar] .scales select { padding:3px 0; }
-  [data-layout=bar] #pick { display:block; order:5; flex:1 1 90px; min-width:0; max-width:220px; }
+  [data-layout=bar] #pickbox { display:flex; order:5; flex:1 1 200px; min-width:0; max-width:330px; gap:4px; align-items:center; }
+  [data-layout=bar] #pick { display:block; flex:1 1 60px; min-width:0; } [data-layout=bar] #pen, [data-layout=bar] #pickbox .solo { display:block; flex:none; }
   [data-layout=bar] #morebtn { display:block; order:6; } [data-layout=bar] #save { width:auto; margin:0; padding:3px 10px; }
   #stage { grid-area:stage; position:relative; overflow:hidden; cursor:crosshair; touch-action:none; }
   #stage.pan { cursor:grab; } #stage.edit { cursor:default; }
@@ -67,6 +69,17 @@
   .series .row { display:flex; gap:4px; align-items:center; margin-bottom:4px; }
   .series .row input[type=text] { flex:1; min-width:0; }
   input[type=color] { width:28px; height:24px; padding:0; }
+  #pen { width:14px; height:14px; border:1px solid var(--line); }
+  #pen.none, .cl.none::-webkit-color-swatch { background:repeating-linear-gradient(45deg, var(--line) 0 2px, transparent 2px 5px) !important; }
+  .cl.none::-moz-color-swatch { background:repeating-linear-gradient(45deg, var(--line) 0 2px, transparent 2px 5px) !important; }
+  /* hidden series: display only */
+  .headrow { display:flex; align-items:center; justify-content:space-between; }
+  .eye { flex:none; width:28px; height:24px; padding:0; display:flex; align-items:center; justify-content:center; }
+  .eye svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.5; }
+  .eye .slash, .off .eye .open { display:none; } .off .eye .slash { display:inline; } .off .eye { color:var(--warn); border-color:var(--warn); }
+  .series.off { border-style:dashed; } .series.off .nm { color:var(--dim); }
+  #hidden { display:none; flex:none; align-items:center; gap:6px; color:var(--warn); } #hidden.on { display:flex; }
+  #hidden button { padding:0 6px; font-size:12px; line-height:18px; }
   .kbd { font-family: ui-monospace, monospace; font-size:11px; color:var(--dim); }
   .res td { font-family: ui-monospace, monospace; font-size:11px; }
   label.chk { display:flex; gap:6px; align-items:center; margin:4px 0; }
@@ -118,7 +131,8 @@
     </div>
     <div id="calmsg" class="muted" style="margin-top:4px"></div></div>
 
-    <select id="pick" title="The series clicks go to (, and . switch)"></select>
+    <div id="pickbox"><span id="pen"></span><select id="pick" title="The series clicks go to (, and . switch)"></select>
+    <button class="solo" title="Draw only the series you're tracing; the others can't be clicked or dragged, and still save (H)">Hide others</button></div>
     <button id="morebtn" title="Series names, colours and kinds, snapping, review, every step, keys">More</button>
     <div id="more">
     <div id="head"><h1 id="title">pawtrace digitize</h1>
@@ -130,7 +144,8 @@
       <div id="steps"></div>
     </div>
 
-    <div id="seriesbox"><h2>Series</h2>
+    <div id="seriesbox"><div class="headrow"><h2>Series</h2>
+    <button class="solo" title="Draw only the series you're tracing; the others can't be clicked or dragged, and still save (H)">Hide others</button></div>
     <div id="series"></div>
     <button id="addseries">+ series (N)</button></div>
 
@@ -162,7 +177,8 @@
       Del delete · arrows nudge (Shift ×10) · X clear err bar<br>
       Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+S save<br>
       pinch / Ctrl+wheel zoom · two-finger scroll pans · + − zoom · 0 fit<br>
-      N new series · , . prev/next series · double-click a bar point: label
+      N new series · , . prev/next series · H hide the others<br>
+      double-click a bar point: label
     </div></div>
     </div>
     <div id="savebox"><button class="primary" id="save" title="Ctrl+S">Save</button>
@@ -170,7 +186,7 @@
   </div>
   <div id="stage"><canvas id="view"></canvas><canvas id="loupe" width="150" height="150"></canvas></div>
   <div id="cmp"></div>
-  <div id="status"><span id="st-tool"></span><span id="st-pos"></span><span id="st-msg"></span>
+  <div id="status"><span id="st-tool"></span><span id="hidden"><span id="hiddentext"></span><button id="showall">Show all</button></span><span id="st-pos"></span><span id="st-msg"></span>
     <span id="layoutctl"><button data-lay="auto">Auto</button><button data-lay="side" title="Menu beside the figure, on the window's side of the screen">Side</button><button data-lay="bar" title="Menu in a bar under the figure">Bar</button></span></div>
 </div>
 <!-- densk-core overlay-scrollbars.js, Copyright 2026 nynxlabs LLC, Apache-2.0; written by web/digitize-scrollbars.ts -->
@@ -212,7 +228,6 @@ if (EMBED) {
 }
 history.replaceState(null, "", location.pathname + QUERY);
 const $ = (s) => document.querySelector(s);
-const PALETTE = [[214,39,40],[31,119,180],[44,160,44],[255,127,14],[148,103,189],[140,86,75],[227,119,194],[23,190,207]];
 const CAL_KEYS = ["x1","x2","y1","y2"];
 
 let SESSION = null;
@@ -275,8 +290,78 @@ function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); res
 function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()); dirty = true; touch(); }
 const active = () => S.series[S.active];
 function newSeries(name, kind, color) {
-  const i = S.series.length;
-  return { name: name || "series" + (i + 1), kind: kind || "curve", color: color || [...PALETTE[i % PALETTE.length], 255], labels: "", points: [] };
+  return { name: name || "series" + (S.series.length + 1), kind: kind || "curve", color: color || null, labels: "", points: [] };
+}
+
+// ---------------------------------------------------------------- pen colours: the figure's own
+// A series is drawn in the colour of the line it's traced on, read from the pixels under its points, so it can't
+// look like another line's. A colour picked by hand (s.picked) wins; before the first point there is none.
+const NO_INK = [128, 128, 128, 255];
+let paper = [255, 255, 255];  // the figure's background: its most common colour
+const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+function findPaper() {
+  const n = new Map(), d = pix.data, step = 4 * Math.max(1, Math.floor(d.length / 4 / 200000));
+  let best = 0;
+  for (let o = 0; o < d.length; o += step) {
+    if (d[o + 3] < 128) continue;
+    const k = (d[o] >> 3) << 10 | (d[o + 1] >> 3) << 5 | d[o + 2] >> 3, c = (n.get(k) || 0) + 1;
+    n.set(k, c); if (c > best) { best = c; paper = [d[o], d[o + 1], d[o + 2]]; }
+  }
+}
+// The line's colour at a click: the strongest one close by, strong colours before black (axes, outlines, text).
+function inkAt(p, R) {
+  const W = pix.width, H = pix.height, cx = Math.floor(p[0]), cy = Math.floor(p[1]), d = pix.data;
+  let best = null, top = -Infinity;
+  for (let y = Math.max(0, cy - R); y <= Math.min(H - 1, cy + R); y++) for (let x = Math.max(0, cx - R); x <= Math.min(W - 1, cx + R); x++) {
+    const o = (y * W + x) * 4, c = [d[o], d[o + 1], d[o + 2]], far = apart(c, paper);
+    if (d[o + 3] < 128 || far < 60) continue;
+    const score = far + 2 * (Math.max(...c) - Math.min(...c)) - 40 * Math.hypot(x - cx, y - cy);
+    if (score > top) { top = score; best = c; }
+  }
+  return best;
+}
+/** The colour most of a series' points sit on (a crossing or a stray click doesn't change it), or null. */
+function inkOf(s) {
+  if (!pix) return null;
+  const groups = [], every = Math.ceil(s.points.length / 60);
+  for (let i = 0; i < s.points.length; i += every) {
+    const c = inkAt(s.points[i].px, 2) || inkAt(s.points[i].px, 8); if (!c) continue;
+    const g = groups.find((q) => apart(q.c, c) < 70); if (g) g.n++; else groups.push({ c, n: 1 });
+  }
+  return groups.length ? [...groups.reduce((a, b) => b.n > a.n ? b : a).c, 255] : null;
+}
+const penOf = (s) => (s.picked && s.color) || inkOf(s) || s.color;  // null: not known yet
+
+// ---------------------------------------------------------------- hiding series: what's drawn and can be grabbed, nothing else
+// Saving, the preview and undo never look at this. Kept for this tab (a reload too), not in the draft or the file.
+const HIDE_KEY = "pawtrace.digitize.hidden:" + location.pathname;
+let solo = false, hidden = new Set();  // solo: only the active series; hidden: names switched off one by one
+try { const v = JSON.parse(sessionStorage.getItem(HIDE_KEY)); if (v) { solo = !!v.solo; hidden = new Set(v.names); } } catch (_) { /* no storage: this page only */ }
+const shown = (i) => !hidden.has(S.series[i]?.name) && (!solo || i === S.active);
+function hideChanged() {
+  if (sel && !shown(sel.s)) sel = null;  // Delete and the arrows must not reach a point nobody sees
+  try { sessionStorage.setItem(HIDE_KEY, JSON.stringify({ solo, names: [...hidden] })); } catch (_) { /* no storage */ }
+  syncSide(); draw();
+}
+function toggleSolo() { solo = !solo; if (solo) hidden.delete(active()?.name); hideChanged(); }
+function toggleEye(i) {
+  const name = S.series[i].name;
+  if (shown(i)) hidden.add(name);
+  else {
+    if (solo && i !== S.active) { solo = false; S.series.forEach((s, j) => { if (j !== S.active) hidden.add(s.name); }); }  // this one too, the rest stay hidden
+    hidden.delete(name);
+  }
+  hideChanged();
+}
+function showAll() { solo = false; hidden.clear(); hideChanged(); }
+/** Clicks go to this series from now on, so it shows. */
+function activate(i) { S.active = i; sel = null; hidden.delete(active()?.name); hideChanged(); }
+function syncHidden() {
+  const off = S.series.filter((_, i) => !shown(i)), n = off.reduce((a, s) => a + s.points.length, 0);
+  document.querySelectorAll(".solo").forEach((b) => { b.classList.toggle("on", solo); b.setAttribute("aria-pressed", solo); });
+  $("#hidden").classList.toggle("on", off.length > 0);
+  $("#hiddentext").textContent = `${off.length} series hidden (${n} point${n === 1 ? "" : "s"} kept)`;
+  $("#hidden").title = `Not drawn, but still there and still saved: ${off.map((s) => s.name).join(", ")}`;
 }
 
 // ---------------------------------------------------------------- draft: the clicks not saved yet, kept on the server
@@ -420,11 +505,12 @@ function draw() {
   // original points (review)
   if ($("#showghost").checked) {
     ctx.strokeStyle = "rgba(128,128,128,0.9)"; ctx.lineWidth = 1;
-    for (const pts of Object.values(ghosts)) for (const p of pts) { const [x, y] = toScr(p); ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.stroke(); }
+    for (const [name, pts] of Object.entries(ghosts)) if (!S.series.some((s, i) => s.name === name && !shown(i))) for (const p of pts) { const [x, y] = toScr(p); ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.stroke(); }
   }
   // series
   S.series.forEach((s, si) => {
-    const isAct = si === S.active, col = s.color, pts = s.points;
+    if (!shown(si)) return;
+    const isAct = si === S.active, col = penOf(s) || NO_INK, pts = s.points;
     if (s.kind === "curve" && pts.length > 1) {
       const order = pts.map((p, i) => [toData(p.px)?.[0] ?? p.px[0], i]).sort((a, b) => a[0] - b[0]);
       ctx.strokeStyle = rgb(col, isAct ? 0.9 : 0.5); ctx.lineWidth = 1.2; ctx.beginPath();
@@ -437,7 +523,7 @@ function draw() {
         ctx.strokeStyle = rgb(col, 0.9); ctx.lineWidth = 1.2; ctx.beginPath();
         ctx.moveTo(x, y - dy); ctx.lineTo(x, y + dy); ctx.moveTo(x - 4, y + dy); ctx.lineTo(x + 4, y + dy); ctx.moveTo(x - 4, y - dy); ctx.lineTo(x + 4, y - dy); ctx.stroke();
       }
-      ctx.fillStyle = rgb(col, isAct ? 1 : 0.6); ctx.strokeStyle = "#fff"; ctx.lineWidth = 1;
+      ctx.fillStyle = rgb(col); ctx.strokeStyle = "#fff"; ctx.lineWidth = isAct ? 2 : 1.5;  // the white ring sets it off from its own line
       ctx.beginPath();
       if (s.kind === "scatter") ctx.rect(x - 3.5, y - 3.5, 7, 7); else if (s.kind === "bars") { ctx.moveTo(x - 6, y); ctx.lineTo(x + 6, y); ctx.lineTo(x, y + 6); ctx.closePath(); } else ctx.arc(x, y, 3.5, 0, 7);
       ctx.fill(); ctx.stroke();
@@ -558,28 +644,34 @@ function syncSide() {
   const box = $("#series"); box.innerHTML = "";
   S.series.forEach((s, i) => {
     const d = document.createElement("div");
-    d.className = "series" + (i === S.active ? " active" : "");
-    const hex = "#" + s.color.slice(0, 3).map((v) => v.toString(16).padStart(2, "0")).join("");
+    d.className = "series" + (i === S.active ? " active" : "") + (shown(i) ? "" : " off");
+    const pen = penOf(s), hex = "#" + (pen || NO_INK).slice(0, 3).map((v) => v.toString(16).padStart(2, "0")).join("");
     d.innerHTML = `<div class="row"><input type="text" class="nm" value="${esc(s.name)}" title="series name">
-      <input type="color" class="cl" value="${hex}"></div>
+      <input type="color" class="cl${pen ? "" : " none"}" value="${hex}" title="${s.picked ? "colour picked by hand" : pen ? "the figure's colour under this series' points; click to pick another" : "takes the line's colour at the first point"}">
+      <button class="eye" title="${shown(i) ? "Hide this series (it still saves)" : "Hidden, still saved. Show it"}" aria-pressed="${!shown(i)}"><svg viewBox="0 0 16 16"><path d="M1 8Q8 0 15 8Q8 16 1 8Z"/><circle class="open" cx="8" cy="8" r="2"/><path class="slash" d="M2 14L14 2"/></svg></button></div>
       <div class="row"><select class="kd"><option>curve</option><option>scatter</option><option>bars</option></select>
-      <span class="muted">${s.points.length} pts${SESSION?.focus === s.name ? " · this reference" : ""}</span>
+      <span class="muted">${s.points.length} pts${shown(i) ? "" : " · hidden"}${SESSION?.focus === s.name ? " · this reference" : ""}</span>
       <button class="rm" title="delete series" style="margin-left:auto">✕</button></div>
       <div class="row lb" style="display:${s.kind === "bars" ? "flex" : "none"}"><input type="text" class="labels" placeholder="bar labels, comma separated" value="${esc(s.labels || "")}"></div>`;
     d.querySelector(".kd").value = s.kind;
-    d.addEventListener("pointerdown", () => { if (S.active !== i) { S.active = i; sel = null; syncSide(); draw(); } });
-    d.querySelector(".nm").addEventListener("change", (e) => { pushUndo(); s.name = e.target.value.trim() || s.name; syncSide(); schedulePreview(); });
-    d.querySelector(".cl").addEventListener("change", (e) => { pushUndo(); const v = e.target.value; s.color = [1, 3, 5].map((j) => parseInt(v.slice(j, j + 2), 16)).concat(255); draw(); });
+    d.addEventListener("pointerdown", () => { if (S.active !== i) activate(i); });
+    d.querySelector(".eye").addEventListener("pointerdown", (e) => e.stopPropagation());  // hiding a series doesn't switch to it
+    d.querySelector(".eye").addEventListener("click", () => toggleEye(i));
+    d.querySelector(".nm").addEventListener("change", (e) => { pushUndo(); const was = s.name; s.name = e.target.value.trim() || was; if (hidden.delete(was)) hidden.add(s.name); hideChanged(); schedulePreview(); });
+    d.querySelector(".cl").addEventListener("change", (e) => { pushUndo(); const v = e.target.value; s.color = [1, 3, 5].map((j) => parseInt(v.slice(j, j + 2), 16)).concat(255); s.picked = true; syncSide(); draw(); });
     d.querySelector(".kd").addEventListener("change", (e) => { pushUndo(); s.kind = e.target.value; syncSide(); draw(); });
     d.querySelector(".labels").addEventListener("change", (e) => { pushUndo(); s.labels = e.target.value; });
     d.querySelector(".rm").addEventListener("click", (e) => {
       e.stopPropagation(); if (s.points.length && !confirm(`Delete series ${s.name} (${s.points.length} points)?`)) return;
-      pushUndo(); S.series.splice(i, 1); if (!S.series.length) S.series.push(newSeries()); S.active = Math.min(S.active, S.series.length - 1); sel = null; syncSide(); draw(); schedulePreview();
+      pushUndo(); S.series.splice(i, 1); if (!S.series.length) S.series.push(newSeries()); hidden.delete(s.name); activate(Math.min(S.active, S.series.length - 1)); schedulePreview();
     });
     box.appendChild(d);
   });
-  $("#pick").innerHTML = S.series.map((s, i) => `<option value="${i}">${esc(s.name)} · ${s.points.length} pts</option>`).join("") + '<option value="new">+ new series</option>';
+  $("#pick").innerHTML = S.series.map((s, i) => `<option value="${i}">${esc(s.name)} · ${s.points.length} pts${shown(i) ? "" : " · hidden"}</option>`).join("") + '<option value="new">+ new series</option>';
   $("#pick").value = S.active;
+  const pen = active() && penOf(active());
+  $("#pen").className = pen ? "" : "none"; $("#pen").style.background = pen ? rgb(pen) : ""; $("#pen").title = pen ? "the colour this series is drawn in" : "takes the line's colour at the first point";
+  syncHidden();
   document.querySelectorAll("[data-tool]").forEach((b) => b.classList.toggle("on", b.dataset.tool === tool && !pickMode));
   $("#pickcolor").classList.toggle("on", pickMode);
   $("#snapopts").style.display = $("#snap").checked ? "block" : "none";
@@ -654,7 +746,7 @@ $("#stepprev").addEventListener("click", () => stepBy(-1));
 $("#stepnext").addEventListener("click", () => stepBy(1));
 $("#steptext").addEventListener("click", () => { const st = stepList(); if (st.length) stepClick(st[stepAt(st)]); });
 $("#pick").addEventListener("change", (e) => {
-  if (e.target.value === "new") addSeries(); else { S.active = +e.target.value; sel = null; syncSide(); draw(); }
+  if (e.target.value === "new") addSeries(); else activate(+e.target.value);
   e.target.blur();  // the shortcuts work again
 });
 function renderSteps() {
@@ -676,7 +768,7 @@ function renderSteps() {
 function startTracing() {
   if (SESSION?.mode === "review") { setTool("edit"); msg("Axes set: the existing points are placed. Drag any that are off.", "okc"); return; }
   const g = SESSION?.guide;
-  if (g) { const i = S.series.findIndex((s) => g.series.some((q) => q.name === s.name) && s.points.length < 2); if (i >= 0) { S.active = i; sel = null; } }
+  if (g) { const i = S.series.findIndex((s) => g.series.some((q) => q.name === s.name) && s.points.length < 2); if (i >= 0) activate(i); }
   setTool("add"); draw();
   msg(`Axes set. Now click along ${g ? (g.series.find((q) => q.name === active()?.name)?.trace || active()?.name) : active()?.name}. (C goes back to the axes.)`, "okc");
 }
@@ -684,7 +776,7 @@ const tickText = (v) => String(v).replace(/e([+-]?)0*(\d)/, "e$1$2");
 function stepClick(x) {
   if (x.id === "find") { if (SESSION.image.view) zoomBox(SESSION.image.view); else fit(); return; }
   if (CAL_KEYS.includes(x.id)) { setTool("calib"); calNext = x.id; syncSide(); return; }
-  if (x.id.startsWith("series:")) { const i = S.series.findIndex((s) => s.name === x.id.slice(7)); if (i >= 0) { S.active = i; sel = null; } setTool("add"); draw(); return; }
+  if (x.id.startsWith("series:")) { const i = S.series.findIndex((s) => s.name === x.id.slice(7)); if (i >= 0) activate(i); setTool("add"); return; }
   if (x.id === "check") { setTool("edit"); return; }
   if (x.id === "mark") { openMore(true); $("#reviewed").focus(); return; }
   if (x.id === "save") { save(); return; }
@@ -790,7 +882,7 @@ function snap(p) {
 function hit(sx, sy, onlyActive) {
   let best = null, bd = 9;
   S.series.forEach((s, si) => {
-    if (onlyActive && si !== S.active) return;
+    if (!shown(si) || (onlyActive && si !== S.active)) return;
     s.points.forEach((p, i) => { const [x, y] = toScr(p.px), d = Math.hypot(x - sx, y - sy); if (d < bd) { bd = d; best = { s: si, i }; } });
   });
   return best;
@@ -850,7 +942,7 @@ function endPointer(e) {
   if (d.moved && d.type !== "pan") touch();
   if (d.type === "pinch") return;
   if (d.type === "point") {
-    if (d.moved) { const p = S.series[d.h.s].points[d.h.i]; const s = snap(p.px); p.px = s.px; p.snapped = s.snapped; schedulePreview(); }
+    if (d.moved) { const p = S.series[d.h.s].points[d.h.i]; const s = snap(p.px); p.px = s.px; p.snapped = s.snapped; syncSide(); schedulePreview(); }
     else undoStack.pop();  // a plain click on a point only selects it
     draw(); return;
   }
@@ -885,6 +977,7 @@ function click(p) {
     row.focus({ preventScroll: true }); row.select(); return;
   }
   const s = active(); if (!s) return;
+  if (tool !== "edit" && !shown(S.active)) { hidden.delete(s.name); hideChanged(); }  // no point lands unseen
   if (tool === "add") {
     const sn = snap(p), pt = { px: sn.px, snapped: sn.snapped, src: null };
     if (s.kind === "bars") {
@@ -926,7 +1019,12 @@ document.addEventListener("keydown", (e) => {
   if (tools[key]) { setTool(tools[key]); return; }
   if (key === "p") { pickMode = !pickMode; if (pickMode) $("#snap").checked = true; syncSide(); return; }
   if (key === "n") { addSeries(); return; }
-  if (key === "," || key === ".") { if (S.series.length) { S.active = (S.active + (key === "." ? 1 : -1) + S.series.length) % S.series.length; sel = null; syncSide(); draw(); } return; }
+  if (key === "h") { if (!e.repeat) toggleSolo(); return; }
+  if (key === "," || key === ".") {  // past the ones switched off one by one
+    const n = S.series.length, d = key === "." ? 1 : n - 1;
+    for (let j = 1, i = (S.active + d) % n; j < n; j++, i = (i + d) % n) if (!hidden.has(S.series[i].name)) { activate(i); break; }
+    return;
+  }
   if (key === "0") { fit(); return; }
   if (key === "+" || key === "=") { const r = cv.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, 1.25); return; }
   if (key === "-") { const r = cv.getBoundingClientRect(); zoomAt(r.width / 2, r.height / 2, 0.8); return; }
@@ -949,7 +1047,9 @@ document.querySelectorAll(".cal-row").forEach((row) => {
 $("#xscale").addEventListener("change", (e) => { pushUndo(); S.cal.xs = e.target.value; syncSide(); draw(); afterCal(); });
 $("#yscale").addEventListener("change", (e) => { pushUndo(); S.cal.ys = e.target.value; syncSide(); draw(); afterCal(); });
 document.querySelectorAll("[data-tool]").forEach((b) => b.addEventListener("click", () => setTool(b.dataset.tool)));
-function addSeries() { pushUndo(); S.series.push(newSeries(null, active()?.kind)); S.active = S.series.length - 1; sel = null; syncSide(); draw(); }
+function addSeries() { pushUndo(); S.series.push(newSeries(null, active()?.kind)); activate(S.series.length - 1); }
+document.querySelectorAll(".solo").forEach((b) => b.addEventListener("click", () => { toggleSolo(); b.blur(); }));  // the shortcuts go on working
+$("#showall").addEventListener("click", showAll);
 $("#addseries").addEventListener("click", addSeries);
 $("#snap").addEventListener("change", syncSide);
 $("#pickcolor").addEventListener("click", () => { pickMode = !pickMode; syncSide(); });
@@ -996,7 +1096,7 @@ $("#replace").addEventListener("click", async () => {
 let previewTimer = null;
 function schedulePreview() { if (dirty) touch(); if (SESSION?.mode !== "review") return; clearTimeout(previewTimer); previewTimer = setTimeout(preview, 500); }
 function payload() {
-  const series = S.series.map((s) => ({ name: s.name, kind: s.kind, color: s.color, points: s.points.map((p) => {
+  const series = S.series.map((s) => ({ name: s.name, kind: s.kind, color: penOf(s), points: s.points.map((p) => {
     const o = { px: p.px }; if (p.label != null) o.label = p.label; if (p.err_px) o.err_px = p.err_px; if (p.src != null) o.src = p.src; if (p.moved) o.moved = true; if (p.snapped) o.snapped = true; return o; }) }));
   const used = S.series.some((s) => s.points.some((p) => p.snapped));
   return { state: { calibration: calJson(), series }, image_size: [img.naturalWidth, img.naturalHeight],
@@ -1098,7 +1198,7 @@ window.addEventListener("resize", resize);  // the pixel ratio; sizes come from 
   startLayout();
   img.onload = () => {
     const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
-    const cc = c.getContext("2d", { willReadFrequently: true }); cc.drawImage(img, 0, 0); pix = cc.getImageData(0, 0, c.width, c.height);
+    const cc = c.getContext("2d", { willReadFrequently: true }); cc.drawImage(img, 0, 0); pix = cc.getImageData(0, 0, c.width, c.height); findPaper();
     zoomBox(regionBox()); applyLayout();
     if (D) {  // carry on where the other window (or this one, before a reload) was
       const v = D.state.view;
