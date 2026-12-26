@@ -335,6 +335,9 @@ def _series_entry(
         "src": [src[i] for i in order],
         "snapped": [snapped[i] for i in order],
     }
+    was = [p.get("was") if isinstance(p.get("was"), str) else None for p in points]
+    if any(was):  # which point of an agent's trace each one is (digitize.signoff)
+        entry["meta"]["was"] = [was[i] for i in order]
     return entry, any(snapped)
 
 

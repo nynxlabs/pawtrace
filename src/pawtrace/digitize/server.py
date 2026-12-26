@@ -29,7 +29,8 @@ from ..localweb import TOKEN_HEADER, GuardedHandler, new_token
 from ..data import Series
 from ..project import folder_lock
 from .checks import run_checks
-from .draft import Drafter, DraftError, clean_axes, clean_series, draft_of, make_draft, refusal
+from .draft import Drafter, DraftError, clean_axes, clean_series, draft_of, draft_state, make_draft, refusal
+from . import signoff
 from .core import (
     Calibration,
     DigitizeError,
@@ -157,11 +158,21 @@ class Session:
     # then on every save says so and counts for nothing until a person marks it reviewed. Never unset.
     ai: dict[str, Any] | None = None
     ai_job: dict[str, Any] | None = None  # the last request: {id, state: running|done|failed, result?, error?}
+    base: signoff.Base | None = None  # an agent's trace this session works on, as the agent left it
+    last_review: dict[str, Any] | None = None  # the review in the file, once a person's
     conflict: Path | None = None  # where this session's version went when ``out`` had changed
 
     def __post_init__(self) -> None:
         if self.opened == "":
             self.opened = file_state(self.out)
+        if self.last_review is None and self.base and self._signed():
+            self.last_review = self.previous["meta"].get("review")  # type: ignore[index]
+
+    def _signed(self) -> bool:
+        """A person signed off the file this session opened, and the page shows it."""
+        from ..provenance import signed_off  # noqa: PLC0415
+
+        return bool(self._preload() and signed_off(self.previous))
 
     # -- what the page loads ---------------------------------------------------
     def describe(self) -> dict[str, Any]:
@@ -183,15 +194,19 @@ class Session:
 
     # -- a model's draft ---------------------------------------------------------
     def _ai_view(self) -> dict[str, Any]:
-        from ..provenance import signed_off  # noqa: PLC0415
-
         return {
             "on": self.drafter is not None and self.mode == "new",
             "refused": refusal(self.project, self.paper, self.drafter.local) if self.drafter and self.mode == "new" else None,
             "local": bool(self.drafter and self.drafter.local),
-            "made": self.ai, "reviewed": bool(self.ai and self._preload() and signed_off(self.previous)),
-            "agent": self.agent, "job": self.ai_job,
+            "made": self.ai, "reviewed": bool((self.ai or self.base) and self._signed()),
+            "agent": self.agent, "job": self.ai_job, "base": self._base_view(),
         }
+
+    def _base_view(self) -> dict[str, Any] | None:
+        """What the page compares its points to, to know whether anything changed."""
+        b = self.base
+        return b and {"began_as": b.began_as, "axes": b.axes, "edited": bool(b.earlier), "series": {
+            n: {"kind": e["kind"], "n": len(e["y"]), "px": e["px"], "err": e["err"], "label": e["label"]} for n, e in b.series.items()}}
 
     def _no_trace_yet(self) -> None:
         if self.out.exists() and not draft_of(load_document(self.out)):
@@ -213,11 +228,19 @@ class Session:
         """Ask for a draft and wait for it."""
         drafter = self.may_draft()
         res = make_draft(self.figure.data, self.figure.info.get("view"), axes, series, drafter)
-        self._drafted(res["meta"])
+        self._drafted(res)
         return res
 
-    def _drafted(self, meta: dict[str, Any]) -> None:
+    def _drafted(self, res: dict[str, Any]) -> None:
         self._no_trace_yet()  # a person may have saved one meanwhile
+        meta = res["meta"]
+        doc = build_document(draft_state(res), image=dict(self.figure.info), tool_version=__version__, made_by="agent")
+        doc["meta"]["digitization"].update(method="ai-draft", draft=dict(meta))
+        new = signoff.base_of(doc, {}, self.figure.info.get("sha256"), "ai-draft")
+        new.unsaved = True
+        self.base = signoff.merge(self.base, new)
+        for s in res["series"]:  # as the base has them: in its order, each point with its id
+            s["points"] = _stored_points(doc["series"][s["name"]], [signoff.was_id(s["name"], i) for i in range(len(s["points"]))])
         earlier = (self.ai or {}).get("series") or []
         self.ai = {**meta, "series": list(dict.fromkeys([*earlier, *meta["series"]]))}
 
@@ -236,7 +259,8 @@ class Session:
             try:
                 res = make_draft(self.figure.data, self.figure.info.get("view"), axes, series, drafter)
                 with lock:
-                    self._drafted(res["meta"])
+                    self._drafted(res)
+                    res["base"] = self._base_view()
                     job.update(result=res, state="done")
             except DigitizeError as exc:
                 job.update(error=str(exc), state="failed")
@@ -288,20 +312,37 @@ class Session:
         for name, obj in (doc.get("series") or {}).items():
             meta = obj.get("meta") or {}
             if self.mode == "review":
-                pts = _placed_points(cal, self.original.get(name), meta.get("px"), meta.get("err_px"))
+                pts = self._tag(name, _placed_points(cal, self.original.get(name), meta.get("px"), meta.get("err_px")))
             else:
-                pts = _stored_points(obj)
+                pts = _stored_points(obj, signoff.ids(self.base, name, obj) if self.base else None)
             if pts is None:
                 continue
             series.append({"name": name, "kind": obj.get("kind", "curve"), "color": obj.get("color_rgba"), "points": pts})
         return {"calibration": dig["calibration"], "series": series, "assist": (dig.get("assist") or {}).get("snap_to_color")}
+
+    def _tag(self, name: str, pts: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+        """Review: say which of the agent's points each placed one is, and whether it already differs from it."""
+        s = self.original.get(name)
+        if not (pts and self.base and s is not None):
+            return pts
+        obj = ((self.previous or {}).get("series") or {}).get(name)
+        if not obj or not obj.get("meta"):
+            obj = {"x": list(s.x) if s.categorical else s.xf.tolist(), "y": s.y.tolist(), "yerr": None if s.yerr is None else s.yerr.tolist()}
+        was, edited = signoff.ids(self.base, name, obj), signoff.edited(self.base, name, obj)
+        for p in pts:
+            i = p["src"]
+            if was[i]:
+                p["was"] = was[i]
+            if edited[i] or (s.yerr is not None and s.yerr[i] > 0 and "err_px" not in p):  # an error bar that can't be drawn here
+                p["edited"] = True
+        return pts
 
     def place(self, calibration: dict[str, Any]) -> dict[str, Any]:
         """Pixel positions of the original series under a calibration (review mode)."""
         cal = Calibration.from_json(calibration)
         out = {}
         for name, s in self.original.items():
-            out[name] = _placed_points(cal, s, None, None)
+            out[name] = self._tag(name, _placed_points(cal, s, None, None))
         return out
 
     # -- saving ----------------------------------------------------------------
@@ -312,7 +353,15 @@ class Session:
         if isinstance(size, list) and len(size) == 2:
             image["width"], image["height"] = int(size[0]), int(size[1])
         reviewer = "agent" if self.agent else "human"
+        accept = bool(body.get("looks_good"))
+        if accept and (self.agent or not self.base):
+            raise DigitizeError("an agent's session can't accept a trace: only a person can say it looks good" if self.agent
+                                else "there's no agent's trace here to accept")
+        done = bool(body.get("reviewed")) or accept
         who = "agent" if self.ai else reviewer
+        if self.base and self.mode == "review":
+            _name_kept(state, {n: {p["src"]: p.get("was") for p in self._tag(n, [{"src": i} for i in range(len(s))]) or []}
+                               for n, s in self.original.items()})
         doc = build_document(state, image=image, by=self.by, assist=body.get("assist"), tool_version=__version__,
                              original=self.original if self.mode == "review" else None, made_by=who)
         if self.ai:
@@ -321,18 +370,40 @@ class Session:
             res = residual(self.original, doc)
             doc = apply_review(doc, original=self.original_info, residual=res, by=self.by, previous=self.previous,
                                reviewer=reviewer)
-            if not body.get("reviewed"):
+            if not done:
                 doc["meta"]["review"]["reviewed_by"] = None
                 doc["meta"]["review"]["complete"] = False
             else:
                 doc["meta"]["review"]["complete"] = True
         elif self.previous is not None:
             doc = carry_history(doc, self.previous)  # carrying on with a saved trace: the old one goes into history
+        if self.base and self.base.unsaved and not self.agent:  # and so does a draft no file holds
+            d = self.base.doc or {}
+            doc["meta"].setdefault("history", []).append(
+                {"replaced": doc["meta"]["digitization"]["date"], "meta": d["meta"], "series": d["series"]})
         if self.ai and self.mode != "review":
-            done = bool(body.get("reviewed"))
             doc["meta"]["review"] = {"reviewed_by": reviewer if done else None, **({"name": self.by} if self.by else {}),
                                      "date": doc["meta"]["digitization"]["date"], "complete": done}
+        if self.base and not self.agent:
+            self._record_signoff(doc, body, done, accept)
         return doc
+
+    def _record_signoff(self, doc: dict[str, Any], body: dict[str, Any], done: bool, accept: bool) -> None:
+        """What the person did with the agent's trace. The numbers are compared here, whatever the page says."""
+        assert self.base is not None
+        ch = signoff.changes(self.base, doc)
+        same = signoff.unchanged(ch)
+        if accept and not same:
+            raise DigitizeError("these aren't the agent's points and axes any more, so they can't be accepted as unchanged: save them as corrected")
+        rev = doc["meta"]["review"]
+        rev.update(began_as=self.base.began_as, changes=ch)
+        if done:
+            rev["outcome"] = "accepted-unchanged" if same else "corrected"
+            last = self.last_review or {}  # a re-save of a finished review doesn't send these again
+            for k, ok in (("spots", _is_spots), ("hidden", _is_names)):
+                v = body.get(k) if ok(body.get(k)) else last.get(k)
+                if v:
+                    rev[k] = v
 
     # -- the compare step (guided figure checks) ----------------------------------------
     def _panel(self) -> Any:
@@ -396,11 +467,15 @@ class Session:
                                    "folder. Open the figure again to carry on from the one you want.")
             write_document(self.out, doc)
             self.opened = file_state(self.out)
+        rev = doc["meta"].get("review") or {}
+        self.last_review = rev if rev.get("complete") else None
         info = {
             "path": str(self.out),
             "series": {k: v["n"] for k, v in doc["series"].items()},
             "reviewed": bool((doc["meta"].get("review") or {}).get("complete")),
         }
+        if rev.get("changes"):
+            info.update(outcome=rev.get("outcome"), changes=rev["changes"])
         if self.mode == "review":
             info["residual"] = doc["meta"]["review"]["residual"]
         self.saves.append(info)
@@ -418,7 +493,23 @@ def _series_json(s: Series) -> dict[str, Any]:
     }
 
 
-def _stored_points(obj: dict[str, Any]) -> list[dict[str, Any]] | None:
+def _name_kept(state: dict[str, Any], was: dict[str, dict[int, str | None]]) -> None:
+    """Points a review kept (``src``) that don't say which of the agent's points they are."""
+    for s in state.get("series") or []:
+        for p in s.get("points") or []:
+            if p.get("src") is not None and not p.get("was"):
+                p["was"] = was.get(s.get("name"), {}).get(p["src"])
+
+
+def _is_spots(v: Any) -> bool:
+    return isinstance(v, dict) and set(v) == {"flagged", "opened"} and all(type(n) is int and n >= 0 for n in v.values())
+
+
+def _is_names(v: Any) -> bool:
+    return isinstance(v, list) and all(isinstance(n, str) for n in v)
+
+
+def _stored_points(obj: dict[str, Any], was: list[str | None] | None = None) -> list[dict[str, Any]] | None:
     """A saved series' points as clicked (``meta.px``), for carrying on with an earlier trace."""
     meta = obj.get("meta") or {}
     px, err = meta.get("px"), meta.get("err_px") or []
@@ -432,6 +523,8 @@ def _stored_points(obj: dict[str, Any]) -> list[dict[str, Any]] | None:
             q["label"] = xs[i]
         if i < len(err) and err[i]:
             q["err_px"] = err[i]
+        if was and was[i]:
+            q["was"] = was[i]
         pts.append(q)
     return pts
 

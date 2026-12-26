@@ -352,7 +352,7 @@ def _refuse_draft(doc: dict[str, Any]) -> None:
     from ..provenance import signed_off  # noqa: PLC0415
 
     if draft_of(doc) and not signed_off(doc):
-        raise GuideError("this trace started as an AI draft: check it over the figure, tick mark reviewed and save. "
+        raise GuideError("this trace started as an AI draft: check it over the figure, then click Looks good (or Save, review done). "
                          "Until then it counts for nothing, so there's nothing to compare")
 
 

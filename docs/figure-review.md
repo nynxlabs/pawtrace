@@ -32,7 +32,7 @@ gates:
   for the number a by-eye reading gave (the guided check's suggestions start from it).
   `source:` isn't part of the gates hash.
 - **the file wins:** a curves-json file saved by `pawtrace digitize` records who made it and
-  whether a person reviewed it (`meta.review.reviewed_by: human`, *mark reviewed* ticked).
+  whether a person reviewed it (`meta.review.reviewed_by: human`, with the review finished).
   A file whose numbers changed after that save counts as unchecked again.
 - **states:** `text`, `human` (a person made it: a `pawtrace digitize` file of theirs, or
   `by: human` in the YAML, which only a person writes), `reviewed` (an agent made it, a person

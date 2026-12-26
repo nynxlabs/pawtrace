@@ -12,8 +12,10 @@ from .. import rights as rts
 from ..localweb import announce, run_open_cmd, stop_on_sigterm
 from ..panel import Panel, PanelError
 from ..project import Project, ProjectError
+from ..provenance import document_record
 from ..spec import Paper
 from .core import DigitizeError, load_document, sha256_file
+from . import signoff
 from .draft import Drafter, DraftError, draft_of, draft_state, refusal
 from .guide import default_digitization, figure_labels, figure_spec, guide
 from .server import DigitizeServer, Figure, Session, file_state, git_info, load_original
@@ -169,6 +171,7 @@ def build_session(args: Any) -> Session:
         info = {"path": _rel(src, proj.root), "format": fmt, "sha256": sha256_file(src), "git": git_info(src),
                 "series": spec.get("series"), "made_by": _made_by(doc)}
         focus = spec.get("series")
+        began = _agents(doc, spec.get("source"))
         return Session(
             figure=figure, out=out, mode="review", by=args.by, note=note, agent=bool(getattr(args, "agent", False)),
             title=f"check {panel.id} · {ref_name}" + (f" — {label}" if label else ""), original=original, original_info=info,
@@ -177,6 +180,7 @@ def build_session(args: Any) -> Session:
             guide=guide(panel, label, mode="review", focus=focus, series_names=list(original)),
             project=proj, panel_id=panel.id, figure_label=label, name=session_name(proj, paper, label or ref_name),
             paper=paper, image_path=image_path, drafter=drafter, ai=draft_of(doc),
+            base=signoff.base_of(doc, original, figure.info["sha256"], began) if began else None,
         )
 
     if not args.out and not (label and panel is not None):
@@ -208,6 +212,7 @@ def build_session(args: Any) -> Session:
                    guide=guide(panel, label, mode="new") if (panel is not None and label) else None,
                    project=proj, panel_id=panel.id if panel else None, figure_label=label, paper=paper,
                    image_path=image_path, drafter=drafter, ai=draft_of(previous),
+                   base=signoff.base_of(previous, {}, figure.info["sha256"], "ai-draft") if draft_of(previous) else None,
                    name=session_name(proj, paper, label or ref_name or image_path.name))
 
 
@@ -216,6 +221,19 @@ def _rel(path: Path, root: Path) -> str:
         return str(path.resolve().relative_to(root.resolve()))
     except ValueError:
         return path.name
+
+
+def _agents(doc: dict[str, Any] | None, source: Any) -> str | None:
+    """How a trace an agent made began (``ai-draft`` or ``agent-trace``); None for a person's, or when nothing says."""
+    if draft_of(doc):
+        return "ai-draft"
+    rec = document_record(doc) or {}
+    earlier = (((doc or {}).get("meta") or {}).get("review") or {}).get("began_as")
+    if earlier or rec.get("made_by") == "agent":
+        return earlier or "agent-trace"
+    if not rec and isinstance(source, dict) and source.get("from") == "figure" and source.get("by") == "agent":
+        return "agent-trace"  # the file wins; it says nothing here
+    return None
 
 
 def _made_by(doc: dict[str, Any] | None) -> Any:
@@ -288,7 +306,7 @@ def run_draft(args: Any, emit) -> int:
     text = [f"DRAFT, not checked by a person: {info['path']} ({', '.join(f'{k} {v}' for k, v in info['series'].items())})",
             f"  by {m['model']}, effort {m['effort']}" + (f", {m['tokens']} tokens" if m["tokens"] is not None else ""),
             *(f"  not drafted: {p}" for p in got["problems"]), *check_lines(checks),
-            "  it counts for nothing until a person opens it (the same command without --draft), checks it and ticks mark reviewed"]
+            "  it counts for nothing until a person opens it (the same command without --draft), checks it and clicks Looks good, or corrects it and finishes the review"]
     emit({"out": info["path"], "draft": sess.ai, "series": info["series"], "problems": got["problems"], "reviewed": False, **checks}, "\n".join(text))
     return 0
 

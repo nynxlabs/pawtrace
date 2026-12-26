@@ -43,7 +43,7 @@ uv run pawtrace digitize --panel smith2024/fig3 --figure "Fig. 3B"   # guided ch
   its points on the figure once the axes are calibrated, and shows the original points
   under the edited ones. Points you don't move keep their exact values. The page shows the
   residual live (points moved, added and removed, max |dy|, RMS); saving records
-  `meta.review` (`reviewed_by: human` once you tick *mark reviewed*, the date, the
+  `meta.review` (`reviewed_by: human` once you finish the review: *Looks good* or *Save, review done* on an [agent's trace](#ai-drafts-optional), else the *mark reviewed* tick; the date, the
   original's path, format, sha256 and git commit, the residual). A curves-json reference is
   rewritten in place with the previous version in `meta.history`; other formats are saved
   next to it as `<name>.json`, and the command prints the `path:`/`format:` change for
@@ -85,7 +85,7 @@ Only the part of the image the figure's `view` shows goes out, with the tick val
 ```bash
 export PAWTRACE_DRAFT_CMD="python3 /path/to/your_draft_command.py"   # or --draft-cmd; unset it to switch drafting off
 uv run pawtrace digitize --panel smith2024/fig3 --figure "Fig. 3B" --draft  # drafts, saves, says where to look, stops
-uv run pawtrace digitize --panel smith2024/fig3 --figure "Fig. 3B"          # a person opens it, checks it, marks it reviewed
+uv run pawtrace digitize --panel smith2024/fig3 --figure "Fig. 3B"          # a person opens it, checks it, clicks Looks good
 uv run pawtrace digitize fig.png --paper smith2024 --out fig3.json --draft \
     --x-ticks 0,100 --y-ticks 0,1 --trace paper='the blue line'            # a figure no panel describes (negative ticks: --y-ticks=-80,40)
 ```
@@ -104,9 +104,22 @@ uv run pawtrace digitize fig.png --paper smith2024 --out fig3.json --draft \
   description. Never a gate, a threshold, an expected value or an earlier reading. Keep those out of
   the descriptions you write, too.
 - **it stays a draft** on the page and in the file (`meta.digitization.draft`: model, effort, date, tokens,
-  series; `by: agent`) until a person ticks *mark reviewed* and saves. Until then its state is
+  series; `by: agent`) until a person finishes the review (below). Until then its state is
   `pending`: `run`, `import`, `stage freeze` and `prereg freeze` refuse gates that rest on it, and
   the compare step won't open. An `--agent` session can't sign it off. The label stays in the file after the review.
+- **finishing the review** is one button, for an AI draft and for an agent's trace opened with `--review`:
+  - **Looks good** while nothing differs from what the agent left: saves it and marks it reviewed.
+  - **Save, review done** once a point, an axis or a series differs: saves your corrections and marks them
+    reviewed. **Save for later** keeps them without finishing. Undo back to the agent's trace and *Looks good*
+    returns. The view, a pen colour and hidden series aren't changes.
+  - Neither works while a flagged spot hasn't been opened, and series you've hidden are named beside the button.
+  - **Ctrl+S never finishes a review.** It keeps your edits as an unreviewed trace, and does nothing when there's
+    nothing new to save.
+  - The file says which it was, in `meta.review`: `outcome` (`accepted-unchanged` or `corrected`), `changes` (points
+    `moved`, `added`, `removed`, `axes_moved`, and series added, removed or renamed, all against the agent's own version, also
+    when you corrected it over several sessions), `began_as` (`ai-draft` or `agent-trace`), `spots` (flagged, opened)
+    and `hidden`. The server compares the points itself and refuses *Looks good* from an `--agent` session.
+  - Your own trace keeps a plain **Save**; a reference that doesn't say who made it keeps the *mark reviewed* tick.
 - **it never replaces work:** a draft is refused when the output file exists (`--force` doesn't change
   that), fills only empty series and unplaced axis clicks, and is dropped if you save a trace of your own while
   it's on its way. To start over by hand, open the figure with `--force`.

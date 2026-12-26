@@ -52,6 +52,10 @@
   [data-layout=bar] #pickbox { display:flex; order:5; flex:1 1 200px; min-width:0; max-width:330px; gap:4px; align-items:center; }
   [data-layout=bar] #pick { display:block; flex:1 1 60px; min-width:0; } [data-layout=bar] #pen, [data-layout=bar] #pickbox .solo { display:block; flex:none; }
   [data-layout=bar] #morebtn { display:block; order:6; } [data-layout=bar] #save { width:auto; margin:0; padding:3px 10px; }
+  #savewhy { margin-top:6px; color:var(--warn); } #savewhy:empty { display:none; } #savewhy div { margin-bottom:4px; }
+  #save:disabled { opacity:.5; cursor:default; } #savelater { width:100%; margin-top:4px; }
+  [data-layout=bar] #savebox { display:flex; flex-wrap:wrap; gap:6px; align-items:center; } [data-layout=bar] #savewhy { margin:0; display:flex; flex-wrap:wrap; gap:2px 10px; order:-1; }
+  [data-layout=bar] #savewhy:empty { display:none; } [data-layout=bar] #savewhy div { margin:0; } [data-layout=bar] #savelater { width:auto; margin:0; }
   #stage { grid-area:stage; position:relative; overflow:hidden; cursor:crosshair; touch-action:none; }
   #stage.pan { cursor:grab; } #stage.edit { cursor:default; }
   canvas#view { position:absolute; inset:0; width:100%; height:100%; }
@@ -201,7 +205,7 @@ if (EMBED) {
       <label class="chk ghostrow"><input type="checkbox" id="showghost" checked> show original points</label>
       <button id="replace">re-place points from original</button>
       <table class="res" id="restable"></table>
-      <label class="chk"><input type="checkbox" id="reviewed"> mark reviewed</label>
+      <label class="chk" id="tick"><input type="checkbox" id="reviewed"> mark reviewed</label>
     </div>
 
     <button id="quit" style="margin-top:10px; width:100%">Done (stop server)</button>
@@ -211,13 +215,14 @@ if (EMBED) {
       C axes · A add · E edit · B err bar · P pick colour<br>
       click adds · drag a point moves it · drag empty space pans<br>
       Del delete · arrows nudge (Shift ×10) · X clear err bar<br>
-      Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+S save<br>
+      Ctrl+Z undo · Ctrl+Shift+Z / Ctrl+Y redo · Ctrl+S save (never finishes a review)<br>
       pinch / Ctrl+wheel zoom · two-finger scroll pans · + − zoom · 0 fit<br>
       N new series · , . prev/next series · H hide the others<br>
       double-click a bar point: label
     </div></div>
     </div>
-    <div id="savebox"><button class="primary" id="save" title="Ctrl+S">Save</button>
+    <div id="savebox"><div id="savewhy"></div><button class="primary" id="save" title="Ctrl+S">Save</button>
+    <button id="savelater" style="display:none" title="Ctrl+S. Keeps your edits; the trace stays unreviewed">Save for later</button>
     <div id="savemsg" class="muted" style="margin-top:4px"></div></div>
   </div>
   <div id="stage"><canvas id="view"></canvas><canvas id="loupe" width="150" height="150"></canvas></div>
@@ -401,9 +406,9 @@ function syncHidden() {
 let draftRev = 0, edits = 0, sentEdits = 0, held = false, clash = false, draftTimer = null, draftQueue = Promise.resolve(true);
 let missed = false;  // another window sent a newer state while this page loaded
 const draftChan = new BroadcastChannel("pawtrace-draft:" + location.pathname);
-function touch() { edits++; checkSoon(); clearTimeout(draftTimer); if (!held) draftTimer = setTimeout(() => sendDraft(false), 400); }
+function touch() { edits++; checkSoon(); renderSave(); clearTimeout(draftTimer); if (!held) draftTimer = setTimeout(() => sendDraft(false), 400); }
 function draftState(full) {
-  return { cal: S.cal, series: S.series, active: S.active, dirty, saved, placedOnce, aiTaken, tool, calNext, reviewed: $("#reviewed").checked,
+  return { cal: S.cal, series: S.series, active: S.active, dirty, saved, placedOnce, aiTaken, doneKey, seen, tool, calNext, reviewed: $("#reviewed").checked,
            snap: { on: $("#snap").checked, color: $("#snapcolor").value, tol: $("#snaptol").value, rad: $("#snaprad").value },
            view: { k: view.k, at: toImg(stageSize[0] / 2, stageSize[1] / 2), fit: fitBox }, ...(full && { undo: undoStack.slice(-100), redo: redoStack.slice(-100) }) };
 }
@@ -412,7 +417,7 @@ function sendDraft(full) {
   clearTimeout(draftTimer);
   draftQueue = draftQueue.then(async () => {
     if (clash) return false;
-    if (!dirty && !draftRev) return true;  // nothing but what the files already say
+    if (!dirty && !draftRev && !seen.length) return true;  // nothing but what the files already say
     const n = edits;
     try {
       const r = await api("api/draft", { base: draftRev, state: draftState(full) });
@@ -428,7 +433,7 @@ function sendDraft(full) {
 }
 function applyDraft(d) {
   S.cal = d.cal; S.series = d.series; S.active = Math.min(d.active, S.series.length - 1); sel = null;
-  dirty = d.dirty; saved = d.saved; placedOnce = d.placedOnce; aiTaken = d.aiTaken ?? null; tool = d.tool; calNext = d.calNext; pickMode = false;
+  dirty = d.dirty; saved = d.saved; placedOnce = d.placedOnce; aiTaken = d.aiTaken ?? null; doneKey = d.doneKey ?? null; seen = d.seen ?? []; tool = d.tool; calNext = d.calNext; pickMode = false;
   $("#reviewed").checked = d.reviewed;
   $("#snap").checked = d.snap.on; $("#snapcolor").value = d.snap.color; $("#snaptol").value = d.snap.tol; $("#snaprad").value = d.snap.rad;
   if (d.undo) { undoStack = d.undo; redoStack = d.redo; }
@@ -722,7 +727,7 @@ function syncSide() {
   $("#st-tool").textContent = pickMode ? "pick a colour" : { calib: "axes: click " + calNext.toUpperCase(), add: "add to " + (active()?.name || ""), edit: "edit", err: "error bar for " + (active()?.name || "") }[tool] + ($("#snap").checked && !pickMode ? " · snap on" : "");
   $("#stage").className = tool === "edit" ? "edit" : "";
   if (AI) renderAi();
-  renderSteps();
+  renderSteps(); renderSave();
 }
 
 // ---------------------------------------------------------------- guided check: the step list
@@ -742,12 +747,12 @@ function stepList() {
       detail: (tick != null ? `${where}${a.label ? " (" + a.label + ")" : ""}. Its value is filled in; click where the tick mark meets the axis (the loupe helps).`
                             : `${where}${a.label ? " (" + a.label + ")" : ""}. Then type the number printed at that tick.`) + (a.scale === "log" ? " This axis is logarithmic." : "") });
   }
-  if (g.mode === "review") {
+  if (g.mode === "review" && !asks()) {
     const names = g.focus || g.series.map((s) => s.name).join(", ");
     out.push({ id: "check", text: `Check every point of ${names} sits on the figure`, done: $("#reviewed").checked,
       detail: "The existing points appear once the axes are set (grey rings = where they were). Drag any point that's off; Delete removes one, Add (A) adds a missing one." });
     out.push({ id: "mark", text: "Tick “mark reviewed”", done: $("#reviewed").checked, detail: "Only once every point is right: it records that you checked them." });
-  } else {
+  } else if (g.mode !== "review") {
     for (const sg of g.series) {
       const s = S.series.find((q) => q.name === sg.name), n = s ? s.points.length : 0, need = sg.kind === "curve" ? 2 : 1;
       out.push({ id: "series:" + sg.name, done: n >= need, text: `Trace ${sg.trace}`,
@@ -756,12 +761,18 @@ function stepList() {
           : "Click along it: a point on every peak, dip and bend.") + (sg.kind === "bars" ? " Bars: click the top of each bar." : "") });
     }
   }
-  if (AI?.made && g.mode !== "review") {
+  if (asks()) {
+    const st = saveState(), ok = st === "reviewed";
+    out.push({ id: "check", text: "Check every point and the axis clicks", done: ok,
+      detail: "Start with the numbered spots, then go along every line and the four axis clicks: drag what's off, delete what's wrong, add what's missing." });
+    out.push({ id: "finish", done: ok, text: st === "same" ? "Nothing to change? Click “Looks good”" : "Click “Save, review done”",
+      detail: "Only once every point is right: it saves and records that you checked them. Ctrl+S keeps your edits without finishing the review." });
+  } else if (AI?.made && g.mode !== "review") {
     out.push({ id: "check", text: "Check every point of the AI draft", done: $("#reviewed").checked,
       detail: "Start with the numbered spots, then go along every line and the four axis clicks: drag what's off, delete what's wrong, add what's missing." });
     out.push({ id: "mark", text: "Tick “mark reviewed”", done: $("#reviewed").checked, detail: "Only once every point is right. Until then nothing may use this trace." });
   }
-  out.push({ id: "save", text: "Save (Ctrl+S)", done: saved && !dirty, detail: `Writes ${SESSION.out}; save as often as you like.` });
+  if (!asks()) out.push({ id: "save", text: "Save (Ctrl+S)", done: saved && !dirty, detail: `Writes ${SESSION.out}; save as often as you like.` });
   if (g.compare) {
     const left = cmpData ? cmpData.rows.filter((r) => !r.decided).length : g.gates.length;
     out.push({ id: "compare", text: "Compare with the checks", done: !!cmpData && left === 0,
@@ -828,8 +839,9 @@ function stepClick(x) {
   if (CAL_KEYS.includes(x.id)) { setTool("calib"); calNext = x.id; syncSide(); return; }
   if (x.id.startsWith("series:")) { const i = S.series.findIndex((s) => s.name === x.id.slice(7)); if (i >= 0) activate(i); setTool("add"); return; }
   if (x.id === "check") { setTool("edit"); return; }
+  if (x.id === "finish") { $("#save").focus(); return; }
   if (x.id === "mark") { openMore(true); $("#reviewed").focus(); return; }
-  if (x.id === "save") { save(); return; }
+  if (x.id === "save") { keepSave(); return; }
   if (x.id === "compare") openCompare();
 }
 
@@ -934,15 +946,17 @@ function snap(p) {
 let AI = null, flags = [], flagAt = -1, checkRes = null, aiTaken = null, aiTimer = null, checkTimer = null, checkNo = 0, aiSay = "";
 const aiEmpty = () => S.series.filter((s) => !s.points.length);
 function renderAi() {
-  const made = AI?.made, asking = AI?.job?.state === "running", box = $("#aiask");
-  $("#aibox").style.display = AI && (AI.on || made) ? "block" : "none";
+  const made = AI?.made, theirs = made || AI?.base, asking = AI?.job?.state === "running", box = $("#aiask");
+  $("#aibox").style.display = AI && (AI.on || theirs) ? "block" : "none"; $("#aibox h2").textContent = made ? "AI draft" : AI?.base ? "Agent's trace" : "AI draft";
   $("#reviewbox").style.display = SESSION.mode === "review" || made ? "block" : "none";
+  $("#tick").style.display = asks() ? "none" : "";
+  if (asks() && SESSION.mode !== "review") $("#reviewbox").style.display = "none";
   if (SESSION.mode !== "review") for (const e of [$(".ghostrow"), $("#replace"), $("#restable")]) e.style.display = "none";
   let n = $("#ainote");
-  if (made) {
+  if (theirs) {
     if (!n) { n = document.createElement("div"); n.id = "ainote"; n.className = "note"; $("#notes").prepend(n); }
-    const state = AI.agent ? "An agent can't mark it reviewed; a person has to." : $("#reviewed").checked ? (dirty ? "Marked reviewed: save to record it." : "A person has reviewed it.") : "It counts for nothing until you've checked every point, ticked “mark reviewed” and saved.";
-    n.innerHTML = `<b>AI DRAFT</b> of ${esc(made.series.join(", "))} by ${esc(made.model)}, effort ${esc(made.effort)}, ${esc(String(made.date).slice(0, 10))}. ${state}`
+    const state = AI.agent ? "An agent can't mark it reviewed; a person has to." : saveState() === "reviewed" ? "A person has reviewed it." : "It counts for nothing until you've checked every point and finished the review with the save button.";
+    n.innerHTML = (made ? `<b>AI DRAFT</b> of ${esc(made.series.join(", "))} by ${esc(made.model)}, effort ${esc(made.effort)}, ${esc(String(made.date).slice(0, 10))}. ` : "<b>AN AGENT'S TRACE.</b> ") + state
       + (flags.length ? ` <button id="nextflag">Look first: next of ${flags.length} spot${flags.length === 1 ? "" : "s"}</button>` : "");
     $("#nextflag")?.addEventListener("click", () => showFlag((flagAt + 1) % flags.length));
   }
@@ -963,7 +977,7 @@ function renderAi() {
   }
   $("#aisay").textContent = aiSay;
   const list = $("#aiflags"); list.innerHTML = "";
-  if (!made) return;
+  if (!theirs) return;
   if (!checkRes) { list.innerHTML = '<div class="muted">Checking…</div>'; return; }
   if (checkRes.error) list.innerHTML = `<div class="err">The checks couldn't run: ${esc(checkRes.error)}</div>`;
   flags.forEach((f, i) => {
@@ -971,7 +985,7 @@ function renderAi() {
     b.innerHTML = `<b>${i + 1}</b><span>${esc(f.text)}</span>`; b.addEventListener("click", () => showFlag(i)); list.appendChild(b);
   });
   const lines = [];
-  if (!checkRes.error && !flags.length) lines.push("The checks flagged nothing. That doesn't make the draft right: they only look at tick marks and line colour, so check every point.");
+  if (!checkRes.error && !flags.length) lines.push("The checks flagged nothing. That doesn't make the trace right: they only look at tick marks and line colour, so check every point.");
   for (const c of checkRes.checks || []) {
     const what = c.check === "ticks" ? `${c.axis} axis clicks` : c.series;
     if (!c.ran) lines.push(`Not checked: ${what} (${c.why}).`);
@@ -981,9 +995,11 @@ function renderAi() {
   list.insertAdjacentHTML("beforeend", lines.map((t) => `<div class="muted">${esc(t)}</div>`).join(""));
 }
 function showFlag(i) {
+  if (!opened(flags[i])) seen.push(flags[i]);
   flagAt = i; const b = flags[i].box, w = Math.max(b[2] - b[0], 60), h = Math.max(b[3] - b[1], 60), cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2;
   const s = S.series.findIndex((q) => q.name === flags[i].series); if (s >= 0) activate(s);
-  setTool("edit"); zoomBox([cx - w, cy - h, cx + w, cy + h]); fitBox = null; renderAi(); msg(flags[i].text, "err");
+  setTool("edit"); zoomBox([cx - w, cy - h, cx + w, cy + h]); fitBox = null; renderAi(); renderSave(); msg(flags[i].text, "err");
+  clearTimeout(draftTimer); draftTimer = setTimeout(() => sendDraft(false), 400);  // what was looked at survives a reload
 }
 async function askAi() {
   aiSay = "";
@@ -1023,7 +1039,7 @@ function takeAi() {
       s.kind = d.kind; s.points = d.points.map((p) => ({ ...p, snapped: false, src: null }));
     }
     const earlier = AI.made?.series || [];
-    AI.made = { ...r.meta, series: [...new Set([...earlier, ...r.meta.series])] };
+    AI.made = { ...r.meta, series: [...new Set([...earlier, ...r.meta.series])] }; AI.base = r.base; doneKey = null;
     $("#reviewed").checked = false;
     aiSay = r.problems.length ? "Not drafted: " + r.problems.join("; ") : "";
     setTool("edit"); syncSide(); draw(); touch(); runChecks();
@@ -1032,15 +1048,99 @@ function takeAi() {
   renderAi(); renderSteps();
 }
 async function runChecks() {
-  if (!AI?.made) return;
-  const n = ++checkNo;
+  if (!AI?.made && !AI?.base) return;
+  const n = ++checkNo, key = contentKey();
   if (calProblem()) checkRes = { error: calProblem(), flags: [], checks: [] };
   else { try { checkRes = await api("api/checks", { state: payload().state }); } catch (err) { checkRes = { error: err.message, flags: [], checks: [] }; } }
   if (n !== checkNo) return;  // a newer one is on its way
   flags = checkRes.flags; if (flagAt >= flags.length) flagAt = -1;
-  renderAi(); draw();
+  checkedKey = key; if (key !== contentKey()) checkSoon();
+  renderAi(); renderSave(); draw();
 }
-function checkSoon() { if (AI?.made) { clearTimeout(checkTimer); checkTimer = setTimeout(runChecks, 1200); } }
+function checkSoon() { if (AI?.made || AI?.base) { clearTimeout(checkTimer); checkTimer = setTimeout(runChecks, 1200); } }
+
+// ---------------------------------------------------------------- finishing the review of an agent's trace
+// One button, by what's on the page: "Looks good" while it's exactly what the agent left (points, axes, series; not the
+// view, a colour or what's hidden), "Save, review done" once anything differs. Compared, not counted, so undo brings
+// "Looks good" back. The server compares again on saving. A person's own trace never gets here.
+let doneKey = null, checkedKey = null, seen = [], saving = false;  // doneKey: what a person's finished review holds; seen: flags opened
+const asks = () => !!AI?.base && !AI.agent;
+const near = (a, b) => a == null || b == null ? a == b : Math.abs(a[0] - b[0]) <= 0.0051 && Math.abs(a[1] - b[1]) <= 0.0051;
+function contentKey() {
+  const c = S.cal, px = (p) => p && p.map((v) => v.toFixed(2)), val = (v) => v === "" ? "" : parseFloat(v);
+  return JSON.stringify([CAL_KEYS.map((k) => [px(c[k]), val(c[k[0] + "v" + k[1]])]), c.xs, c.ys,
+    S.series.filter((s) => s.points.length).map((s) => [s.name, s.kind, s.points.map((p) => [px(p.px), px(p.err_px) || 0, p.label || 0, p.moved && p.src != null ? 1 : 0])])]);
+}
+function untouched() {
+  const b = AI.base, c = S.cal, traced = S.series.filter((s) => s.points.length);
+  if (b.edited || traced.length !== Object.keys(b.series).length) return false;
+  if (b.axes) for (const k of CAL_KEYS) {
+    const a = b.axes[k[0]], q = a.points[+k[1] - 1];
+    if (!near(c[k], q.px) || parseFloat(c[k[0] + "v" + k[1]]) !== q.value || c[k[0] + "s"] !== (a.scale || "linear")) return false;
+  }
+  return traced.every((s) => {
+    const o = b.series[s.name]; if (!o || o.kind !== s.kind || o.n !== s.points.length) return false;
+    const ids = new Set();
+    return s.points.every((p) => {
+      if (!p.was || p.edited || ids.has(p.was)) return false;
+      ids.add(p.was);
+      if (SESSION.mode === "review") return !p.moved;  // untouched points follow the axes and keep their numbers
+      const i = parseInt(p.was); if (p.was !== i + "@" + s.name) return false;
+      return near(p.px, o.px[i]) && near(p.err_px, o.err[i]) && (s.kind !== "bars" || p.label === o.label[i]);
+    });
+  });
+}
+/** own: a person's trace (or an agent's session); axes: not set yet; same / changed: against the agent's; reviewed: finished, as it is now. */
+function saveState() {
+  if (!asks()) return "own";
+  if (calProblem()) return "axes";
+  return doneKey && doneKey === contentKey() ? "reviewed" : untouched() ? "same" : "changed";
+}
+/** Whether a flag was opened, as it is now or before an edit nearby shifted it. */
+const opened = (f) => seen.some((q) => q.kind === f.kind && q.series === f.series && q.click === f.click && q.box[0] < f.box[2] && f.box[0] < q.box[2] && q.box[1] < f.box[3] && f.box[1] < q.box[3]);
+const unopened = () => flags.filter((f) => !opened(f));
+const unseenSeries = () => S.series.filter((s, i) => s.points.length && !shown(i)).map((s) => s.name);
+/** What stands in the way of finishing the review, or null. */
+function notYet() {
+  if (!checkRes || checkedKey !== contentKey()) return "Checking for spots to look at…";
+  const n = unopened().length;
+  return n ? `${n} flagged spot${n === 1 ? "" : "s"} not opened yet.` : null;
+}
+function renderSave() {
+  if (!SESSION || !AI) return;
+  const st = saveState(), b = $("#save"), why = $("#savewhy"), finish = st === "same" || st === "changed", stop = finish ? notYet() : null;
+  b.textContent = { own: "Save", axes: "Save", same: "Looks good", changed: "Save, review done", reviewed: dirty ? "Save" : "Reviewed" }[st];
+  b.title = { same: "Saves it as it is and records that you checked every point (a click only, never Ctrl+S)", changed: "Saves your corrections and records that you checked every point (a click only, never Ctrl+S)",
+    reviewed: dirty ? "Ctrl+S. It stays reviewed" : "Saved and reviewed. Change anything and it can be saved again" }[st] || "Ctrl+S";
+  b.disabled = saving || !!stop || (st === "reviewed" && !dirty);
+  $("#savelater").style.display = finish && (dirty || !saved) ? "" : "none";
+  const names = finish ? unseenSeries() : [], bad = finish && checkRes?.error;
+  const h = (stop ? `<div>${esc(stop)}${unopened().length && checkedKey === contentKey() ? ' <button data-do="flag">Show the next</button>' : ""}</div>` : "")
+    + (bad ? `<div>The checks couldn't run, so nothing is flagged.</div>` : "")
+    + (names.length ? `<div>Hidden, but counted in: ${esc(names.join(", "))}. <button data-do="show">Show</button></div>` : "");
+  if (why.dataset.h !== h) { why.dataset.h = h; why.innerHTML = h; }  // a button being pressed stays the same element
+}
+$("#savewhy").addEventListener("click", (e) => {
+  const d = e.target.dataset.do;
+  if (d === "show") showAll();
+  if (d === "flag") { const i = flags.findIndex((f) => !opened(f)); if (i >= 0) showFlag(i); }
+});
+/** The main button. */
+function mainSave() {
+  const st = saveState();
+  $("#save").blur();  // Enter must not press whatever it says next
+  if (st === "own" || st === "axes") return save();
+  if (st === "reviewed") return dirty ? save({ reviewed: true }) : undefined;
+  if (notYet()) return renderSave();
+  return save({ reviewed: true, looks_good: st === "same", spots: { flagged: flags.length, opened: flags.length - unopened().length }, hidden: unseenSeries() });
+}
+/** Ctrl+S (and "Save for later"): keeps what isn't in the file yet, and never finishes a review. */
+function keepSave() {
+  const st = saveState();
+  if (st === "own" || st === "axes") return save();
+  if (!dirty && saved) return msg(st === "reviewed" ? "Already saved and reviewed." : "Nothing new to save, and Ctrl+S doesn't finish a review: click the button once every point is right.");
+  return save({ reviewed: st === "reviewed" });
+}
 
 // ---------------------------------------------------------------- hit testing
 function hit(sx, sy, onlyActive) {
@@ -1176,7 +1276,7 @@ document.addEventListener("keydown", (e) => {
   const key = e.key.toLowerCase();
   if (!document.body.classList.contains("ready")) return;  // still loading: nothing to act on
   if (e.key === "Escape" && !inField && more.classList.contains("open")) { openMore(false); return; }
-  if ((e.ctrlKey || e.metaKey) && key === "s") { e.preventDefault(); save(); return; }
+  if ((e.ctrlKey || e.metaKey) && key === "s") { e.preventDefault(); keepSave(); return; }
   if ((e.ctrlKey || e.metaKey) && key === "z" && !inField) { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if ((e.ctrlKey || e.metaKey) && key === "y" && !inField) { e.preventDefault(); redo(); return; }
   if (inField) { if (e.key === "Enter" || e.key === "Escape") document.activeElement.blur(); return; }
@@ -1232,7 +1332,7 @@ async function afterCal() {
     for (const [name, pts] of Object.entries(r.series)) if (pts) ghosts[name] = pts.map((p) => p.px);
     if (!placedOnce && S.series.every((s) => !s.points.length)) placeFrom(r.series, false);
     else replaceUntouched(r.series);
-    placedOnce = true; draw(); schedulePreview();
+    placedOnce = true; draw(); schedulePreview(); checkSoon(); renderSave();
   } catch (err) { msg(err.message, "err"); }
 }
 function replaceUntouched(series) {
@@ -1264,7 +1364,7 @@ let previewTimer = null;
 function schedulePreview() { if (dirty) touch(); if (SESSION?.mode !== "review") return; clearTimeout(previewTimer); previewTimer = setTimeout(preview, 500); }
 function payload() {
   const series = S.series.map((s) => ({ name: s.name, kind: s.kind, color: penOf(s), points: s.points.map((p) => {
-    const o = { px: p.px }; if (p.label != null) o.label = p.label; if (p.err_px) o.err_px = p.err_px; if (p.src != null) o.src = p.src; if (p.moved) o.moved = true; if (p.snapped) o.snapped = true; return o; }) }));
+    const o = { px: p.px }; if (p.label != null) o.label = p.label; if (p.err_px) o.err_px = p.err_px; if (p.src != null) o.src = p.src; if (p.was) o.was = p.was; if (p.moved) o.moved = true; if (p.snapped) o.snapped = true; return o; }) }));
   const used = S.series.some((s) => s.points.some((p) => p.snapped));
   return { state: { calibration: calJson(), series }, image_size: [img.naturalWidth, img.naturalHeight],
            assist: used || $("#snap").checked ? { color: hexRgb($("#snapcolor").value), tolerance: +$("#snaptol").value, radius: +$("#snaprad").value, enabled: $("#snap").checked } : null,
@@ -1283,21 +1383,26 @@ function showResidual(res) {
   for (const n of res.removed_series || []) h += `<tr><td colspan="6" class="err">− dropped series ${esc(n)}</td></tr>`;
   $("#restable").innerHTML = h;
 }
-async function save() {
+async function save(how) {
+  if (saving) return;
   const prob = calProblem(); if (prob) { $("#savemsg").innerHTML = `<span class="err">can't save: ${esc(prob)}</span>`; msg(`can't save: ${prob}`, "err"); return; }
+  saving = true; renderSave();
   try {
-    const r = await api("api/save", payload());
-    dirty = false; saved = true; cmpData = null; touch();
+    const n0 = edits, key = contentKey(), r = await api("api/save", { ...payload(), ...how });
+    if (edits === n0) dirty = false;  // a change made while it saved isn't in the file
+    saved = true; cmpData = null; if (asks()) doneKey = r.reviewed ? key : null;
+    saving = false; touch();
     const n = Object.entries(r.series).map(([k, v]) => `${k} ${v}`).join(", ");
-    $("#savemsg").innerHTML = `<span class="okc">saved ${esc(SESSION.out)}</span> <span class="muted">(${esc(n)}${r.reviewed ? ", reviewed" : ""}) ${new Date().toLocaleTimeString()}</span>`
-      + (SESSION.guide?.compare ? ' <button id="go-cmp">Next: compare with the checks →</button>' : "");
-    if (SESSION.guide?.compare) $("#go-cmp").addEventListener("click", openCompare);
+    $("#savemsg").innerHTML = `<span class="okc">saved ${esc(SESSION.out)}</span> <span class="muted">(${esc(n)}${!r.reviewed ? asks() ? ", not reviewed yet" : "" : !r.outcome ? ", reviewed" : r.outcome === "corrected" ? ", reviewed, corrected" : ", reviewed, unchanged"}) ${new Date().toLocaleTimeString()}</span>`
+      + (SESSION.guide?.compare && (!asks() || r.reviewed) ? ' <button id="go-cmp">Next: compare with the checks →</button>' : "");
+    $("#go-cmp")?.addEventListener("click", openCompare);
     if (r.residual) showResidual(r.residual);
-    msg(`saved ${new Date().toLocaleTimeString()} (${n})`, "okc");
+    msg(`saved ${new Date().toLocaleTimeString()} (${n})${asks() ? r.reviewed ? ", review done" : ", not reviewed yet" : ""}`, "okc");
     renderAi(); renderSteps();
-  } catch (err) { $("#savemsg").innerHTML = `<span class="err">${esc(err.message)}</span>`; msg(err.message, "err"); }
+  } catch (err) { saving = false; renderSave(); $("#savemsg").innerHTML = `<span class="err">${esc(err.message)}</span>`; msg(err.message, "err"); }
 }
-$("#save").addEventListener("click", save);
+$("#save").addEventListener("click", mainSave);
+$("#savelater").addEventListener("click", () => { $("#savelater").blur(); keepSave(); });
 $("#reviewed").addEventListener("change", () => { dirty = true; touch(); renderAi(); renderSteps(); });
 $("#quit").addEventListener("click", async () => {
   if (dirty && !confirm("Unsaved changes. Stop anyway?")) return;
@@ -1347,7 +1452,7 @@ function loadSaved() {
   }
   AI = SESSION.ai;
   if (AI?.made && SESSION.mode === "new" && !SESSION.guide && SESSION.preload) loadSaved();
-  if (AI?.made) { $("#reviewed").checked = AI.reviewed; saved = true; }
+  if (AI?.made || AI?.base) { $("#reviewed").checked = AI.reviewed; saved = true; }
   const G = SESSION.guide;
   if (G) {
     $("#guide").style.display = "block";
@@ -1369,6 +1474,7 @@ function loadSaved() {
     S.active = Math.max(0, S.series.findIndex((s) => s.points.length < 2));
   }
   if (!S.series.length) S.series.push(newSeries());
+  if (asks() && AI.reviewed) doneKey = contentKey();
   const D = SESSION.draft;
   if (D) { applyDraft(D.state); draftRev = D.rev; }
   const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
