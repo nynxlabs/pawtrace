@@ -533,20 +533,25 @@ def test_pdf_figures_render_from_several_threads_at_once(tmp_path):
     process of its own, since a crash takes the interpreter with it."""
     pytest.importorskip("pypdfium2")
     pytest.importorskip("PIL")
-    code = """
+    code = r"""
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from PIL import Image, ImageDraw
 from pawtrace.digitize.server import Figure
-im = Image.new("RGB", (600, 800), "white")
-for i in range(0, 600, 7):
-    ImageDraw.Draw(im).line((i, 0, 600 - i, 800), fill=(i % 255, 0, 90))
-pdf = Path(sys.argv[1]) / "f.pdf"
-im.save(pdf, save_all=True, append_images=[im] * 3)
+text = ("BT /F1 9 Tf 40 780 Td 11 TL " + " ".join(f"(line {i} the quick brown fox) Tj T*" for i in range(60)) + " ET").encode()
+objects = [
+    b"<< /Type /Catalog /Pages 2 0 R >>",
+    b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    b"<< /Length %d >>\nstream\n%s\nendstream" % (len(text), text),
+    b"<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman >>",
+]
+pdf = Path(sys.argv[1]) / "f.pdf"  # text: drawing glyphs is what shares state between documents
+pdf.write_bytes(b"%PDF-1.4\n" + b"".join(b"%d 0 obj\n%s\nendobj\n" % (i + 1, o) for i, o in enumerate(objects))
+                + b"trailer << /Root 1 0 R >>\n")
 with ThreadPoolExecutor(8) as pool:
-    out = list(pool.map(lambda n: Figure.load(pdf, page=n % 4 + 1, dpi=100).data, range(64)))
-assert len(set(out)) == 1 and out[0].startswith(b"\\x89PNG")
+    out = list(pool.map(lambda n: Figure.load(pdf, dpi=100).data, range(64)))
+assert len(set(out)) == 1 and out[0].startswith(b"\x89PNG")
 """
     done = subprocess.run([sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, (done.returncode, done.stderr[-800:])

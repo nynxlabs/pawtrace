@@ -435,7 +435,7 @@ async function pullDraft() {
   syncSide(); draw();
 }
 draftChan.onmessage = (e) => {
-  if (!SESSION) { missed = true; return; }
+  if (!document.body.classList.contains("ready")) { missed = true; return; }
   if (held || clash || !(e.data > draftRev)) return;
   if (edits !== sentEdits) showClash(); else pullDraft();
 };
@@ -455,7 +455,10 @@ function showClash() {
 }
 // For the front end around this page (same origin).
 window.pawtraceTrace = {
+  failed: false,  // it couldn't load
   unsaved: () => dirty,
+  /** A page loaded ahead comes on screen: take clicks made since then in another browser, which no channel tells of. */
+  shown() { if (document.body.classList.contains("ready")) pullDraft(); else missed = true; },
   /** Sends what isn't there yet; resolves whether the server has it all. */
   flush: () => sendDraft(true),
   /** The tab is about to move: finish a half-typed value, stop taking input, send everything. Resolves
@@ -644,7 +647,7 @@ function startLayout() {
     try {
       const doc = window.parent.document;
       if (!windowSide() && doc.querySelector(".app.sidebar-right")) tileSide = "right";  // where the app's own sidebar was left
-      new MutationObserver(followSide).observe(doc.documentElement, { attributes: true });
+      new MutationObserver(() => { applyParentTheme(); followSide(); }).observe(doc.documentElement, { attributes: true });
     } catch (_) { /* not same-origin: stays left */ }
   } else setInterval(() => { const s = windowSide(); if (s && s !== tileSide) followSide(); }, 500);  // a move alone fires no event
   applyLayout();
@@ -1165,7 +1168,8 @@ $("#quit").addEventListener("click", async () => {
   if (EMBED) { window.parent.postMessage({ type: "pawtrace-digitize-done" }, location.origin); document.body.innerHTML = '<p style="padding:20px">Session closed.</p>'; return; }
   document.body.innerHTML = '<p style="padding:20px">Server stopped. You can close this tab.</p>';
 });
-window.addEventListener("beforeunload", (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+window.addEventListener("beforeunload", (e) => { if (dirty && !(EMBED && window.frameElement?.inert)) {  // not for a page loaded ahead: the server has all of it
+  e.preventDefault(); e.returnValue = ""; } });
 window.addEventListener("resize", resize);  // the pixel ratio; sizes come from startLayout's observers
 
 // ---------------------------------------------------------------- start
@@ -1238,11 +1242,14 @@ async function loadFigure() {
     syncSide(); draw();
     if (dirty) msg("Your unsaved clicks are here. Ctrl+S saves them.", "");
   } else setTool(calProblem() ? "calib" : "add");
-  if (!calProblem()) await afterCal();  // a review's original points are part of the picture
+  if (!calProblem()) {  // a review's original points and residuals are part of the picture
+    await afterCal(); clearTimeout(previewTimer);
+    if (SESSION.mode === "review") await preview();
+  }
   clearTimeout(draftTimer); sentEdits = edits;  // loading isn't an edit: the server has all of this
   document.body.classList.add("ready");
   if (missed) pullDraft();
-})().catch((err) => { document.body.innerHTML = `<p style="padding:20px">pawtrace digitize: ${esc(err.message)}</p>`; });
+})().catch((err) => { window.pawtraceTrace.failed = true; document.body.innerHTML = `<p style="padding:20px">pawtrace digitize: ${esc(err.message)}</p>`; });
 </script>
 </body>
 </html>
