@@ -548,7 +548,7 @@ def lint_panel(panel: Any) -> list[dict[str, str]]:
     return [{"level": lvl, "panel": panel.id, "message": msg} for it in panel_items(panel) for lvl, msg in it.problems]
 
 
-def _blockers(panel: Any, *, config: dict[str, Any] | None, all_references: bool) -> list[str]:
+def _blockers(panel: Any, *, config: dict[str, Any] | None, all_references: bool, ok: tuple[str, ...] = OK_STATES) -> list[str]:
     items = panel_items(panel)
     refs = {it.name: it for it in items if it.kind == "reference"}
     deps = gate_inputs(panel.gate_cfg())
@@ -559,18 +559,18 @@ def _blockers(panel: Any, *, config: dict[str, Any] | None, all_references: bool
             out.append(msg)
 
     for it in items:
-        if it.kind == "gate" and it.state not in OK_STATES:
+        if it.kind == "gate" and it.state not in ok:
             add(f"gate {it.name}: {it.detail}")
-        elif it.kind == "config" and it.state not in OK_STATES and (config is None or _has_key(config, it.name)):
+        elif it.kind == "config" and it.state not in ok and (config is None or _has_key(config, it.name)):
             add(f"config value {it.name}: {it.detail}")
     for gid, d in deps.items():
         for name in sorted(x[4:] for x in d if x.startswith("ref.")):
             r = refs.get(name)
-            if r is not None and r.state not in OK_STATES:
+            if r is not None and r.state not in ok:
                 add(f"gate {gid} reads ref.{name}: {r.detail}")
     if all_references:
         for r in refs.values():
-            if r.state not in OK_STATES:
+            if r.state not in ok:
                 add(f"ref.{r.name}: {r.detail}")
     for it in items:
         for lvl, msg in it.problems:
@@ -602,13 +602,14 @@ def _has_key(config: dict[str, Any], dotted: str) -> bool:
     return True
 
 
-def run_blockers(panel: Any, config: dict[str, Any] | None = None) -> list[str]:
+def run_blockers(panel: Any, config: dict[str, Any] | None = None, *, unchecked: bool = True) -> list[str]:
     """Why ``pawtrace run`` refuses this panel: a gate, reference or config value rests on a figure
     value no person has checked, or a reference doesn't say where its numbers came from.
 
     Text-sourced values pass. A config value in ``run.sources`` counts only when ``config`` has it.
+    ``unchecked=False``: what's left once the wait for a person's check is set aside.
     """
-    return _blockers(panel, config=config, all_references=True)
+    return _blockers(panel, config=config, all_references=True, ok=OK_STATES if unchecked else (*OK_STATES, "pending"))
 
 
 def waiting_figures(panel: Any, config: dict[str, Any] | None = None) -> list[str]:

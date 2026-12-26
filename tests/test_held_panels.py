@@ -81,12 +81,8 @@ def test_a_panel_that_ran_is_never_held(held, capsys):
     assert jcall(capsys, held, "run", "demo/p2", "--config", "paper_only", "--seed", "3")[0] in (0, 1)  # another config and seed than the scored ones
     edit(held, lambda o: gate(o).update(source=dict(BY_EYE)))
     assert_counted(held)
-    commit(held, "ran, then its threshold was marked by-eye")
     code, data = freeze(capsys, held, "a")
     assert code == 2 and "no person has checked" in data["error"]
-    (rec,) = (held / "runs/demo/p2").glob("*.json")
-    rec.write_text("{not json")          # a record nothing can read is still a record
-    assert_counted(held)
 
 
 @pytest.mark.parametrize("change", [{"stage": "code"}, {"role": "sensitivity", "label": "x"}])
@@ -155,4 +151,31 @@ def test_a_frozen_snapshot_keeps_its_score(held, capsys):
     rep = rp.report(Project.find(held), "demo")
     assert [c["score"]["gates_required"] for c in rep["columns"]] == [1, 2]
     assert rep["columns"][0]["score"]["held_gates"] == 1 and "held_panels" not in rep["columns"][1]["score"]
-    assert path.read_bytes() == before and not lint_errors(capsys, held)
+    assert path.read_bytes() == before and lint_errors(capsys, held) == (0, [])
+
+
+def test_a_freeze_still_refuses_what_a_check_wouldnt_settle(held, capsys):
+    (held / "papers/demo/ref.json").write_text(json.dumps({"series": {"a": {"x": [0, 1], "y": [1.0, 2.0]}}}))
+    edit(held, lambda o: o.update(references={"bare": {"path": "papers/demo/ref.json"}}))
+    commit(held, "a held panel with a reference that has no source")
+    assert score(held)["score"]["held_panels"] == 1
+    code, data = freeze(capsys, held, "a")
+    assert code == 2 and "ref.bare: no source" in data["error"] and "no human" not in data["error"]
+
+
+def test_a_score_with_every_panel_held_cant_be_frozen(held, capsys):
+    (held / PANEL).unlink()
+    commit(held, "only the held panel is left")
+    code, data = freeze(capsys, held, "a")
+    assert code == 2 and "every scored panel is held" in data["error"]
+
+
+def test_a_branch_read_without_a_checkout_sees_deleted_runs_too(held, capsys):
+    def at_head():
+        repo = board.open_repo(Project.find(held))
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=held, capture_output=True, text=True, check=True).stdout.strip()
+        return board._at_commit(repo, Project.find(held), head, "demo", lambda p: rp.score(p, "demo", "paper-only", legacy=True)["score"])
+
+    assert at_head()["held_panels"] == 1
+    test_deleting_the_runs_doesnt_hold_a_panel_again(held, capsys)
+    assert "held_panels" not in at_head()

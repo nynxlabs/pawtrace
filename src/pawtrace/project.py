@@ -83,6 +83,7 @@ class Project:
     def __init__(self, root: Path, cfg: dict[str, Any]):
         self.root = root.resolve()
         self.cfg = cfg or {}
+        self.copy_of: tuple[Path, str, str] | None = None   # a throwaway copy: the repo, commit and folder it's from
         paths = self.cfg.get("paths") or {}
         self.vars: dict[str, str] = {str(k): str(v) for k, v in (paths.get("vars") or {}).items()}
         self.papers_dir = self.path(paths.get("papers", "papers"))
@@ -125,10 +126,18 @@ class Project:
     # -- paths -----------------------------------------------------------
     def ever_committed(self, path: Path) -> bool:
         """``path`` was in some commit of this branch's history (it may be gone now)."""
-        top = git_top(self.root)
-        if top is None or not path.resolve().is_relative_to(top):
-            return False
-        r = subprocess.run(["git", "log", "-1", "--format=%h", "HEAD", "--", str(path.resolve().relative_to(top))],
+        if self.copy_of:
+            top, commit, folder = self.copy_of
+            rel = os.path.relpath(path.resolve(), self.root)
+            if rel.startswith(".."):
+                return False
+            spec = os.path.normpath(os.path.join(folder, rel))
+        else:
+            top, commit = git_top(self.root), "HEAD"
+            if top is None or not path.resolve().is_relative_to(top):
+                return False
+            spec = str(path.resolve().relative_to(top))
+        r = subprocess.run(["git", "log", "-1", "--format=%h", commit, "--", spec],
                            cwd=top, capture_output=True, text=True, timeout=60)
         return r.returncode == 0 and bool(r.stdout.strip())
 

@@ -503,8 +503,8 @@ one record: importing it again under another config, role or label is refused.
   report, not in the stage totals. Only a panel without required gates can be one.
 - **Held panels** wait for a person: `pawtrace run` refuses a panel whose gates, references or settings rest
   on a figure value nobody has checked (`pawtrace review`). Until the check, a panel like that which never ran
-  is outside the stage totals, and the score says so: `24/29 (3 panels held, 14 gates)`. It doesn't block a
-  freeze. Once it has any run record (a wiring check too), or its values are checked, it counts like
+  is outside the stage totals, and the score says so: `12/15 (2 panels held, 6 gates)`. It doesn't block a
+  freeze, unless every scored panel is held or something else is wrong with its values. Once it has any run record (a wiring check too), or its values are checked, it counts like
   every other panel. Snapshots frozen before this keep the score they recorded.
 - **Sensitivity readings** sit beside the headline, never in it:
   `pawtrace import <panel> files… --role sensitivity --label "input at half strength"`. Status, the

@@ -371,7 +371,9 @@ def _at_commit(repo: Repo, project: Project, commit: str, paper: str, use: Calla
         root = Path(tmp) / repo.prefix
         cfg = yamlio.safe_load((root / CONFIG_NAME).read_text()) if (root / CONFIG_NAME).is_file() else project.cfg
         try:
-            return use(Project(root, cfg or {}))
+            copy = Project(root, cfg or {})
+            copy.copy_of = (repo.top, commit, repo.prefix)
+            return use(copy)
         finally:
             forget_headers(Path(tmp))
 
@@ -447,7 +449,7 @@ def _facts(project: Project, paper: str, kinds: Iterable[str] = tk.AUTO_KINDS) -
 NO_FACTS = {"items": 0, "candidates": 0, "open_items": [], "plots": [], "compare": [], "verdicts": []}
 
 
-def _held(sc: dict[str, Any]) -> dict[str, Any]:
+def _held_out(sc: dict[str, Any]) -> dict[str, Any]:
     """The panels outside the score that wait for a person's check of their figure values, when there are any."""
     return {"held": {"panels": sc["held_panels"], "gates": sc["held_gates"]}} if sc.get("held_panels") else {}
 
@@ -459,7 +461,7 @@ def _score(project: Project, paper: str, stage: str) -> dict[str, Any] | None:
         sc = rp.score(project, paper, stage, legacy=cur.get("base") is None)["score"]
     except (rp.StageError, ValueError, OSError, KeyError):  # shows in lint
         return None
-    return {"passed": sc["gates_passed"], "required": sc["gates_required"], "run": sc["panels_run"], "panels": sc["panels"], **_held(sc)} \
+    return {"passed": sc["gates_passed"], "required": sc["gates_required"], "run": sc["panels_run"], "panels": sc["panels"], **_held_out(sc)} \
         if sc["gates_required"] and sc["panels_run"] and not sc.get("unreadable") else None
 
 
@@ -557,7 +559,7 @@ def _chain(snaps: list[dict[str, Any]]) -> set[str]:
 def _snap_score(s: dict[str, Any]) -> dict[str, Any] | None:
     sc = s.get("score") or {}
     return {"passed": sc.get("gates_passed", 0), "required": sc.get("gates_required", 0), "run": sc.get("panels_run", 0),
-            "panels": sc.get("panels", 0), **_held(sc)} if sc.get("gates_required") or sc.get("held_panels") else None
+            "panels": sc.get("panels", 0), **_held_out(sc)} if sc.get("gates_required") or sc.get("held_panels") else None
 
 
 def _stage_on(v: _View, ref: Ref | None) -> str | None:

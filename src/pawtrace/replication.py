@@ -587,7 +587,7 @@ def _carry(panel: Panel, row: dict[str, Any], under: dict[str, Any], pid: str, c
 
 def _ever_ran(project: Project, paper: str, pid: str, store: RunStore) -> bool:
     """The panel has, or had, a run record: of any stage, config, seed or role, a wiring check too, one
-    that can't be read, one deleted since (git history), or a result in a snapshot here."""
+    deleted since (this branch's git history; a record never committed leaves no trace), or a result in a snapshot here."""
     where = store.dir_for(pid)
     return (where.is_dir() and any(where.glob("*.json"))) or _ever_committed(project, where) \
         or any("pass" in ((s.get("panels") or {}).get(pid) or {}) for s in snapshots(project, paper))
@@ -1147,21 +1147,19 @@ def _assert_newest(project: Project, paper: str, base: str) -> None:
 
 def _blocked_panels(project: Project, paper: str, config: str | None, rows: dict[str, Any]) -> list[str]:
     """What ``pawtrace run`` would refuse each panel for, with the config a freeze scores. A planned panel (no
-    result in ``rows``, the score) with a reference that isn't here is left alone, and so is a held one: no score
-    rests on it yet."""
+    result in ``rows``, the score) with a reference that isn't here is left alone: no score rests on it yet. A
+    held one may wait for its check, but anything else wrong with its values still counts."""
     out = []
     for pid in project.panel_ids(paper):
         try:
             panel = Panel.load(project, pid)
         except Exception:  # noqa: BLE001 - reported on its own
             continue
-        if rows.get(pid, {}).get("held"):
-            continue
         if "pass" not in rows.get(pid, {}) and any(_is_missing(panel, n) for n in panel.cfg.get("references") or {}):
             continue
         cfgs = panel.configs()
         name = config if config in cfgs else panel.default_config_name()
-        out += [f"{pid}: {b}" for b in run_blockers(panel, cfgs.get(name) or {} if name else {})]
+        out += [f"{pid}: {b}" for b in run_blockers(panel, cfgs.get(name) or {} if name else {}, unchecked=not rows.get(pid, {}).get("held"))]
     return out
 
 
@@ -1233,6 +1231,9 @@ def freeze(project: Project, paper: str, name: str, *, stage: str | None = None,
     if sc["score"].get("unreadable"):
         raise StageError(f"{paper}: panels that can't be read would drop out of the score:\n  "
                          + "\n  ".join(f"{pid}: {sc['panels'][pid]['error']}" for pid in sc["score"]["unreadable"]))
+    if sc["score"].get("held_panels") and not sc["score"]["panels"]:
+        raise StageError(f"{paper}: every scored panel is held for a person's check of its figure values, so there is no score to freeze "
+                         f"(`pawtrace review {paper}`)")
     unsure = {pid: row["unreadable"] for pid, row in sc["panels"].items() if row.get("unreadable")}
     if unsure:
         raise StageError(f"{paper}: carried results whose references can't be read here, so nothing says they still stand:\n  "
