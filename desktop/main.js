@@ -12,6 +12,7 @@
 // "serveArgs": [...], "bounds", "windowSeams"}. `command` is how to run pawtrace here (e.g. ["uv", "run", "--project",
 // "/path/to/pawtrace", "pawtrace"]); serveArgs go after `pawtrace serve <project>` (e.g. --notes DIR);
 // windowSeams turns on shared window edges with neighbouring apps (seams.js; off without it).
+// A second copy for testing needs a settings folder of its own (on Linux: XDG_CONFIG_HOME), or it saves over this one.
 //
 // Several windows: tabs move between them (the tab menu, or dragged out), each window keeps its own.
 // The first one is the main window (id ""), later ones are "2", "3", …. Closing a window while others
@@ -30,6 +31,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const conn = require("./connection");
 const { followCommands } = require("./commands");
+const { loadConfig, saveConfig } = require("./config");
 const { deviceClassOf, userAgentSuffix } = require("./device");
 const { startSeams } = require("./seams");
 
@@ -54,23 +56,7 @@ function flag(name) {
   return { present: true, value: next && !next.startsWith("--") ? next : undefined };
 }
 
-function loadConfig() {
-  try {
-    const c = JSON.parse(fs.readFileSync(configFile, "utf8"));
-    return c && typeof c === "object" ? c : {};
-  } catch {
-    return {};
-  }
-}
-
-function saveConfig(c) {
-  fs.mkdirSync(configDir, { recursive: true });
-  const tmp = `${configFile}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(c, null, 2));
-  fs.renameSync(tmp, configFile);
-}
-
-const config = loadConfig();
+const config = loadConfig(configFile);
 const remote = flag("--remote");
 const projectFlag = flag("--project");
 const mode = process.env.PAWTRACE_URL ? "url" : remote.present ? "remote" : "local";
@@ -175,7 +161,7 @@ async function startLocal() {
     project = pick.filePaths[0];
   }
   config.project = project;
-  saveConfig(config);
+  saveConfig(configFile, config);
   const command = Array.isArray(config.command) && config.command.length ? config.command.map(String) : ["pawtrace"];
   const args = Array.isArray(config.serveArgs) ? config.serveArgs.map(String) : [];
   await waiting(`Starting pawtrace serve for ${project}…`);
@@ -203,7 +189,7 @@ function buildMenu() {
               void inTurn(() =>
                 quit(() => {
                   config.project = undefined;
-                  saveConfig(config);
+                  saveConfig(configFile, config);
                   app.relaunch();
                 }),
               );
@@ -380,7 +366,7 @@ async function quit(first = () => {}) {
 }
 function saveBounds(w) {
   config.bounds = w.getNormalBounds();
-  saveConfig(config);
+  saveConfig(configFile, config);
 }
 
 // One at a time, so two windows closing together don't hand their tabs to each other.
