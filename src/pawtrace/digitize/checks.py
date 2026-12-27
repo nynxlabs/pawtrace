@@ -7,7 +7,8 @@ No model is involved. Two checks, both on the figure's own pixels:
   passes.
 - ``line``: does each traced curve stay on its line? It takes the line's colour from the pixels under
   the trace, then reports stretches of the trace with no line under them (``off-line``) and stretches
-  of the line the trace doesn't follow (``missed``).
+  of the line the trace doesn't follow (``missed``). Printed error bars on placed points aren't missed
+  line; they're left out where that's certain (``error_bars``) and counted (``bars``).
 
 Every check says whether it ran, and why not when it couldn't. No flags means only that these two found
 nothing; it never means the trace is right.
@@ -309,10 +310,92 @@ def _box_of(ys: np.ndarray, xs: np.ndarray, offset: tuple[int, int], pad: float 
             float(xs.max() + 1 + offset[0] + pad), float(ys.max() + 1 + offset[1] + pad)]
 
 
+def _bar_half(ys: np.ndarray, xs: np.ndarray, stroke: tuple[int, int], x: int, up: bool, thick: float, widest: float) -> str | None:
+    """Whether a missed part is one end of a printed error bar through a point: ``cap`` (a crossbar at its tip),
+    ``stem`` (just the stroke), or None. ``ys``, ``xs``: its pixels, ``stroke``: the first and last row of the printed
+    stroke at the point's column ``x``. Everything else about the part has to be explained by the bar.
+    """
+    if not len(ys):
+        return None
+    tip = stroke[0] if up else stroke[1]
+    if abs((ys.min() if up else ys.max()) - tip) > 1:   # it goes on past the stroke's end, or stops short of it
+        return None
+    left, right = x - xs.min(), xs.max() - x
+    if left + right + 1 > widest or abs(left - right) > max(2, 0.25 * (left + right)):   # as far out on both sides
+        return None
+    stem = thick + 3
+    if left + right + 1 <= stem:
+        return "stem"
+    for y in np.unique(ys):   # wide only at the tip, where a line's own peak or bend is widest at its foot
+        row = xs[ys == y]
+        if abs(y - tip) > thick + 1 and np.ptp(row) + 1 > stem:
+            return None
+    return "cap"
+
+
+def error_bars(parts: list[tuple[np.ndarray, np.ndarray]], points: np.ndarray, mask: np.ndarray, blocked: np.ndarray, thick: float,
+               size: tuple[int, int], marker: float) -> tuple[set[int], int]:
+    """(the missed parts that are printed error bars, how many points have one).
+
+    Only what can't be a line the trace missed: a vertical stroke through a point someone placed, about as long above it
+    as below, free at both ends (nothing printed goes on from there, and no axis or other line hides what does), with a
+    level crossbar at each end. What's within ``marker`` pixels of the point may be its marker. Bars without crossbars
+    look like spikes the trace cuts through (a baseline drawn through two-sided pulses), so those count only when at
+    least three points, and half of all of them, have one, and the points don't sit at one level. Anything less clear
+    stays flagged: one-sided and uneven bars, bars that touch each other, and a bar on a marker nobody placed a point on.
+    """
+    h, w = mask.shape
+    widest, longest = max(12.0, 0.05 * size[0]), 0.25 * size[1]
+    beside = _grow(blocked, 2)
+    free = {i: (xs.min(), xs.max(), ys.min(), ys.max()) for i, (ys, xs) in enumerate(parts) if not beside[ys, xs].any()}
+    capped: dict[int, list[int]] = {}
+    plain: dict[int, list[int]] = {}
+    reach: dict[int, float] = {}
+    for n, (px, py) in enumerate(points):
+        near = [i for i, b in free.items() if b[0] - 3 <= px <= b[1] + 3 and b[2] - longest <= py <= b[3] + longest]
+        if not near:
+            continue
+        for x in sorted(range(int(px) - 2, int(px) + 3), key=lambda c: abs(c + 0.5 - px)):
+            y = int(py)
+            if not (0 <= x < w and 0 <= y < h and mask[y, x]):
+                continue
+            a = b = y
+            while a > 0 and mask[a - 1, x]:
+                a -= 1
+            while b < h - 1 and mask[b + 1, x]:
+                b += 1
+            up, down = py - a, b + 1 - py
+            if max(up, down) > longest or abs(up - down) > max(3.0, 0.3 * max(up, down)):
+                continue
+            ends = np.s_[max(0, a - 2):a + 1, max(0, x - 1):x + 2], np.s_[b:b + 3, max(0, x - 1):x + 2]
+            if blocked[ends[0]].any() or blocked[ends[1]].any():
+                continue
+            kinds = {}
+            for i in near:
+                ys, xs = parts[i]
+                sides = [top for top in (True, False) if (free[i][2] < py if top else free[i][3] >= py)]
+                kind = _bar_half(ys, xs, (a, b), x, sides[0], thick, widest) if len(sides) == 1 else None
+                if not kind:   # without the marker, which can also join the two ends into one part
+                    away = np.hypot(ys - py, xs - px) > marker
+                    halves = [(away & (ys < py if top else ys >= py), top) for top in sides]
+                    got = [_bar_half(ys[m], xs[m], (a, b), x, top, thick, widest) for m, top in halves]
+                    kind = None if None in got else "cap" if set(got) == {"cap"} else "stem"
+                if kind:
+                    kinds[i] = kind
+            if kinds:
+                (capped if set(kinds.values()) == {"cap"} else plain)[n] = list(kinds)
+                reach[n] = max(up, down)
+                break
+    both = {**plain, **capped}
+    if len(both) < 3 or 2 * len(both) < len(points) or np.ptp(points[list(both), 1]) < np.median(list(reach.values())):
+        both = capped
+    return {i for v in both.values() for i in v}, len(both)
+
+
 def check_line(rgb: np.ndarray, bg: np.ndarray, poly: np.ndarray, others: list[np.ndarray], colours: list[np.ndarray],
-               lines: dict[str, Any], offset: tuple[int, int]) -> tuple[list[dict[str, Any]], float]:
-    """(flags, share of the trace it couldn't compare) for one curve. ``others``: the other traced curves,
-    whose lines aren't this one's to follow, and ``colours``, theirs."""
+               lines: dict[str, Any], offset: tuple[int, int], points: np.ndarray) -> tuple[list[dict[str, Any]], float, int]:
+    """(flags, share of the trace it couldn't compare, printed error bars left out) for one curve. ``points``: the ones
+    placed. ``others``: the other traced curves, whose lines aren't this one's to follow, and ``colours``, theirs."""
     shape = rgb.shape[:2]
     colour = line_colour(rgb, bg, poly)
     mask = colour_mask(rgb, bg, colour)
@@ -352,7 +435,8 @@ def check_line(rgb: np.ndarray, bg: np.ndarray, poly: np.ndarray, others: list[n
     near = mask & ~frame & _grow(trace, 3)
     if near.sum() < 10:
         raise CantCheck("too little of the line's colour lies under the trace")
-    thick = float(np.median(np.minimum(_spans(mask, 0), _spans(mask, 1))[near]))
+    across = np.minimum(_spans(mask, 0), _spans(mask, 1))[near]
+    thick = float(np.median(across))
     filled = thick > max(9.0, 0.03 * side)
     tol = max(2.0, 0.008 * side) + (1.0 if filled else thick / 2)
     if filled:   # an area: the trace follows its top or its bottom edge, whichever it's nearer to
@@ -399,6 +483,7 @@ def check_line(rgb: np.ndarray, bg: np.ndarray, poly: np.ndarray, others: list[n
     crossed = np.zeros(shape, dtype=bool)
     for o in others:
         crossed |= _grow(_raster(o, shape), tol)
+    bars = 0
     left = follow & ~covered & ~crossed & ~(_grow(frame, tol) if frame.any() else frame)
     link = max(2.0, 0.8 * (dash + 2 * tol) if dash else 0.0)
     if left.any():
@@ -415,13 +500,21 @@ def check_line(rgb: np.ndarray, bg: np.ndarray, poly: np.ndarray, others: list[n
         touch = set(np.unique(parts[follow & covered]).tolist()) - {0}
         ys, xs = np.nonzero(left)
         which = parts[ys, xs]
+        found = []
         for i in np.unique(which):
             sel = which == i
             size = float(max(np.ptp(xs[sel]), np.ptp(ys[sel])) + 1)
             if i in touch and size >= shortest and sel.sum() >= shortest:
-                flags.append({"kind": "missed", "size": size, "box": _box_of(ys[sel], xs[sel], offset),
+                found.append((size, ys[sel], xs[sel]))
+        skip: set[int] = set()
+        if found and not filled:   # (the line's own width is the lower quarter: big markers pull the median up)
+            skip, bars = error_bars([(a, b) for _, a, b in found], points, mask, (crossed & printed) | frame | ~inside,
+                                    float(np.percentile(across, 25)), (x1 - x0, y1 - y0), shortest)
+        for i, (size, a, b) in enumerate(found):
+            if i not in skip:
+                flags.append({"kind": "missed", "size": size, "box": _box_of(a, b, offset),
                               "text": "the line goes on here without the trace"})
-    return flags, float(hidden.mean()) if len(hidden) else 0.0
+    return flags, float(hidden.mean()) if len(hidden) else 0.0, bars
 
 
 # -- all of it ---------------------------------------------------------------------
@@ -464,13 +557,16 @@ def run_checks(data: bytes, state: dict[str, Any], *, view: list[float] | None =
         try:
             if name not in curves:
                 raise CantCheck("one point isn't a line")
-            got, unseen = check_line(rgb, bg, curves[name], [p for n, p in curves.items() if n != name],
-                                     [c for n, c in colours.items() if n != name], lines, offset)
+            placed = np.array([q["px"] for q in s["points"]], dtype=float).reshape(-1, 2) - offset
+            got, unseen, bars = check_line(rgb, bg, curves[name], [p for n, p in curves.items() if n != name],
+                                     [c for n, c in colours.items() if n != name], lines, offset, placed)
         except CantCheck as exc:
             ran.append({"check": "line", "series": name, "ran": False, "why": str(exc)})
             continue
         got.sort(key=lambda f: -f["size"])
         entry = {"check": "line", "series": name, "ran": True, "unseen": round(unseen, 2)}
+        if bars:
+            entry["bars"] = bars
         if len(got) > MAX_FLAGS:
             entry["more"] = len(got) - MAX_FLAGS
         ran.append(entry)

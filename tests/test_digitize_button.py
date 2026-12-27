@@ -242,3 +242,27 @@ def test_bars_slid_onto_their_places(bars, show):  # noqa: F811
     button(page, "Reviewed", enabled=False)
     rev_ = json.loads(f.read_text())["meta"]["review"]
     assert rev_["outcome"] == "corrected" and rev_["changes"]["moved"] == 1
+
+
+@pytest.mark.parametrize("ink, bg", [((0, 0, 0), "white"), ((0, 150, 136), "white"), ((214, 36, 159), "white"), ((255, 255, 255), "black")])
+def test_a_placed_error_bar_shows_and_says_so(proj, show, tmp_path, ink, bg):  # noqa: F811
+    from test_digitize_error_bars import ALL, X, fig, mean
+
+    (tmp_path / "fig.png").write_bytes(fig(ALL, colour=ink, bg=bg))
+    page = show(session(proj))
+    for k, p in (("x1", at(0, 0)), ("x2", at(10, 0)), ("y1", at(0, 0)), ("y2", at(0, 1))):
+        page.evaluate("([k, p]) => { setTool('calib'); calNext = k; click(p); }", [k, p])
+    x, y = at(X[2], float(mean(X[2])))
+    pixels = """([x, y]) => { zoomBox(regionBox()); draw(); const [a, b] = toScr([x, y]), q = devicePixelRatio, d = ctx.getImageData((a - 14) * q, (b - 34) * q, 28 * q, 68 * q).data; return [...d]; }"""
+    page.evaluate("(p) => { setTool('add'); click(p); }", [x, y])
+    page.wait_for_timeout(100)
+    before = page.evaluate(pixels, [x, y])
+    page.evaluate("(p) => { setTool('err'); click(p); }", [x + 1, y - 22])
+    after = page.evaluate(pixels, [x, y])
+    changed = sum(1 for i in range(0, len(before), 4) if sum(abs(before[i + j] - after[i + j]) for j in range(3)) > 200)
+    assert changed > 100   # on top of a printed bar of the same colour, and still plainly there
+    said = page.inner_text("#st-msg")
+    assert said.startswith("error bar set on line, point 1 (x 2.2") and "± 0.055" in said
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("x")
+    assert page.inner_text("#st-msg").startswith("error bar cleared on line, point 1")

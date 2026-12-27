@@ -523,6 +523,20 @@ function zoomAt(sx, sy, f) {
 }
 function rgb(c, a) { return `rgba(${c[0]},${c[1]},${c[2]},${a ?? 1})`; }
 
+// A placed error bar lies on a printed one, which has the line's own colour: so it never has that colour, and its
+// white and black edges keep it apart from any print, light or dark.
+const BAR_COLOURS = [[0, 150, 136], [214, 36, 159]];
+const barColour = (pen) => rgb(BAR_COLOURS.reduce((a, b) => apart(b, pen) > apart(a, pen) ? b : a));
+/** "line, point 3 (x 2, y 0.5)": a point as it's counted along the figure. */
+function pointText(s, p) {
+  const at = toData(p.px), i = s.kind === "curve" ? s.points.filter((q) => q.px[0] < p.px[0]).length : s.points.indexOf(p);
+  return `${s.name}, ${s.kind === "bars" && p.label ? p.label : "point " + (i + 1)}${at ? ` (${s.kind === "bars" ? "" : `x ${fmt(at[0])}, `}y ${fmt(at[1])})` : ""}`;
+}
+function barText(s, p) {
+  const a = toData(p.px), b = toData(p.err_px);
+  return `error bar set on ${pointText(s, p)}${a && b ? `: ± ${fmt(Math.abs(b[1] - a[1]))}` : ""}`;
+}
+
 function draw() {
   const r = cv.getBoundingClientRect();
   ctx.clearRect(0, 0, r.width, r.height);
@@ -568,8 +582,9 @@ function draw() {
       const [x, y] = toScr(p.px);
       if (p.err_px) {
         const [ex, ey] = toScr(p.err_px), dy = ey - y;
-        ctx.strokeStyle = rgb(col, 0.9); ctx.lineWidth = 1.2; ctx.beginPath();
-        ctx.moveTo(x, y - dy); ctx.lineTo(x, y + dy); ctx.moveTo(x - 4, y + dy); ctx.lineTo(x + 4, y + dy); ctx.moveTo(x - 4, y - dy); ctx.lineTo(x + 4, y - dy); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(x, y - dy); ctx.lineTo(x, y + dy); for (const e of [y + dy, y - dy]) { ctx.moveTo(x - 7, e); ctx.lineTo(x + 7, e); }
+        for (const [c, w] of [["#000", 7], ["#fff", 5], [barColour(col), 2.5]]) { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.lineCap = "square"; ctx.stroke(); }
+        ctx.lineCap = "butt";
       }
       // the active series' points are solid, the others' hollow: two series on lines of one colour (a black-and-white figure) still differ
       ctx.fillStyle = isAct ? rgb(col) : "#fff"; ctx.strokeStyle = isAct ? "#fff" : rgb(col); ctx.lineWidth = isAct ? 2 : 1.5;
@@ -990,6 +1005,7 @@ function renderAi() {
     const what = c.check === "ticks" ? `${c.axis} axis clicks` : c.series;
     if (!c.ran) lines.push(`Not checked: ${what} (${c.why}).`);
     else if (c.unseen >= 0.05) lines.push(`Partly checked: ${Math.round(100 * c.unseen)}% of ${what} runs on an axis or behind another line.`);
+    if (c.bars) lines.push(`Printed error bars at ${c.bars} point${c.bars === 1 ? "" : "s"} of ${what} aren't counted as missed line.`);
     if (c.more) lines.push(`${c.more} more spots on ${what} aren't listed.`);
   }
   list.insertAdjacentHTML("beforeend", lines.map((t) => `<div class="muted">${esc(t)}</div>`).join(""));
@@ -1259,6 +1275,7 @@ function click(p) {
     if (target === null) { let bd = Infinity; s.points.forEach((q, i) => { const d = Math.abs(q.px[0] - p[0]); if (d < bd) { bd = d; target = i; } }); }
     if (target === null) { msg("add a point first", "err"); return; }
     pushUndo(); s.points[target].err_px = [s.points[target].px[0], p[1]]; s.points[target].moved = true; sel = { s: S.active, i: target };
+    msg(barText(s, s.points[target]), "okc");
   } else if (tool === "edit") { sel = null; }
   syncSide(); draw(); schedulePreview();
 }
@@ -1299,7 +1316,7 @@ document.addEventListener("keydown", (e) => {
   if (!sel) return;
   const s = S.series[sel.s], p = s?.points[sel.i]; if (!p) { sel = null; return; }
   if (e.key === "Delete" || e.key === "Backspace") { pushUndo(); s.points.splice(sel.i, 1); sel = null; syncSide(); draw(); schedulePreview(); e.preventDefault(); return; }
-  if (key === "x") { if (p.err_px) { pushUndo(); delete p.err_px; p.moved = true; draw(); schedulePreview(); } return; }
+  if (key === "x") { if (p.err_px) { pushUndo(); delete p.err_px; p.moved = true; draw(); schedulePreview(); msg(`error bar cleared on ${pointText(s, p)}`); } return; }
   const step = (e.shiftKey ? 10 : 1) / Math.max(view.k, 1);
   const mv = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
   if (mv) { e.preventDefault(); pushUndo(); p.px = [p.px[0] + mv[0], p.px[1] + mv[1]]; if (p.err_px) p.err_px = [p.err_px[0] + mv[0], p.err_px[1] + mv[1]]; p.snapped = false; p.moved = p.moved || p.y0 == null || p.px[1] !== p.y0; draw(); schedulePreview(); }
