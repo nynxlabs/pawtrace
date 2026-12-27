@@ -569,7 +569,20 @@ function draw() {
     ctx.font = "bold 12px system-ui"; const w = ctx.measureText(i + 1).width + 8;
     ctx.fillStyle = ctx.strokeStyle; ctx.fillRect(x0, y0 - 16, w, 16); ctx.fillStyle = "#fff"; ctx.fillText(i + 1, x0 + 4, y0 - 4);
   });
-  // series
+  // series: error bars first, so none covers a point
+  S.series.forEach((s, si) => {
+    if (!shown(si)) return;
+    const col = penOf(s) || NO_INK;
+    for (const p of s.points) {
+      const [x, y] = toScr(p.px);
+      if (p.err_px) {
+        const [ex, ey] = toScr(p.err_px), dy = ey - y;
+        ctx.beginPath(); ctx.moveTo(x, y - dy); ctx.lineTo(x, y + dy); for (const e of [y + dy, y - dy]) { ctx.moveTo(x - 7, e); ctx.lineTo(x + 7, e); }
+        for (const [c, w] of [["#000", 7], ["#fff", 5], [barColour(col), 2.5]]) { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.lineCap = "square"; ctx.stroke(); }
+        ctx.lineCap = "butt";
+      }
+    }
+  });
   S.series.forEach((s, si) => {
     if (!shown(si)) return;
     const isAct = si === S.active, col = penOf(s) || NO_INK, pts = s.points;
@@ -580,12 +593,6 @@ function draw() {
     }
     pts.forEach((p, i) => {
       const [x, y] = toScr(p.px);
-      if (p.err_px) {
-        const [ex, ey] = toScr(p.err_px), dy = ey - y;
-        ctx.beginPath(); ctx.moveTo(x, y - dy); ctx.lineTo(x, y + dy); for (const e of [y + dy, y - dy]) { ctx.moveTo(x - 7, e); ctx.lineTo(x + 7, e); }
-        for (const [c, w] of [["#000", 7], ["#fff", 5], [barColour(col), 2.5]]) { ctx.strokeStyle = c; ctx.lineWidth = w; ctx.lineCap = "square"; ctx.stroke(); }
-        ctx.lineCap = "butt";
-      }
       // the active series' points are solid, the others' hollow: two series on lines of one colour (a black-and-white figure) still differ
       ctx.fillStyle = isAct ? rgb(col) : "#fff"; ctx.strokeStyle = isAct ? "#fff" : rgb(col); ctx.lineWidth = isAct ? 2 : 1.5;
       ctx.beginPath();

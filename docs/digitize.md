@@ -128,8 +128,8 @@ uv run pawtrace digitize fig.png --paper smith2024 --out fig3.json --draft \
   page and list them. *Ticks*: an axis click that isn't on a printed tick mark. *Line*: stretches where the
   trace has no line under it, and stretches of the line the trace doesn't follow. They run again as you edit.
   A printed error bar isn't a missed stretch when it's clearly one: a vertical stroke through a point you placed, about as
-  long above it as below, with a crossbar at each end (without crossbars, only when most points have one). The page
-  says how many it left out. One-sided and uneven bars, and a bar on a marker you skipped, are still flagged.
+  long above it as below, with a crossbar at each end. The page
+  says how many it left out. Bars without crossbars (they look like real spikes), one-sided and uneven bars, and a bar on a marker you skipped, are still flagged.
 - **what the checks can't see:** they don't read numbers, so a click on the wrong tick passes. They skip
   scatter and bars, and parts of a trace that run on an axis or behind another line. A legend box in the line's
   colour, or an area drawn as separate stripes, can raise a false alarm. The page says which checks

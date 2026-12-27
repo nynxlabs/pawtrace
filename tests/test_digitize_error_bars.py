@@ -53,10 +53,9 @@ def run(data, points):
 ALL = {i: (18 + 2 * (i % 5), 18 + 2 * (i % 5)) for i in range(len(X))}
 
 
-@pytest.mark.parametrize("cap", [6, 0])
 @pytest.mark.parametrize("marker, colour, bg", [(4, (0, 0, 0), "white"), (0, (200, 30, 30), "white"), (6, (0, 90, 200), "white"), (4, (255, 220, 80), "black")])
-def test_error_bars_arent_flagged(cap, marker, colour, bg):
-    flags, bars = run(fig(ALL, cap=cap, marker=marker, colour=colour, bg=bg), pts())
+def test_error_bars_arent_flagged(marker, colour, bg):
+    flags, bars = run(fig(ALL, marker=marker, colour=colour, bg=bg), pts())
     assert flags == [] and bars == len(X)
 
 
@@ -71,7 +70,7 @@ def test_a_few_capped_bars_are_enough():
 
 @pytest.mark.parametrize("bars, cap", [
     ({5: (30, 0)}, 6), ({5: (0, 30)}, 6), ({5: (40, 15)}, 6),      # one-sided, uneven
-    ({5: (30, 30)}, 0), ({5: (30, 30), 8: (30, 30)}, 0),           # a spike or two, not a set of bars
+    ({5: (30, 30)}, 0), (dict.fromkeys(range(12), (30, 30)), 0),   # no crossbars: could be spikes
     ({5: (130, 130)}, 6),                                          # not short
 ])
 def test_unclear_strokes_stay_flagged(bars, cap):
@@ -79,8 +78,9 @@ def test_unclear_strokes_stay_flagged(bars, cap):
     assert kinds({"flags": flags}, "missed") and n == 0
 
 
-def test_two_sided_pulses_on_a_baseline_stay_flagged():
-    flat = lambda x: 0.5 + 0 * np.asarray(x)  # noqa: E731
+@pytest.mark.parametrize("drift", [0, 0.01, 0.04])
+def test_two_sided_spikes_on_a_baseline_stay_flagged(drift):
+    flat = lambda x: 0.3 + drift * np.asarray(x)  # noqa: E731
     flags, n = run(fig(ALL, level=flat, cap=0, marker=0), pts(flat))
     assert len(flags) >= len(X) and n == 0
 
@@ -125,3 +125,10 @@ def test_a_real_wave_the_trace_cuts_through():
         res = checks.run_checks(buf.getvalue(), state([at(a, float(mean(a))) for a in zero]))
         line = next(c for c in res["checks"] if c["check"] == "line")
         assert res["flags"] and "bars" not in line, period
+
+
+def test_a_terminal_says_what_was_left_out():
+    from pawtrace.digitize.command import check_lines
+
+    out = "\n".join(check_lines(checks.run_checks(fig(ALL), state(pts()))))
+    assert f"left out: printed error bars at {len(X)} points of line" in out

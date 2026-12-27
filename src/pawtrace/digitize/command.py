@@ -286,6 +286,8 @@ def check_lines(res: dict[str, Any]) -> list[str]:
             out.append(f"  not checked: {what}: {c['why']}")
         elif c.get("unseen", 0) >= 0.05:
             out.append(f"  partly checked: {what}: {c['unseen']:.0%} of it runs on an axis or behind another line")
+        if c.get("bars"):
+            out.append(f"  left out: printed error bars at {c['bars']} point{'' if c['bars'] == 1 else 's'} of {c['series']}, not counted as missed line")
     if not res["flags"]:
         out.append("  the checks flagged nothing. That doesn't make the draft right: every point still needs a look.")
     return out

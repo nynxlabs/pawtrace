@@ -310,27 +310,26 @@ def _box_of(ys: np.ndarray, xs: np.ndarray, offset: tuple[int, int], pad: float 
             float(xs.max() + 1 + offset[0] + pad), float(ys.max() + 1 + offset[1] + pad)]
 
 
-def _bar_half(ys: np.ndarray, xs: np.ndarray, stroke: tuple[int, int], x: int, up: bool, thick: float, widest: float) -> str | None:
-    """Whether a missed part is one end of a printed error bar through a point: ``cap`` (a crossbar at its tip),
-    ``stem`` (just the stroke), or None. ``ys``, ``xs``: its pixels, ``stroke``: the first and last row of the printed
+def _bar_half(ys: np.ndarray, xs: np.ndarray, stroke: tuple[int, int], x: int, up: bool, thick: float, widest: float) -> bool:
+    """Whether a missed part is one end of a printed error bar through a point, with a crossbar at its tip. ``ys``, ``xs``: its pixels, ``stroke``: the first and last row of the printed
     stroke at the point's column ``x``. Everything else about the part has to be explained by the bar.
     """
     if not len(ys):
-        return None
+        return False
     tip = stroke[0] if up else stroke[1]
     if abs((ys.min() if up else ys.max()) - tip) > 1:   # it goes on past the stroke's end, or stops short of it
-        return None
+        return False
     left, right = x - xs.min(), xs.max() - x
     if left + right + 1 > widest or abs(left - right) > max(2, 0.25 * (left + right)):   # as far out on both sides
-        return None
+        return False
     stem = thick + 3
     if left + right + 1 <= stem:
-        return "stem"
+        return False   # no crossbar
     for y in np.unique(ys):   # wide only at the tip, where a line's own peak or bend is widest at its foot
         row = xs[ys == y]
         if abs(y - tip) > thick + 1 and np.ptp(row) + 1 > stem:
-            return None
-    return "cap"
+            return False
+    return True
 
 
 def error_bars(parts: list[tuple[np.ndarray, np.ndarray]], points: np.ndarray, mask: np.ndarray, blocked: np.ndarray, thick: float,
@@ -339,18 +338,14 @@ def error_bars(parts: list[tuple[np.ndarray, np.ndarray]], points: np.ndarray, m
 
     Only what can't be a line the trace missed: a vertical stroke through a point someone placed, about as long above it
     as below, free at both ends (nothing printed goes on from there, and no axis or other line hides what does), with a
-    level crossbar at each end. What's within ``marker`` pixels of the point may be its marker. Bars without crossbars
-    look like spikes the trace cuts through (a baseline drawn through two-sided pulses), so those count only when at
-    least three points, and half of all of them, have one, and the points don't sit at one level. Anything less clear
-    stays flagged: one-sided and uneven bars, bars that touch each other, and a bar on a marker nobody placed a point on.
+    level crossbar at each end. What's within ``marker`` pixels of the point may be its marker. Anything less clear
+    stays flagged: bars without crossbars (a baseline drawn through two-sided spikes looks the same), one-sided and uneven bars, bars that touch each other, and a bar on a marker nobody placed a point on.
     """
     h, w = mask.shape
     widest, longest = max(12.0, 0.05 * size[0]), 0.25 * size[1]
     beside = _grow(blocked, 2)
     free = {i: (xs.min(), xs.max(), ys.min(), ys.max()) for i, (ys, xs) in enumerate(parts) if not beside[ys, xs].any()}
-    capped: dict[int, list[int]] = {}
-    plain: dict[int, list[int]] = {}
-    reach: dict[int, float] = {}
+    bars: dict[int, set[int]] = {}
     for n, (px, py) in enumerate(points):
         near = [i for i, b in free.items() if b[0] - 3 <= px <= b[1] + 3 and b[2] - longest <= py <= b[3] + longest]
         if not near:
@@ -370,26 +365,21 @@ def error_bars(parts: list[tuple[np.ndarray, np.ndarray]], points: np.ndarray, m
             ends = np.s_[max(0, a - 2):a + 1, max(0, x - 1):x + 2], np.s_[b:b + 3, max(0, x - 1):x + 2]
             if blocked[ends[0]].any() or blocked[ends[1]].any():
                 continue
-            kinds = {}
+            ours = set()
             for i in near:
                 ys, xs = parts[i]
                 sides = [top for top in (True, False) if (free[i][2] < py if top else free[i][3] >= py)]
-                kind = _bar_half(ys, xs, (a, b), x, sides[0], thick, widest) if len(sides) == 1 else None
-                if not kind:   # without the marker, which can also join the two ends into one part
+                ok = len(sides) == 1 and _bar_half(ys, xs, (a, b), x, sides[0], thick, widest)
+                if not ok:   # without the marker, which can also join the two ends into one part
                     away = np.hypot(ys - py, xs - px) > marker
                     halves = [(away & (ys < py if top else ys >= py), top) for top in sides]
-                    got = [_bar_half(ys[m], xs[m], (a, b), x, top, thick, widest) for m, top in halves]
-                    kind = None if None in got else "cap" if set(got) == {"cap"} else "stem"
-                if kind:
-                    kinds[i] = kind
-            if kinds:
-                (capped if set(kinds.values()) == {"cap"} else plain)[n] = list(kinds)
-                reach[n] = max(up, down)
+                    ok = all(_bar_half(ys[m], xs[m], (a, b), x, top, thick, widest) for m, top in halves)
+                if ok:
+                    ours.add(i)
+            if ours:
+                bars[n] = ours
                 break
-    both = {**plain, **capped}
-    if len(both) < 3 or 2 * len(both) < len(points) or np.ptp(points[list(both), 1]) < np.median(list(reach.values())):
-        both = capped
-    return {i for v in both.values() for i in v}, len(both)
+    return set().union(*bars.values()), len(bars)
 
 
 def check_line(rgb: np.ndarray, bg: np.ndarray, poly: np.ndarray, others: list[np.ndarray], colours: list[np.ndarray],
