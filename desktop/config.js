@@ -31,4 +31,7 @@ function saveConfig(file, c) {
   }
 }
 
-module.exports = { loadConfig, saveConfig };
+/** Saves `changes` over what the file says now, so an edit made while the app runs isn't undone (undefined drops a key). */
+const updateConfig = (file, changes) => saveConfig(file, { ...loadConfig(file), ...changes });
+
+module.exports = { loadConfig, saveConfig, updateConfig };

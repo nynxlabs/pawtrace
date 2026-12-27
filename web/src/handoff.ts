@@ -10,7 +10,7 @@ import { TRACE } from "./traces";
 
 /** What a mounted view with state of its own offers. `hold` resolves to why it can't move, or null. */
 type Holder = { unsaved: () => boolean; hold: () => Promise<string | null>; release: () => void };
-type Sessions = { sessions: { id: string; name: string; unsaved: boolean }[] };
+type Sessions = { sessions: { id: string; name: string; unsaved: boolean; key?: string }[] };
 const holders = new Map<string, Set<Holder>>(); // by tab path
 const holdersOf = (tabs: readonly Tab[]) => tabs.flatMap((t) => [...(holders.get(t.path ?? "") ?? [])]);
 
@@ -48,6 +48,7 @@ export async function unsavedIn(tabs: readonly Tab[]): Promise<string[]> {
 // -- digitize sessions' names ("Biswas 2024 · Fig. 6") --------------------------------------------------
 
 let names: ReadonlyMap<string, string> = new Map();
+const keys = new Map<string, string>();
 const asked = new Set<string>();
 const listeners = new Set<() => void>();
 let timer = 0;
@@ -65,6 +66,7 @@ export function sessionTitle(id: string): string | undefined {
 /** Fetches the names, before the first render too (main.tsx), so tabs restored at a reload don't change theirs. */
 export async function loadSessionNames(): Promise<void> {
   const { sessions } = await get<Sessions>("/api/digitize/sessions");
+  for (const s of sessions) if (s.key) keys.set(s.id, s.key);
   names = new Map([...names, ...sessions.map((s) => [s.id, s.name] as const)]);
 }
 
@@ -76,6 +78,9 @@ async function load(): Promise<void> {
     timer = window.setTimeout(load, 5000); // the server is away: ask again
   }
 }
+
+/** What stays the same when the session's trace is opened again after a server restart (absent on an older server). */
+export const sessionKey = (id: string): string | undefined => keys.get(id);
 
 export const sessionTitles = () => names;
 export const subscribeSessionTitles = (listener: () => void) => {

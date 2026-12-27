@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld("pawtraceDesktop", {
     ipcRenderer.on("pawtrace:windows", (_event, windows) => callback(windows));
     ipcRenderer.send("pawtrace:windows-listen");
   },
+  // This window's tabs, and the ones closed since the last report, [{path, title, key?}] (desktop/tablinks.js).
+  tabsChanged: (tabs, closed) => ipcRenderer.send("pawtrace:tabs", tabs, closed),
   // Ask the shell to reconnect (e.g. after the server restarted).
   reconnect: () => ipcRenderer.send("pawtrace:reconnect"),
 });

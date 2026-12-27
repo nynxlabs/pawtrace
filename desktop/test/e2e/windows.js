@@ -9,6 +9,7 @@ const os = require("node:os");
 const path = require("node:path");
 const zlib = require("node:zlib");
 const { app, BrowserWindow, dialog } = require("electron");
+const { wsServer } = require("./wsserver");
 
 const repo = path.resolve(__dirname, "../../..");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pawtrace-windows-"));
@@ -101,7 +102,9 @@ async function traceClick(w, id, fx, fy) {
 const clicks = (w, id) => inTrace(w, id, "JSON.stringify([S.cal, S.series, dirty, undoStack])");
 const ready = (w, id) => until(`trace ${id} is up`, () => inTrace(w, id, "!!SESSION && !!pix"));
 
-async function steps(origin, token) {
+const front = (w) => page(w, `document.querySelector(".tab.active .tab-title").textContent.trim()`);
+
+async function steps(origin, token, service) {
   const post = async (route, body) => {
     const r = await fetch(origin + route, { method: "POST", headers: { "X-Pawtrace-Token": token, "Content-Type": "application/json" }, body: JSON.stringify(body) });
     return { status: r.status, ...(await r.json()) };
@@ -196,6 +199,41 @@ async function steps(origin, token) {
   assert.equal((await post("/api/app/open", { pages: ["settings"], window: "77" })).error, "no window 77");
   console.log("ok   several at once; second and new windows from outside");
 
+  // tab links (tablinks.js): one list for every window, and a tab selected in whichever window has it
+  const link = await until("the links service has a connection", () => service.connections[0]);
+  const listed = () => link.got.filter((m) => m.t === "tabs").at(-1).tabs;
+  await until("every window's tabs", () => listed().map((t) => t.title).sort().join() === "Doe 2020 · Fig. 1,Doe 2020 · Fig. 2,Figures,Overview,Reviews");
+  assert.deepEqual(link.got.filter((m) => m.t === "closed"), []); // moves and closed windows so far, and no tab closed
+  const fig1 = listed().find((t) => t.title === "Doe 2020 · Fig. 1");
+  assert.match(fig1.id, /^trace:[0-9a-f]{16}$/);
+  const focused = BrowserWindow.getFocusedWindow();
+  const select = async (id, req) => {
+    link.send({ t: "activate", req, tab: { id }, reveal: true });
+    return until("the answer", () => link.got.find((m) => m.t === "result" && m.req === req));
+  };
+  assert.notEqual(await front(pair), fig1.title);
+  assert.deepEqual(await select(fig1.id, 1), { t: "result", req: 1, found: true, tab: fig1 });
+  assert.equal(await front(pair), fig1.title);
+  await until("the window's title says so", () => pair.getTitle() === fig1.title);
+  assert.equal(await front(main), "Overview");
+  assert.equal(BrowserWindow.getFocusedWindow(), focused);
+  assert.equal((await select("pawtrace:paper/none", 2)).found, false);
+  // the link key, pressed inside the digitize page's frame
+  click(pair, ...(await spot(pair, ".tab", "Fig. 1")));
+  await ready(pair, a);
+  await inTrace(pair, a, "window.focus(); 0");
+  pair.webContents.sendInputEvent({ type: "keyDown", keyCode: "Y", modifiers: ["control", "shift"] });
+  assert.deepEqual((await until("the key arrives", () => link.got.find((m) => m.t === "toggle"))).target, fig1);
+  await until("it says so", () => page(pair, `document.body.textContent.includes("Linked to “a chat”")`));
+  // a tab closed for good is told
+  await post("/api/app/open", { pages: ["settings"], window: "main" });
+  await until("listed", () => listed().some((t) => t.id === "pawtrace:settings"));
+  await menu(main, "Settings", "Close");
+  await until("closed", () => link.got.some((m) => m.t === "closed" && m.ids.join() === "pawtrace:settings"));
+  assert.ok(!listed().some((t) => t.id === "pawtrace:settings"));
+  link.got.length = 0;
+  console.log("ok   tab links: listed, selected in the window that has it, linked by key, closed");
+
   // a file edit stuck in a conflict isn't dropped with its window: it asks, and stays
   const note = path.join(root, "papers/demo/notes.txt");
   const flat = (nodes) => nodes.flatMap((n) => (n.dir ? flat(n.dir) : [n.path]));
@@ -250,7 +288,10 @@ async function steps(origin, token) {
 void (async () => {
   const url = new URL((await until("pawtrace serve", () => fs.existsSync(urlFile) && fs.readFileSync(urlFile, "utf8").trim(), 30000)));
   process.env.PAWTRACE_URL = url.href;
+  const service = await wsServer((msg, c) => msg.t === "toggle" && c.send({ t: "toggled", req: msg.req, linked: true, chat: { title: "a chat" } }));
+  fs.mkdirSync(path.join(tmp, "config/pawtrace"), { recursive: true });
+  fs.writeFileSync(path.join(tmp, "config/pawtrace/desktop.json"), JSON.stringify({ tabLinks: { url: service.url, linkKey: "Ctrl+Shift+Y" } }));
   require("../../main.js");
   await app.whenReady();
-  await steps(url.origin, url.searchParams.get("t"));
+  await steps(url.origin, url.searchParams.get("t"), service);
 })().catch(finish);

@@ -9,9 +9,10 @@
 //   PAWTRACE_URL=http://127.0.0.1:P/?t=…  pawtrace    an already running server
 //
 // Settings (no secrets) live in <config>/pawtrace/desktop.json: {"project", "command": ["pawtrace"],
-// "serveArgs": [...], "bounds", "windowSeams"}. `command` is how to run pawtrace here (e.g. ["uv", "run", "--project",
+// "serveArgs": [...], "bounds", "windowSeams", "tabLinks"}. `command` is how to run pawtrace here (e.g. ["uv", "run", "--project",
 // "/path/to/pawtrace", "pawtrace"]); serveArgs go after `pawtrace serve <project>` (e.g. --notes DIR);
-// windowSeams turns on shared window edges with neighbouring apps (seams.js; off without it).
+// windowSeams turns on shared window edges with neighbouring apps (seams.js; off without it), tabLinks
+// lets a service of yours list the open tabs and switch to one (tablinks.js; off without it).
 // A second copy for testing needs a settings folder of its own (on Linux: XDG_CONFIG_HOME), or it saves over this one.
 //
 // Several windows: tabs move between them (the tab menu, or dragged out), each window keeps its own.
@@ -31,9 +32,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const conn = require("./connection");
 const { followCommands } = require("./commands");
-const { loadConfig, saveConfig } = require("./config");
+const { loadConfig, updateConfig } = require("./config");
 const { deviceClassOf, userAgentSuffix } = require("./device");
 const { startSeams } = require("./seams");
+const { startTabLinks } = require("./tablinks");
 
 const PARTITION = "pawtrace"; // no "persist:" prefix: in-memory
 const TITLE_BAR_HEIGHT = 40; // the frameless window's title row height (densk-core title-bar mode), as in densk
@@ -71,6 +73,7 @@ let lastFocused = null;
 let nextId = 2;
 let leaving = false; // the app is quitting, and may
 let stopCommands = () => {};
+let links = null; // the tab links connection, when the settings ask for one
 let server = null; // {origin, token, child?}
 let background = "#1c1c1c";
 let tokenFor = { origin: null, token: null }; // what the request hook adds
@@ -161,7 +164,7 @@ async function startLocal() {
     project = pick.filePaths[0];
   }
   config.project = project;
-  saveConfig(configFile, config);
+  updateConfig(configFile, { project });
   const command = Array.isArray(config.command) && config.command.length ? config.command.map(String) : ["pawtrace"];
   const args = Array.isArray(config.serveArgs) ? config.serveArgs.map(String) : [];
   await waiting(`Starting pawtrace serve for ${project}…`);
@@ -189,7 +192,7 @@ function buildMenu() {
               void inTurn(() =>
                 quit(() => {
                   config.project = undefined;
-                  saveConfig(configFile, config);
+                  updateConfig(configFile, { project: undefined });
                   app.relaunch();
                 }),
               );
@@ -266,6 +269,16 @@ function reveal(w, quiet) {
     w.setTitle(windows.get(w).title);
     tellWindows();
   }, 1000);
+}
+
+/** Asks every window's page `name` about the tab on `path` (asked rather than remembered: tabs move); true when one says so. */
+async function anyPage(name, path) {
+  const usable = live().filter((w) => hasPage(w) && !windows.get(w).opening);
+  return (await Promise.all(usable.map((w) => inPage(w, name, [path], 2000).catch(() => false)))).includes(true);
+}
+async function toggleLink(w) {
+  const text = await links.toggle(await inPage(w, "active", [], 2000));
+  await inPage(w, "toast", [text], 2000);
 }
 
 /** `pawtrace open`: pages into a window, in the background unless `show`. A page open in some window stays there. */
@@ -366,7 +379,7 @@ async function quit(first = () => {}) {
 }
 function saveBounds(w) {
   config.bounds = w.getNormalBounds();
-  saveConfig(configFile, config);
+  updateConfig(configFile, { bounds: config.bounds });
 }
 
 // One at a time, so two windows closing together don't hand their tabs to each other.
@@ -412,8 +425,15 @@ function createWindow(bounds, id, quiet = false) {
   w.on("closed", () => {
     if (state.seams) state.seams.stop();
     windows.delete(w);
+    if (links) links.drop(id);
     if (lastFocused === w) lastFocused = null;
     tellWindows();
+  });
+  // Caught here, not in the page, so it also works from inside a digitize page's frame.
+  w.webContents.on("before-input-event", (event, input) => {
+    if (!links || !links.isLinkKey(input) || !hasPage(w)) return;
+    event.preventDefault();
+    toggleLink(w).catch((err) => console.error(`pawtrace: link key: ${err.message}`));
   });
   // Stay on the server: anything else opens in the system browser (http and https only).
   const external = (url) => {
@@ -466,6 +486,10 @@ async function main() {
   ipcMain.on("pawtrace:tab-edges", (event, edges) => {
     if (seamsOf(event) && edges && typeof edges === "object") seamsOf(event).setEdges(edges);
   });
+  ipcMain.on("pawtrace:tabs", (event, now, closed) => {
+    const w = sender(event);
+    if (links && w && event.senderFrame === event.sender.mainFrame) void links.tabs(windows.get(w).id, now, closed);
+  });
   ipcMain.on("pawtrace:windows-listen", () => tellWindows());
   // Tabs of one window into another (`to`: its id) or a new one (null); resolves whether they're there.
   ipcMain.handle("pawtrace:move-tabs", async (event, paths, to) => {
@@ -478,6 +502,7 @@ async function main() {
     return !!target && target !== from && staying().includes(target) && hasPage(target) && openTabs(target, paths, true);
   });
 
+  links = startTabLinks(config.tabLinks, { select: (path) => anyPage("select", path), isOpen: (path) => anyPage("has", path) });
   const win = createWindow(config.bounds || {}, "");
   win.once("ready-to-show", () => {
     if (!process.env.PAWTRACE_DESKTOP_SCREENSHOT) win.show();
@@ -516,6 +541,7 @@ app.on("before-quit", (event) => {
 });
 app.on("will-quit", () => {
   stopCommands();
+  if (links) links.stop();
   if (server && server.child) server.child.kill("SIGTERM");
 });
 app.on("window-all-closed", () => app.quit());

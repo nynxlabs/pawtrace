@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { configurePlatform, configureStorage, setButtons, setHost, startShell, startTheme, type DesktopBridge } from "densk-core";
 import { App, pawtraceHost } from "./App";
 import { applyButtons } from "./buttons";
+import type { LinkTab } from "./tablinks";
 import { loadSessionNames } from "./handoff";
 import { loadNames } from "./names";
 import { lastSidebarWidth } from "./sidebarWidth";
@@ -12,7 +13,7 @@ import "./pawtrace.css";
 declare global {
   interface Window {
     /** The desktop app's preload (desktop/preload.js): title-bar mode and window facts. */
-    pawtraceDesktop?: DesktopBridge & { mode?: string; version?: string };
+    pawtraceDesktop?: DesktopBridge & { mode?: string; version?: string; tabsChanged?: (tabs: LinkTab[], closed: LinkTab[]) => void };
     /** What the desktop app calls in this window (App.tsx): its tabs, tabs from another window, and
      *  handing its own over before it closes. */
     pawtraceWindow?: {
@@ -21,6 +22,12 @@ declare global {
       unsaved: () => Promise<string[]>;
       handOff: () => Promise<{ paths: string[]; unsaved: string[]; problem: string | null }>;
       release: () => void;
+      has: (path: string) => boolean;
+      /** Brings an open tab to the front of this window; false when it isn't here (it's never opened). */
+      select: (path: string) => boolean;
+      /** The path of the tab in front, or null. */
+      active: () => string | null;
+      toast: (text: string) => void;
     };
   }
 }

@@ -37,6 +37,7 @@ import { applyButtons } from "./buttons";
 import { pageTitlePath, shortName } from "./names";
 import { PawtracePage, pagePath, pageTitle } from "./pages";
 import { rememberSidebarWidth } from "./sidebarWidth";
+import { useTabReports } from "./tablinks";
 import { loadAhead } from "./traces";
 
 export const SCHEME = "pawtrace:";
@@ -151,6 +152,7 @@ function usePawtrace(context: WorkbenchContext) {
   const shown = context.tabs.find((t) => t.id === context.active)?.path;
   useEffect(() => loadAhead(paths, shown), [paths.join("\n"), shown]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(rememberSidebarWidth, []);
+  useTabReports(context.everyTab);
   // The two button settings follow the user config, whichever window or editor changed it.
   useEffect(
     () =>
@@ -183,6 +185,14 @@ function usePawtrace(context: WorkbenchContext) {
         return { paths: tabs().map((t) => t.path!), unsaved: await unsavedIn(tabs()), problem: held.problem ?? edits };
       },
       release: () => release(),
+      has: (path) => tabs().some((t) => t.path === path),
+      select: (path) => {
+        const tab = tabs().find((t) => t.path === path);
+        if (tab) flushSync(() => ctx.current.focusTab(tab.id));
+        return !!tab;
+      },
+      active: () => ctx.current.tabs.find((t) => t.id === ctx.current.active)?.path ?? null,
+      toast: (text) => ctx.current.showToast(text),
     };
     return () => {
       delete window.pawtraceWindow;

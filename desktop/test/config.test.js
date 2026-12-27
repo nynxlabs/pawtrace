@@ -5,7 +5,7 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { loadConfig, saveConfig } = require("../config");
+const { loadConfig, saveConfig, updateConfig } = require("../config");
 
 const folder = (t) => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "pawtrace-config-"));
@@ -38,4 +38,13 @@ test("several processes saving at once all succeed", async (t) => {
   assert.deepEqual(codes, [0, 0, 0, 0]);
   assert.equal(loadConfig(f).i, 399);
   assert.deepEqual(fs.readdirSync(d), ["desktop.json"]);
+});
+
+test("an update keeps what was edited in the file meanwhile", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pawtrace-config-"));
+  const file = path.join(dir, "desktop.json");
+  fs.writeFileSync(file, '{"project": "/p", "tabLinks": {"url": "wss://links.example/ws"}}');
+  updateConfig(file, { bounds: { width: 9 }, project: undefined });
+  assert.deepEqual(loadConfig(file), { tabLinks: { url: "wss://links.example/ws" }, bounds: { width: 9 } });
+  fs.rmSync(dir, { recursive: true });
 });

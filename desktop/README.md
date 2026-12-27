@@ -124,6 +124,45 @@ the two windows draw one shared line between them (each draws half). It's off un
 leading `~` your home. The files hold booleans and ids only, no titles or content. Not on macOS.
 Code: `seams.js`.
 
+## Tab links (optional)
+
+If you run something that links to tabs in your apps (from a chat, a note, a launcher), pawtrace can tell
+it which tabs are open and switch to one when asked. It's off unless `tabLinks` is in the settings file:
+
+```json
+{
+  "tabLinks": {
+    "url": "wss://links.example/ws",
+    "app": "pawtrace",
+    "linkKey": "Ctrl+Shift+Y"
+  }
+}
+```
+
+The app opens one WebSocket to `url`, with `?app=<app>&client=<random id>` added, for all its windows. It
+sends no `Origin` header and no credentials, so the service decides who may connect by the network it's
+on (don't put a secret in `url`: the settings file is plain text). The titles and paths of your open tabs go over it, so `ws://`
+is only accepted for this machine's loopback. It reconnects by itself, also after 90 seconds without a
+message, so the service should send a `ping` more often than that. Messages are JSON text:
+
+| | |
+|--|--|
+| app → service | `{t: "tabs", tabs: [{id, title, url}]}`: every window's open tabs, on connect and on every change |
+| | `{t: "closed", ids}`: tabs the user closed (not when a tab moves, a window hands its tabs over, or the app quits) |
+| | `{t: "result", req, found, tab}`: the answer to `activate` |
+| | `{t: "toggle", target: {id, title, url}, req}`: the link key was pressed on that tab |
+| | `{t: "pong"}` |
+| service → app | `{t: "activate", req, tab: {id}}`: bring that tab to the front of whichever window has it |
+| | `{t: "toggled", req, linked, chat: {title}}` or `{t: "error", req, msg}`: the answer to `toggle`, shown as a short message |
+| | `{t: "ping"}` |
+
+`activate` never raises or focuses the window: the window's title is its front tab's title, so the service or
+your window manager can find the right one. It only switches to tabs that are open; it can't open or read
+anything. A tab's `id` is its page (`pawtrace:paper/<id>`, or a file's path in the tree), so it stays the same
+across windows and restarts. `url` is always the page. A digitize session ends with the server, so its tab's id goes by the
+file it writes instead (`trace:<key>`): once that trace is open again after a restart, the id
+works again. Until then there's no such tab. Code: `tablinks.js`, `../web/src/tablinks.ts`.
+
 ## Building
 
 ```bash
@@ -131,7 +170,7 @@ npm run dist:linux          # release/linux-unpacked (x64)
 npm run dist:linux-arm64    # release/linux-arm64-unpacked
 npm run dist:win            # release/win-unpacked
 npm run dist:mac            # release/mac-arm64 (unsigned)
-npm test                    # plain node: connection, commands, seams
+npm test                    # plain node: connection, commands, seams, tab links
 npm run test:windows        # the real app with several windows, on a private X server (Linux, xvfb)
 ```
 

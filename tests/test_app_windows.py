@@ -38,7 +38,12 @@ def test_a_trace_keeps_its_unsaved_clicks_for_the_next_window(start, env):  # no
     assert _json(_req(srv, "GET", draft, token=srv.token))["state"] == STATE
     _json(_req(srv, "POST", draft, token=srv.token, body={"base": 1, "state": "x"}), 400)
     listed = _json(_req(srv, "GET", "/api/digitize/sessions", token=srv.token))["sessions"]
+    key = listed[0].pop("key")
     assert listed == [{"id": sid, "name": "fig.png", "unsaved": True}]
+    # the same trace in a new session (after a restart, say) has the same key; another file's hasn't
+    again, other = _start(srv), _start(srv, out="papers/demo/digitization/other.json")
+    keys = {s["id"]: s["key"] for s in _json(_req(srv, "GET", "/api/digitize/sessions", token=srv.token))["sessions"]}
+    assert keys[again] == key != keys[other] and len(key) == 16
     assert not (env.root / "papers/demo/digitization/new.json").exists()  # a draft is never a file
     assert _req(srv, "GET", draft)[0] == 403
 

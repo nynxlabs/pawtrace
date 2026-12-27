@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import json
 import os
 import queue
@@ -600,9 +601,11 @@ class UiState:
                     for k, s in self.digitize.items() if k in self.dz_mine]
 
     def digitize_names(self) -> list[dict[str, Any]]:
-        """Every open digitize session, any project's: what a front end needs to title its tabs."""
+        """Every open digitize session, any project's: what a front end needs to title its tabs. ``key`` names the
+        file the session writes, so the same trace opened again after a restart (a new ``id``) has the same one."""
         with self.lock:
-            return [{"id": k, "name": s.name or s.title, "unsaved": s.unsaved} for k, s in self.digitize.items()]
+            return [{"id": k, "name": s.name or s.title, "unsaved": s.unsaved,
+                     "key": hashlib.sha256(str(s.out.resolve()).encode()).hexdigest()[:16]} for k, s in self.digitize.items()]
 
 
 def _int_or_none(v: Any) -> int | None:

@@ -169,7 +169,7 @@ checkouts are read-only unless `--write-checkout`. Generated files (`STATUS.md`,
 | POST | `/api/files/open` | `{space, path}`: runs `--edit-cmd` with `{path}` = the absolute path (argv, no shell); 409 when there's no `--edit-cmd` |
 | GET | `/api/state?key=` | `{key, value}` (without `key`: `{state: {…}}`) |
 | POST | `/api/state` | `{key, value}`: stores a JSON value (`null` deletes it). Keys are 1–64 chars of `a-z 0-9 . _ -`; each value is at most 256 KiB, the whole store at most 1 MiB. One 0600 file per project under `$XDG_STATE_HOME/pawtrace/ui/`, outside the project |
-| GET | `/api/digitize/sessions` | `{sessions: [{id, name, unsaved}]}`: every open digitize session, whichever project's; `name` is the tab's title ("Doe 2024 · Fig. 6"), `unsaved` = it holds clicks that aren't in a file |
+| GET | `/api/digitize/sessions` | `{sessions: [{id, name, unsaved, key}]}`: every open digitize session, whichever project's; `name` is the tab's title ("Doe 2024 · Fig. 6"), `unsaved` = it holds clicks that aren't in a file, `key` = a short hash of the file it writes, the same when that trace is opened again in a new session |
 | GET | `/api/stamp?co=` | `{stamp, theme}`: both change when the project's files, the notes or the theme change, so a front end knows when to refetch |
 | POST | `/api/quit` | stops the server |
 
