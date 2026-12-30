@@ -6,8 +6,8 @@ pawtrace is made at [nynxlabs](https://nynxlabs.com). This page says who did wha
 
 - **[Devin Auch](https://github.com/wilzen3476)**: started pawtrace, sets its direction, and
   makes the design and research decisions.
-- **[nezzy & nex](https://github.com/nynxkittens)**: a pair of AI agents, not people. They work
-  with Devin on the code, tests and docs, and are credited as co-authors on their commits.
+- **[nezzy & nex](https://github.com/nynxkittens)**: AI agents who work with Devin on code,
+  tests and docs.
 
 ## Join in
 
