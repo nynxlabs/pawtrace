@@ -12,6 +12,8 @@ aim to get there sooner. The hub is its first use, but pawtrace isn't tied to br
 we can rebuild other computational research with it too. To see it on real papers, go to
 [worked examples](#worked-examples).
 
+Built by [Devin Auch](https://github.com/wilzen3476) + [nezzy & nex](https://github.com/nynxkittens) at [nynxlabs](https://nynxlabs.com). [Contributors](CONTRIBUTORS.md).
+
 pawtrace takes a paper from reading to checked figures and a faithfulness audit:
 **intake → foundations → fill the gaps → build → run → check → audit**. It's a pipeline,
 not a framework: the paper's model code (simulators, controllers, training loops) lives
