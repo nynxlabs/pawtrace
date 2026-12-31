@@ -33,6 +33,22 @@ name globs (`["__init__.py", "*.pyc"]`) that the file tree, `/api/files/list` an
 a hidden file still opens by its path. A project's own `projects.<name>.hide` wins over the
 machine-wide list.
 
+```bash
+uv run pawtrace serve                                   # the project around the current folder
+uv run pawtrace serve ../myproject --notes ~/notes/myproject --edit-cmd 'myeditor {path}' --url-file /run/user/1000/pawtrace.url
+uv run pawtrace serve ../projA ours=~/notes/ours ../projB --notes projA=~/notes/a --notes projB=~/notes/b   # a workspace, one server
+```
+
+It writes only when asked: a file in a writable space, an overlay PNG, a digitization, a task, or its
+own settings.
+
+The front end has tabs, split panes, a sidebar over the notes folders and checkouts, viewers and
+editors for PDF, markdown, code and images, and pawtrace's own pages (overview, papers, panels,
+reviews, figures, digitize). Review forms open in the editor, so marking one is editing it, with a
+conflict check against other editors. The desktop app ([desktop/](../desktop/README.md)) starts
+`pawtrace serve` for a local project, or follows a server on another machine through a loopback
+tunnel, and keeps the session token in memory.
+
 ### Several projects: a workspace
 
 `pawtrace serve projA ours=~/notes projB` serves a workspace from one server, with one token:
