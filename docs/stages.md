@@ -35,8 +35,11 @@ pawtrace guard --install
 pawtrace stage freeze smith2024 --name first-pass
 ```
 
-`stage freeze` saves a snapshot of the stage with its score, commits it, and tags that commit
-`pawtrace/smith2024/paper-only/first-pass`.
+Commit your work before you freeze; you don't need to push it. `stage freeze` then saves a snapshot of the
+stage with its score, commits it, and tags that commit `pawtrace/smith2024/paper-only/first-pass`.
+
+The snapshot and its tag stay on your machine until you push them. To share them, use
+`git push --follow-tags`, since a plain `git push` leaves the tag behind.
 
 **2. Similar work.** Start a branch from that tag, and tell pawtrace *before* you read anything.
 
