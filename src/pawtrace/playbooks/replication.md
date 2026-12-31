@@ -35,6 +35,8 @@ stage later, in its own paper folder).
    `pawtrace stage freeze <paper> --name first-pass`. That commits the snapshot
    (`stages/paper-only--first-pass.yaml`: a hash of every item, entry, question and gate, the
    commit, the score) and tags the commit `pawtrace/<paper>/paper-only/first-pass`.
+   It ends with the push command. Push when the results may leave this machine, and check the remote:
+   it may be public.
 5. You can keep going in the same stage and freeze again (`--name best-effort`); each snapshot
    stays as it was.
 

@@ -38,8 +38,10 @@ pawtrace stage freeze smith2024 --name first-pass
 Commit your work before you freeze; you don't need to push it. `stage freeze` then saves a snapshot of the
 stage with its score, commits it, and tags that commit `pawtrace/smith2024/paper-only/first-pass`.
 
-The snapshot and its tag stay on your machine until you push them. To share them, use
-`git push --follow-tags`, since a plain `git push` leaves the tag behind.
+pawtrace never pushes for you, since your remote may be public. After a freeze it prints the command that
+shares the branch and the tag together (a plain `git push` leaves the tag behind). `pawtrace stage status`
+marks snapshots that are only on your machine as "not pushed". It doesn't go online to check, so
+run `git fetch` first if you pushed from somewhere else.
 
 **2. Similar work.** Start a branch from that tag, and tell pawtrace *before* you read anything.
 

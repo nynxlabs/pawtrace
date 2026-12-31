@@ -102,6 +102,40 @@ def test_freeze_commits_tags_and_scores(root, capsys):
     assert lint_errors(capsys, root) == (0, [])
 
 
+def test_freeze_needs_a_commit_not_a_push_and_says_how_to_share(root, tmp_path, capsys):
+    def remote(name):
+        _git(tmp_path, "init", "-q", "--bare", str(tmp_path / name))
+        _git(root, "remote", "add", name, str(tmp_path / name))
+
+    def unpushed():
+        return {s["id"]: s["unpushed"] for s in jcall(capsys, root, "stage", "status", "demo")[1]["papers"][0]["snapshots"]}
+
+    branch = _git(root, "branch", "--show-current").strip()
+    tag = "pawtrace/demo/paper-only/{}".format
+    # no remote: it freezes all the same
+    code, data = freeze(capsys, root, "one")
+    assert code == 0 and data["push"]["command"] is None
+    assert unpushed() == {"paper-only/one": True}
+    # one remote: the exact command, which pushes the branch and the tag
+    remote("public")
+    code, data = freeze(capsys, root, "two")
+    assert code == 0 and data["push"]["command"] == f"git push public {branch} {tag('two')}"
+    _git(root, *data["push"]["command"].split()[1:])
+    assert tag("two") in _git(root, "ls-remote", "--tags", "public")
+    assert unpushed() == {"paper-only/one": False, "paper-only/two": False}
+    # several and none chosen: never guess, one may be public
+    remote("private")
+    code, data = freeze(capsys, root, "three")
+    assert data["push"]["remote"] is None and data["push"]["command"].startswith("git push <remote> ")
+    assert unpushed()["paper-only/three"] is True and unpushed()["paper-only/two"] is False
+    _git(root, "config", "remote.pushDefault", "private")
+    code, out = call(capsys, "stage", "freeze", "demo", "--name", "four", "--project", str(root))[:2]
+    assert f"git push private {branch} {tag('four')}" in out
+    assert "(not pushed)" in call(capsys, "stage", "status", "demo", "--project", str(root))[1]
+    # a dry freeze has nothing to push
+    assert freeze(capsys, root, "five", "--no-commit")[1]["push"] is None
+
+
 def test_score_counts_the_default_config_only(root, capsys):
     # root's only run is paper_only (fails); the default config (adopted) hasn't run in this stage
     proj = Project.find(root)

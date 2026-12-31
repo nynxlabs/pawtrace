@@ -1971,15 +1971,67 @@ def stage_scores(project: Project, paper: str) -> list[dict[str, Any]]:
              "score": s.get("score")} for label, s in last.items()]
 
 
+def unpushed_tags(project: Project, paper: str) -> set[str] | None:
+    """The paper's snapshot tags whose commit is on no remote branch this clone knows of; None without
+    git. Reads the clone only, never the network: a push made from another clone shows after a fetch,
+    and whether the tag itself went along with its commit can't be seen."""
+    top = git_top(project.root)
+    if top is None:
+        return None
+    r = _git(top, "for-each-ref", "--format=%(refname:short) %(objectname) %(*objectname)", f"refs/tags/{tag_name(paper, '', '').rstrip('/')}/", check=False)
+    at = {row[0]: row[-1] for row in map(str.split, r.stdout.splitlines())}
+    if r.returncode != 0:
+        return None
+    if not at:
+        return set()
+    r = _git(top, "rev-list", *sorted(set(at.values())), "--not", "--remotes", check=False)
+    if r.returncode != 0:
+        return None
+    local = set(r.stdout.split())
+    return {tag for tag, commit in at.items() if commit in local}
+
+
+def push_hint(project: Project, tag: str) -> dict[str, Any]:
+    """How to share the snapshot just frozen: ``{remote, url, remotes, command}``. pawtrace never pushes.
+    ``remote`` is the only one there is, or the one git is told to push to (``branch.<name>.pushRemote``,
+    ``remote.pushDefault``). With several and none chosen it's None and the command says ``<remote>``:
+    one may be public, so we don't guess. ``command`` is None without a remote."""
+    top = git_top(project.root)
+    assert top is not None
+
+    def ask(*args: str) -> str:
+        return _git(top, *args, check=False).stdout.strip()
+
+    names = ask("remote").split()
+    if not names:
+        return {"remote": None, "url": None, "remotes": [], "command": None}
+    branch = ask("branch", "--show-current")
+    chosen = (ask("config", f"branch.{branch}.pushRemote") if branch else "") or ask("config", "remote.pushDefault")
+    remote = chosen if chosen in names else names[0] if len(names) == 1 else None
+    refs = f"{branch} {tag}" if branch else tag   # a detached HEAD has no branch to push
+    return {"remote": remote, "url": ask("remote", "get-url", "--push", remote) if remote else None, "remotes": names,
+            "command": f"git push {remote or '<remote>'} {refs}"}
+
+
+def push_text(hint: dict[str, Any]) -> str:
+    if hint["command"] is None:
+        return "this snapshot is only on this machine: the repo has no remote to push it to"
+    if hint["remote"]:
+        return f"not pushed yet: `{hint['command']}` shares it ({hint['url']})"
+    return f"not pushed yet: `{hint['command']}` shares it (remotes: {', '.join(hint['remotes'])})"
+
+
 def status(project: Project, paper: str) -> dict[str, Any]:
     cur = current(project, paper)
     snaps = _shown_snapshots(project, paper, cur)
+    local = unpushed_tags(project, paper)
     lk = lock(project, paper)
     return {
         "paper": paper, "staged": cur is not None, "current": cur,
         "snapshots": [{"id": snap_id(s), **{k: True for k in ("late", "blind") if s.get(k)}, "label": snap_label(s),
                        "frozen_at": s.get("frozen_at"), "commit": s.get("commit"), "tag": s.get("tag"),
-                       "score": s.get("score"), "inputs": _recorded(s), "gate_rules": _rules_differ(s), "here": "_file" in s} for s in snaps],
+                       "score": s.get("score"), "inputs": _recorded(s), "gate_rules": _rules_differ(s), "here": "_file" in s,
+                       "unpushed": None if local is None else s.get("tag") in local} for s in snaps],
         "exposures": exposures(project, paper),
         "exposed_here": exposure_reasons(project, paper),
         "similar_work": exposures(project, paper, SIMILAR),

@@ -1145,7 +1145,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
                     lines.append(f"  {s['label']:<28} {sc.get('gates_passed', '?')}/{sc.get('gates_required', '?')} gates{rp.held_note(sc)}  "
                                  f"{str(s.get('commit') or '')[:12]}  {s.get('tag') or ''}{'' if s['here'] else '  (other branch)'}"
                                  + ("" if s["inputs"] == "recorded" else "  (references and seeds: not recorded)")
-                                 + (f"  ({s['gate_rules']})" if s["gate_rules"] else ""))
+                                 + (f"  ({s['gate_rules']})" if s["gate_rules"] else "")
+                                 + ("  (not pushed)" if s["unpushed"] else ""))
                 if r["blind"]:
                     lines.append("  (later stages are left out: this branch is doing a blind pass)")
                 for e in r["exposed_here"]:
@@ -1174,7 +1175,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
             path, rec = rp.freeze(proj, args.paper, args.name, stage=args.stage, note=args.note, commit=not args.no_commit,
                                   config=args.config, seed=args.seed, unstamped=args.unstamped_runs)
             sc = rec["score"]
-            _emit(args, {"wrote": str(path), "snapshot": rec},
+            push = None if args.no_commit else rp.push_hint(proj, rec["tag"])
+            _emit(args, {"wrote": str(path), "snapshot": rec, "push": push},
                   f"froze {args.paper} {rp.snap_label(rec)} at {rec['commit'][:12]}: {sc['gates_passed']}/{sc['gates_required']} gates{rp.held_note(sc)}, "
                   f"{sc['panels_passed']}/{sc['panels']} panels pass"
                   + (f" ({sc['side_panels']} side analyses not counted)" if sc.get("side_panels") else "")
@@ -1182,7 +1184,8 @@ def cmd_stage(args: argparse.Namespace) -> int:
                      if rec["stage"] == rp.SIMILAR and not args.config and (rec.get("scoring") or {}).get("config") else "")
                   + (f" ({sc['panels_carried']} carried from {rec['base']}, not rerun)" if sc.get("panels_carried") else "")
                   + ("" if args.no_commit else f"; committed and tagged {rec['tag']}")
-                  + "".join(f"\n  {pid}: {x}" for pid, row in rec["panels"].items() for x in rp.score_notes(row)))
+                  + "".join(f"\n  {pid}: {x}" for pid, row in rec["panels"].items() for x in rp.score_notes(row))
+                  + (f"\n{rp.push_text(push)}" if push else ""))
         elif args.action == "report":
             rep = rp.report(proj, args.paper)
             text = rp.render_report(rep)
