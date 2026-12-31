@@ -76,6 +76,7 @@ finished yet.
 | see how a person signs off figure values | [figure-review.md](docs/figure-review.md) |
 | pull text, equations and figures out of a PDF | [extract.md](docs/extract.md) |
 | see how far the paper alone gets you, and what the authors' code adds | [stages.md](docs/stages.md) |
+| know what a score counts, and why a run might not | [scores.md](docs/scores.md) |
 | see every paper's progress, and share out tasks | [overview.md](docs/overview.md) |
 | test over many seeds, or lock your checks before the final runs | [modules.md](docs/modules.md) |
 | stop and resume long runs | [checkpoints.md](docs/checkpoints.md) |
