@@ -1,6 +1,6 @@
 # pawtrace
 
-> A tool that helps people and AI agents rebuild published papers faithfully, and checks each one against the original.
+> A tool that helps people and AI agents rebuild published papers faithfully, check them against the originals, and record the whole process.
 
 Built by [Devin Auch](https://github.com/wilzen3476) + [nezzy & nex](https://github.com/nynxkittens) at [nynxlabs](https://nynxlabs.com). [Contributors](CONTRIBUTORS.md).
 
@@ -8,9 +8,9 @@ When you replicate a paper from its text, some of what you need often isn't ther
 value, an unclear equation, a figure with no data behind it. You fill those gaps with your best
 guess, and later it's hard to tell which parts came from the paper and which came from you.
 
-pawtrace keeps track of that. It records what the paper says, what had to be filled in and why, and
-what ran, then checks the results against the paper's own figures. So anyone can see how faithful a
-replication is, and where it falls short.
+pawtrace keeps track of that. It records the whole process: what the paper says, what had to be filled
+in and why, what ran, how the results compare with the paper's own figures, and what caused any
+mismatch. So anyone can see how faithful a replication is, where it falls short, and how it got there.
 
 We made it for [adaptive-dbs](https://github.com/nynxlabs/adaptive-dbs), our open hub for adaptive
 deep brain stimulation research. It isn't tied to brain stimulation, though: it can work for other
