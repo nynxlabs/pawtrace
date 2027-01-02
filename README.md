@@ -40,7 +40,8 @@ A few things stay true all the way through:
 - **Everything is a plain file.** You can read the records, edit them, and keep them in git.
 - **A person checks every number read off a plot.** An agent can draft one, but it doesn't count
   until someone has looked at it over the figure.
-- **pawtrace never calls an AI model.** You run it, or your agent does.
+- **pawtrace never calls an AI model on its own.** You run it, or your agent does. If you want an AI to draft
+  a trace for you to check, you [set that up yourself](docs/digitize.md#ai-drafts-optional).
 
 ## Try it
 
